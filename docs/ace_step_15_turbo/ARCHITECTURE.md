@@ -15,7 +15,7 @@ The duration stays the request. An omitted duration is 30 seconds.
 
 Download, pack, and making a clip are in [README.md](README.md).
 
-- `setup` downloads the Diffusers repository into `models/acestep-v15-xl-turbo`.
+- `setup` downloads the Diffusers repository into `~/.favlo/models/acestep-v15-xl-turbo`.
 - It does not read `silence_latent.pt`.
 - `quantize` packs linear and convolution weights as fp8 E4M3 with an E8M0 scale byte per 32 values along K.
 - The DiT MLP is the exception.
@@ -53,7 +53,7 @@ Schedule and request bounds:
 
 ## Registry
 
-The row key in `models/registry.json` is the packed folder, `acestep-v15-xl-turbo-fp8-fp4`. Registration leaves `alias` null, so that folder is the public id. `directory` is copied at open, so close the resident model after changing it. The listener stays up.
+The row key in `~/.favlo/models/registry.json` is the packed folder, `acestep-v15-xl-turbo-fp8-fp4`. Registration leaves `alias` null, so that folder is the public id. `directory` is copied at open, so close the resident model after changing it. The listener stays up.
 
 ```python
 from favlo.registry import set_pipeline_default, load_registry, save_registry
@@ -136,7 +136,7 @@ A chat that arrives while this clip holds the GPU sets `state["preempt"]`. Cance
 - The smoke compares the request template (`seconds`, `key`, `bpm`) with the same three fields in that report.
 - That run is not part of `pytest`.
 
-`python -m harness.music_long_agent --pipeline ace_step_15_turbo --tool generate_music` generates the 3 minute clip in `docs/ace_step_15_turbo/long.json` the same way, into `artifacts/music-long-agent.wav`.
+`python -m harness.music_long_agent --pipeline ace_step_15_turbo --tool generate_music` generates the 3 minute clip in `docs/ace_step_15_turbo/long.json` the same way, into `~/.favlo/artifacts/music-long-agent.wav`.
 
 - Exit 0 also requires a settled key margin, a tonal spectrum, few quiet slices, and one-second joins no louder than the samples beside them.
 - That run is not part of `pytest`.

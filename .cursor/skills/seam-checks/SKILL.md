@@ -7,7 +7,7 @@ description: Run the language and embeddings shell checks after a change to Lang
 
 Load this skill when the disconnect shell, `handle_responses`, `embed`, or the embeddings list object changes. A kernel or quantize edit that leaves the reply alone does not run these commands.
 
-Both checks use one `favlo serve` on `127.0.0.1:8129` and do not take the machine lock. `harness.server` waits until no live pid holds `artifacts/pipeline-test.lock`. A GPU command in its own process uses the smoke-testing skill.
+Both checks use one `favlo serve` on `127.0.0.1:8129` and do not take the machine lock. `harness.server` waits until no live pid holds `~/.favlo/artifacts/pipeline-test.lock`. A GPU command in its own process uses the smoke-testing skill.
 
 ## Language shell
 

@@ -23,13 +23,13 @@ Download, pack, and drawing a picture are in [README.md](README.md).
 
 The served pack is symmetric int8.
 
-- `quantize --int8` reads the original weights and writes `models/Z-Image-Turbo-int8`.
+- `quantize --int8` reads the original weights and writes `~/.favlo/models/Z-Image-Turbo-int8`.
 - Each matrix has one float32 scale per output row, and `N` is padded to 128.
 - The activation is quantized in groups of 128 along K.
 - `matmul2d` multiplies that int8 activation by the int8 weight, and the kernel applies the group scales, the output scale, and the bias.
 - Biases, norms, and the two pad tokens stay float16.
 
-`quantize` without `--int8` writes the fp4 E2M1 pack at `models/Z-Image-Turbo-fp4`.
+`quantize` without `--int8` writes the fp4 E2M1 pack at `~/.favlo/models/Z-Image-Turbo-fp4`.
 
 - That matmul reads float16, and a row whose peak exceeds 60000 is scaled into that range.
 - A noise-refiner output projection reached 81884.
@@ -41,22 +41,22 @@ Setup and pack commands:
 uv run favlo --z_image_turbo setup
 uv run favlo --z_image_turbo quantize --int8
 uv run favlo --z_image_turbo quantize
-uv run favlo --z_image_turbo quantize --weights models/example-model.safetensors
-uv run favlo --z_image_turbo quantize --weights models/example-model.safetensors --name example-model
+uv run favlo --z_image_turbo quantize --weights ~/.favlo/models/example-model.safetensors
+uv run favlo --z_image_turbo quantize --weights ~/.favlo/models/example-model.safetensors --name example-model
 uv run favlo --z_image_turbo kernels
 ```
 
-- `setup` downloads the repository into `models/Z-Image-Turbo` from the Hugging Face resolve URL.
-- `quantize --int8` packs `models/Z-Image-Turbo-int8`, registers that folder, and stores that directory on the row.
+- `setup` downloads the repository into `~/.favlo/models/Z-Image-Turbo` from the Hugging Face resolve URL.
+- `quantize --int8` packs `~/.favlo/models/Z-Image-Turbo-int8`, registers that folder, and stores that directory on the row.
 - That is the served record.
 - When the image default is empty, that registration stores this folder as the default.
 - A default that is already set stays.
-- `quantize` without `--int8` packs `models/Z-Image-Turbo-fp4`.
+- `quantize` without `--int8` packs `~/.favlo/models/Z-Image-Turbo-fp4`.
 - `--weights` is one `.safetensors` file or a directory of shards; with no flag, quantize uses the setup checkout.
-- With no `--name` and no `--out`, that file or directory is packed to `models/<name>-int8` when `--int8` is set, or `models/<name>-fp4` otherwise.
-- `--name` is the folder under `models/` and the registry id.
+- With no `--name` and no `--out`, that file or directory is packed to `~/.favlo/models/<name>-int8` when `--int8` is set, or `~/.favlo/models/<name>-fp4` otherwise.
+- `--name` is the folder under `~/.favlo/models/` and the registry id.
 - `quantize --int8` copies `tokenizer/` into the packed record, and generation reads that copy.
-- A weights-only path copies the tokenizer from `models/Z-Image-Turbo` when that checkout is present.
+- A weights-only path copies the tokenizer from `~/.favlo/models/Z-Image-Turbo` when that checkout is present.
 - Otherwise pass `--tokenizer-source`.
 - `kernels` dispatches the fp4 matmul on a synthetic tile of 64 by 32 and an int8 matmul on a 64 by 128 tile.
 - The fp4 check compares the dequantized matrix.
@@ -75,7 +75,7 @@ Caller-visible frame rules:
 
 ## Registry
 
-The row key in `models/registry.json` is the packed folder, `Z-Image-Turbo-int8` or `Z-Image-Turbo-fp4`.
+The row key in `~/.favlo/models/registry.json` is the packed folder, `Z-Image-Turbo-int8` or `Z-Image-Turbo-fp4`.
 
 Registration leaves `alias` null, so that folder is the public id.
 

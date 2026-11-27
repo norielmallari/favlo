@@ -2,14 +2,14 @@
 name: calibration
 description: >-
   Build the shared GPTQ and FOEM calibration corpus from the pinned public
-  files. Use when creating, rewriting, or checking artifacts/calibration, a
+  files. Use when creating, rewriting, or checking ~/.favlo/artifacts/calibration, a
   calibration kind (swe, code, tool, chat), favlo.calibration_corpus, or the
   dialogs a pipeline quantizes with GPTQ or FOEM.
 ---
 
 # Calibration corpus
 
-The shared set is `artifacts/calibration/`. That directory is gitignored. Do not commit it. The contract is [docs/calibration/calibration.md](../../../docs/calibration/calibration.md). The writer is `favlo.calibration_corpus`.
+The shared set is `~/.favlo/artifacts/calibration/`. That directory is gitignored. Do not commit it. The contract is [docs/calibration/calibration.md](../../../docs/calibration/calibration.md). The writer is `favlo.calibration_corpus`.
 
 A kind file is `swe.json`, `code.json`, `tool.json`, or `chat.json`. `manifest.json` names those files. A pipeline reads one kind with `favlo.calibration_corpus.load`. It does not shuffle the file.
 

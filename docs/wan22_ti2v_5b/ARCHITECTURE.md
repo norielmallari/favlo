@@ -6,8 +6,8 @@ This page is the as-built detail for the `wan22_ti2v_5b` package. [README.md](RE
 - The weights are the 5B transformer from the [Wan-AI/Wan2.2-TI2V-5B](https://huggingface.co/Wan-AI/Wan2.2-TI2V-5B) card.
 - `wan22_ti2v_5b.portable` is the serve entry. `favlo --wan22_ti2v_5b` and `favlo serve` import it.
 - `metal41` is the Metal device. The entry's `open_runtime` opens that device.
-- The record is `models/Wan2.2-TI2V-5B-int8`.
-- The umT5 encoder is the int8 pack named by `parts.umt5` on the registry row, `models/google/umt5-xxl-int8`.
+- The record is `~/.favlo/models/Wan2.2-TI2V-5B-int8`.
+- The umT5 encoder is the int8 pack named by `parts.umt5` on the registry row, `~/.favlo/models/google/umt5-xxl-int8`.
 - A clip reads that pack and does not open the BF16 encoder file.
 - When the pack contains `weights.bin` and `planes.json`, the text encoder reads that pair into one span. Otherwise it uses `np.load`.
 - The tokenizer is `tokenizer.json` inside that pack.
@@ -88,9 +88,9 @@ uv run favlo --wan22_ti2v_5b kernels
 uv run favlo --wan22_ti2v_5b ceilings
 ```
 
-- `setup` writes `Wan2.2_VAE.pth` under `models/Wan-AI/Wan2.2-TI2V-5B/`.
+- `setup` writes `Wan2.2_VAE.pth` under `~/.favlo/models/Wan-AI/Wan2.2-TI2V-5B/`.
 - `--student-dir` optionally downloads the Turbo student `model.pt`.
-- `quantize --weights` packs `models/Wan2.2-TI2V-5B-int8` and registers that folder.
+- `quantize --weights` packs `~/.favlo/models/Wan2.2-TI2V-5B-int8` and registers that folder.
 - It also writes `dit.bin`. When `Wan2.2_VAE.pth` is present it writes `vae.bin` beside the DiT record.
 - The `.npy` and `.npz` files stay. They are the fallback when a raw pair is missing.
 - `kernels` compiles and checks `matmul2d`.
@@ -113,19 +113,19 @@ uv run favlo --wan22_ti2v_5b ceilings
 
 ## Registry
 
-The row key in `models/registry.json` is the packed folder, `Wan2.2-TI2V-5B-int8`. Registration leaves `alias` null, so that folder is the public id. `directory` and `parts` are copied at open, so close the resident model after changing them. The listener stays up.
+The row key in `~/.favlo/models/registry.json` is the packed folder, `Wan2.2-TI2V-5B-int8`. Registration leaves `alias` null, so that folder is the public id. `directory` and `parts` are copied at open, so close the resident model after changing them. The listener stays up.
 
 ```python
 from favlo.registry import load_registry, save_registry
 
 data = load_registry()
-data["models"]["Wan2.2-TI2V-5B-int8"]["parts"]["umt5"] = "models/google/umt5-xxl-int8"
+data["models"]["Wan2.2-TI2V-5B-int8"]["parts"]["umt5"] = "~/.favlo/models/google/umt5-xxl-int8"
 save_registry(data)
 ```
 
 | Field | When | Values |
 |---|---|---|
-| `parts.umt5` | open | The int8 umT5 pack. A missing name opens `<directory>/umt5` when that directory has `manifest.json`, and otherwise `models/google/umt5-xxl-int8`. The pack must be int8. A BF16 path is refused. |
+| `parts.umt5` | open | The int8 umT5 pack. A missing name opens `<directory>/umt5` when that directory has `manifest.json`, and otherwise `~/.favlo/models/google/umt5-xxl-int8`. The pack must be int8. A BF16 path is refused. |
 | `alias` | resolve | One name, with no colon and no slash, or `null`. |
 | `pipeline_default` | omitted model | `true` on one row of this pipeline. Enabling it clears the mark on the other rows of this pipeline. |
 | `directory` | open | The packed record `serve` opens. |

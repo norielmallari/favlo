@@ -10,7 +10,7 @@ As-built detail for the `bge_m3` embeddings pipeline. [README.md](README.md) is 
 - `metal41` re-exports the pipeline, so an import of the device package still returns the embeddings pipeline.
 - The device opens from `portable` `open_runtime`. The sampling card is `portable/sampling.py`.
 - Clients reach this pipeline through `favlo serve` once the record is registered.
-- The packed directory is `models/bge-m3-int8`.
+- The packed directory is `~/.favlo/models/bge-m3-int8`.
 
 ```text
 uv run favlo --bge_m3 quantize --src <checkout>
@@ -18,7 +18,7 @@ uv run favlo --bge_m3 embed --text <sentence>
 uv run favlo --bge_m3 kernels
 ```
 
-- `quantize` reads the publisher checkout and writes `models/bge-m3-int8`.
+- `quantize` reads the publisher checkout and writes `~/.favlo/models/bge-m3-int8`.
 - Quantize is the only command that opens the checkout.
 - The checkout is the publisher repository: `pytorch_model.bin`, `colbert_linear.pt`, `sparse_linear.pt`, and `tokenizer.json`.
 - The row stores that directory.
@@ -75,7 +75,7 @@ uv run favlo --bge_m3 kernels
 
 ## Registry
 
-- The row key in `models/registry.json` is the packed folder, `bge-m3-int8`.
+- The row key in `~/.favlo/models/registry.json` is the packed folder, `bge-m3-int8`.
 - Registration leaves `alias` null unless one is passed, so the folder is the public id.
 - `directory` is copied at open, so close the resident model after changing it.
 - The listener stays up.
@@ -136,5 +136,5 @@ uv run python -m harness.embeddings_agent
 ```
 
 - The host-math tests run always.
-- The smoke skips when `models/bge-m3-int8` is absent.
+- The smoke skips when `~/.favlo/models/bge-m3-int8` is absent.
 - The harness posts several sentences to the route on `127.0.0.1:8129` and checks that paraphrase cosines exceed cross-topic cosines.

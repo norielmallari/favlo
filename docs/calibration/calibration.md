@@ -1,6 +1,6 @@
 # GPTQ and FOEM calibration
 
-A pipeline that rounds with GPTQ or FOEM reads one shared corpus from `artifacts/calibration/`. That directory is gitignored. The derived input Gram stays beside the checkpoint. It is not the shared set.
+A pipeline that rounds with GPTQ or FOEM reads one shared corpus from `~/.favlo/artifacts/calibration/`. That directory is gitignored. The derived input Gram stays beside the checkpoint. It is not the shared set.
 
 The sequence count and the Hessian are the ones published for GPTQ and reused by FOEM. The text is an agentic mix. No published corpus is 128 sequences of 2048 tokens with this mix. `favlo.calibration_corpus.build` writes the local set from the pinned public files:
 
@@ -17,7 +17,7 @@ Sources for the method:
 
 ## Corpus
 
-`artifacts/calibration/manifest.json` names one JSON file per kind: `swe.json`, `code.json`, `tool.json`, and `chat.json`. A pipeline opens the file for the kind it is packing and does not shuffle that file.
+`~/.favlo/artifacts/calibration/manifest.json` names one JSON file per kind: `swe.json`, `code.json`, `tool.json`, and `chat.json`. A pipeline opens the file for the kind it is packing and does not shuffle that file.
 
 Each row is one dialog:
 

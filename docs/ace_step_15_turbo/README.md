@@ -62,7 +62,7 @@ This checkout is release 0.6.0. PyPI publishes the runtime under `src/favlo`. Th
 uv run favlo --ace_step_15_turbo setup
 ```
 
-That command downloads the Diffusers tree into `models/acestep-v15-xl-turbo` with plain HTTP.
+That command downloads the Diffusers tree into `~/.favlo/models/acestep-v15-xl-turbo` with plain HTTP.
 
 - A public file does not need a token.
 - A file that already has its published size is left in place.
@@ -71,7 +71,7 @@ That command downloads the Diffusers tree into `models/acestep-v15-xl-turbo` wit
 - The silence latent used at generation is a tensor in `condition_encoder/diffusion_pytorch_model.safetensors`.
 - `setup` does not pack a record and does not register one.
 - `--dest` names the checkout directory.
-- With no `--dest`, the directory is `models/acestep-v15-xl-turbo`.
+- With no `--dest`, the directory is `~/.favlo/models/acestep-v15-xl-turbo`.
 
 ### Pack
 
@@ -79,7 +79,7 @@ That command downloads the Diffusers tree into `models/acestep-v15-xl-turbo` wit
 uv run favlo --ace_step_15_turbo quantize
 ```
 
-That command reads `models/acestep-v15-xl-turbo` and writes `models/acestep-v15-xl-turbo-fp8-fp4`.
+That command reads `~/.favlo/models/acestep-v15-xl-turbo` and writes `~/.favlo/models/acestep-v15-xl-turbo-fp8-fp4`.
 
 - The client model field is `acestep-v15-xl-turbo-fp8-fp4`.
 - The VAE encoder is not packed.
@@ -96,11 +96,11 @@ That command reads `models/acestep-v15-xl-turbo` and writes `models/acestep-v15-
 uv run favlo --ace_step_15_turbo delete acestep-v15-xl-turbo-fp8-fp4
 ```
 
-`delete` takes the folder name. The command removes that registry row and the packed directory stored on the row when that directory is under `models/`.
+`delete` takes the folder name. The command removes that registry row and the packed directory stored on the row when that directory is under `~/.favlo/models/`.
 
 - A checkout that is already gone stays gone.
-- A checkout that is still under `models/` and is not used by another row is removed with the pack.
-- A checkout outside `models/` is left in place.
+- A checkout that is still under `~/.favlo/models/` and is not used by another row is removed with the pack.
+- A checkout outside `~/.favlo/models/` is left in place.
 
 ### Make a clip
 

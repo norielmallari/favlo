@@ -28,7 +28,7 @@ A media harness does not take that lock. It calls the listener on `127.0.0.1:812
 
 ### Default chat model
 
-Agent harnesses that call `POST /v1/chat/completions` take their chat model from the top-level `"default"` field in `models/registry.json` when `--model` or `--judge` is omitted. The first registered language model sets that field to its instruct variant when it is still unset. See [guides/models.md](guides/models.md).
+Agent harnesses that call `POST /v1/chat/completions` take their chat model from the top-level `"default"` field in `~/.favlo/models/registry.json` when `--model` or `--judge` is omitted. The first registered language model sets that field to its instruct variant when it is still unset. See [guides/models.md](guides/models.md).
 
 An Agent Framework harness opens the chat client in `src/favlo/chat_client.py`. That client sends `reasoning_content` on the next request. A harness does not supply its own response parser or message preparer.
 
@@ -105,7 +105,7 @@ Reuses the listener on `127.0.0.1:8129`. A Microsoft Agent Framework agent sends
 python -m harness.worktree --model <id>
 ```
 
-Reuses the listener on `127.0.0.1:8129`, checks out a detached worktree of `main` under `artifacts/`, and drives tool writes to `notes/span.py`, `notes/check.py`, and `notes/README.md`. Write turns use thinking; read turns do not until a 131072-token prompt triggers summarization. A grader outside the worktree validates the files. Exit 0 requires the grader, a prompt of at least 131072 tokens, and a later prompt shorter than that peak. Prints each request's prefill and decode line. Does not take the machine lock. Not part of `pytest`.
+Reuses the listener on `127.0.0.1:8129`, checks out a detached worktree of `main` under `~/.favlo/artifacts/`, and drives tool writes to `notes/span.py`, `notes/check.py`, and `notes/README.md`. Write turns use thinking; read turns do not until a 131072-token prompt triggers summarization. A grader outside the worktree validates the files. Exit 0 requires the grader, a prompt of at least 131072 tokens, and a later prompt shorter than that peak. Prints each request's prefill and decode line. Does not take the machine lock. Not part of `pytest`.
 
 ### Public benchmarks
 
@@ -171,7 +171,7 @@ Posts one chat completion to `qwen38_27b` with `tests/assets/favlo-horse.png`. T
 python -m harness.image_persona --pipeline <id> --tool generate_image [--size WIDTHxHEIGHT]
 ```
 
-The agent instructions are the horse persona. The user asks that horse to draw a picture of himself. The image prompt is a cute 2.5D horse with a white blaze and large blue eyes, sitting at a desk. `--tool` may be repeated; the agent registers those published names through `MCPStreamableHTTPTool` and calls the first one. The image call omits `model`, so the host uses the registry image folder. An omitted `--size` uses `docs/<id>/smoke.json` width and height. Seed is 0. Prints the PNG byte count. The next turn asks whether the picture shows that stylized horse rather than a photograph. Exit 0 means the reply affirms it. The PNG is `artifacts/favlo-horse.png`. Uses the listener session. Not part of `pytest`.
+The agent instructions are the horse persona. The user asks that horse to draw a picture of himself. The image prompt is a cute 2.5D horse with a white blaze and large blue eyes, sitting at a desk. `--tool` may be repeated; the agent registers those published names through `MCPStreamableHTTPTool` and calls the first one. The image call omits `model`, so the host uses the registry image folder. An omitted `--size` uses `docs/<id>/smoke.json` width and height. Seed is 0. Prints the PNG byte count. The next turn asks whether the picture shows that stylized horse rather than a photograph. Exit 0 means the reply affirms it. The PNG is `~/.favlo/artifacts/favlo-horse.png`. Uses the listener session. Not part of `pytest`.
 
 ## Video
 
@@ -181,7 +181,7 @@ The agent instructions are the horse persona. The user asks that horse to draw a
 python -m harness.video_smoke_agent --pipeline <id> --tool generate_video
 ```
 
-The still is `tests/assets/favlo-horse.png`. The pipeline resizes it to the clip size. `--tool` may be repeated. Those local names are the tools the pipeline already publishes. The agent registers exactly those published names through `MCPStreamableHTTPTool` and calls the first one with `video_prompt` (or `prompt`), the size, and the duration `frames / fps` from `docs/<id>/smoke.json`. The still is injected as the `image` argument. It reads the result into `artifacts/video-smoke-agent.mp4`. The same chat model reads frame 0, the middle frame, and the last frame and must affirm `prompt` in that file. Exit 0 means each frame was affirmed and the file has that geometry. Uses the listener session. Not part of `pytest`.
+The still is `tests/assets/favlo-horse.png`. The pipeline resizes it to the clip size. `--tool` may be repeated. Those local names are the tools the pipeline already publishes. The agent registers exactly those published names through `MCPStreamableHTTPTool` and calls the first one with `video_prompt` (or `prompt`), the size, and the duration `frames / fps` from `docs/<id>/smoke.json`. The still is injected as the `image` argument. It reads the result into `~/.favlo/artifacts/video-smoke-agent.mp4`. The same chat model reads frame 0, the middle frame, and the last frame and must affirm `prompt` in that file. Exit 0 means each frame was affirmed and the file has that geometry. Uses the listener session. Not part of `pytest`.
 
 ### TI2V smoke agent
 
@@ -189,7 +189,7 @@ The still is `tests/assets/favlo-horse.png`. The pipeline resizes it to the clip
 python -m harness.video_ti2v_agent --pipeline <id> --tool generate_video_t2v --tool generate_video_i2v
 ```
 
-Pass the text tool first and the still tool second. The text clip omits the still. The still clip passes `tests/assets/favlo-horse.png`, and the pipeline resizes it to `i2v_width` and `i2v_height` from `docs/<id>/smoke.json`. Outputs are `artifacts/video-ti2v-t2v.mp4` and `artifacts/video-ti2v-agent.mp4`. Vision checks frame 0, the middle frame, and the last frame of the still clip against the prompt. Exit 0 means both files match smoke sizes and frame count and each frame was affirmed. Uses the listener session. Not part of `pytest`.
+Pass the text tool first and the still tool second. The text clip omits the still. The still clip passes `tests/assets/favlo-horse.png`, and the pipeline resizes it to `i2v_width` and `i2v_height` from `docs/<id>/smoke.json`. Outputs are `~/.favlo/artifacts/video-ti2v-t2v.mp4` and `~/.favlo/artifacts/video-ti2v-agent.mp4`. Vision checks frame 0, the middle frame, and the last frame of the still clip against the prompt. Exit 0 means both files match smoke sizes and frame count and each frame was affirmed. Uses the listener session. Not part of `pytest`.
 
 ### Video quality comparison
 
@@ -197,7 +197,7 @@ Pass the text tool first and the still tool second. The text clip omits the stil
 python -m harness.video_quality_agent --pipeline <id> --tool generate_video
 ```
 
-The still is `tests/assets/favlo-horse.png`. The pipeline resizes it to 416×240. Calls the published tool twice at `quality` `low` and then `max`, with no chat between tasks, and reads each MP4 into `artifacts/video-quality-low.mp4` and `artifacts/video-quality-max.mp4`. Exit 0 means both files are 5 frames at 416×240 and the max file is larger. Uses the listener session. Not part of `pytest`.
+The still is `tests/assets/favlo-horse.png`. The pipeline resizes it to 416×240. Calls the published tool twice at `quality` `low` and then `max`, with no chat between tasks, and reads each MP4 into `~/.favlo/artifacts/video-quality-low.mp4` and `~/.favlo/artifacts/video-quality-max.mp4`. Exit 0 means both files are 5 frames at 416×240 and the max file is larger. Uses the listener session. Not part of `pytest`.
 
 ## Music
 
@@ -207,7 +207,7 @@ The still is `tests/assets/favlo-horse.png`. The pipeline resizes it to 416×240
 python -m harness.music_smoke_agent --pipeline <id> --tool generate_music
 ```
 
-`--tool` may be repeated. The agent registers those published names through `MCPStreamableHTTPTool` and calls the first one with the model, prompt, lyrics, seconds, seed, bpm, keyscale, and timesignature in `docs/<id>/smoke.json`. Reads the WAV into `artifacts/music-smoke-agent.wav`. `python -m harness.inspect_wav` writes the report and `artifacts/music-smoke-agent.inspect.png`. The report adds key, pitch, harmony, quiet slices, and tempo; optional flags compare to the request. Exit 0 means template seconds, key, and bpm match the smoke request and the file is the note's duration, 48 kHz, stereo, with RMS above the silence floor. Uses the listener session. Not part of `pytest`.
+`--tool` may be repeated. The agent registers those published names through `MCPStreamableHTTPTool` and calls the first one with the model, prompt, lyrics, seconds, seed, bpm, keyscale, and timesignature in `docs/<id>/smoke.json`. Reads the WAV into `~/.favlo/artifacts/music-smoke-agent.wav`. `python -m harness.inspect_wav` writes the report and `~/.favlo/artifacts/music-smoke-agent.inspect.png`. The report adds key, pitch, harmony, quiet slices, and tempo; optional flags compare to the request. Exit 0 means template seconds, key, and bpm match the smoke request and the file is the note's duration, 48 kHz, stereo, with RMS above the silence floor. Uses the listener session. Not part of `pytest`.
 
 ### Music long agent
 
@@ -215,7 +215,7 @@ python -m harness.music_smoke_agent --pipeline <id> --tool generate_music
 python -m harness.music_long_agent --pipeline <id> --tool generate_music [--card long.json]
 ```
 
-Calls the published tool for the request in `docs/<id>/<card>` (default `long.json`) and reads the WAV into `artifacts/music-long-agent.wav`. The inspect report is checked like the smoke agent. Exit 0 also requires spectral flatness at or below 0.35, quiet slices at or below 15% of the half-second grid, a key margin of at least 0.02, and a one-second join no more than 15 times the median step beside it. Prints `seam_ratio`. Uses the listener session. Not part of `pytest`. `tests/test_music_long_agent.py` checks those gates without a listener.
+Calls the published tool for the request in `docs/<id>/<card>` (default `long.json`) and reads the WAV into `~/.favlo/artifacts/music-long-agent.wav`. The inspect report is checked like the smoke agent. Exit 0 also requires spectral flatness at or below 0.35, quiet slices at or below 15% of the half-second grid, a key margin of at least 0.02, and a one-second join no more than 15 times the median step beside it. Prints `seam_ratio`. Uses the listener session. Not part of `pytest`. `tests/test_music_long_agent.py` checks those gates without a listener.
 
 ## Voice
 
@@ -225,7 +225,7 @@ Calls the published tool for the request in `docs/<id>/<card>` (default `long.js
 python -m harness.voice_smoke_agent --pipeline <id> --tool generate_voice
 ```
 
-`--tool` may be repeated. The agent registers those published names through `MCPStreamableHTTPTool` and calls the first one with the model, line, and persona in `docs/<id>/smoke.json`. Reads the WAV into `artifacts/voice-smoke-agent.wav`. Exit 0 means mono at the note's sample rate, RMS above the silence floor, and duration inside `max_seconds`. Uses the listener session. Not part of `pytest`. `tests/test_voice_smoke_agent.py` checks the same format rule without a listener.
+`--tool` may be repeated. The agent registers those published names through `MCPStreamableHTTPTool` and calls the first one with the model, line, and persona in `docs/<id>/smoke.json`. Reads the WAV into `~/.favlo/artifacts/voice-smoke-agent.wav`. Exit 0 means mono at the note's sample rate, RMS above the silence floor, and duration inside `max_seconds`. Uses the listener session. Not part of `pytest`. `tests/test_voice_smoke_agent.py` checks the same format rule without a listener.
 
 ## Media preemption
 
@@ -236,7 +236,7 @@ python -m harness.media_pipeline
 python -m harness.media_pipeline i2v
 ```
 
-One Microsoft Agent Framework agent preempts the registered media pipelines. It discovers them from the catalog and each pipeline's `smoke.json`. Kind names after the command run that subset, in catalog order: `image`, `i2v`, `t2v`, `music`, `voice`. An omitted list runs every kind. Each case starts the MCP task; the next turn is a chat completion that preempts it. The tool polls `media_status` and `tasks/get` and reads the file into `artifacts/media-preempt-*`. Exit 0 means every selected task was paused with `task is ongoing` and the same task finished at the expected shape. Uses the listener session. Not part of `pytest`. `tests/test_media_pipeline_harness.py` checks the pause-then-complete rule and the name filter without a listener.
+One Microsoft Agent Framework agent preempts the registered media pipelines. It discovers them from the catalog and each pipeline's `smoke.json`. Kind names after the command run that subset, in catalog order: `image`, `i2v`, `t2v`, `music`, `voice`. An omitted list runs every kind. Each case starts the MCP task; the next turn is a chat completion that preempts it. The tool polls `media_status` and `tasks/get` and reads the file into `~/.favlo/artifacts/media-preempt-*`. Exit 0 means every selected task was paused with `task is ongoing` and the same task finished at the expected shape. Uses the listener session. Not part of `pytest`. `tests/test_media_pipeline_harness.py` checks the pause-then-complete rule and the name filter without a listener.
 
 ## Helpers
 

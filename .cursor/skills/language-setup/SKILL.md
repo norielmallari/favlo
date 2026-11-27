@@ -24,7 +24,7 @@ One `setup` command prepares a language pipeline. Read this package's `AGENTS.md
 
 `--repo org/name` downloads that repository instead, when it uses the same tensor names. Example: `ExampleOrg/Example-Model`. The quantize, registry, and checkout steps stay the same.
 
-`quantize` on a checkout already on disk uses the same defaults and updates the registry. A checkout under `models/` is removed unless `--keep-bf16` is set. A checkout outside `models/` stays.
+`quantize` on a checkout already on disk uses the same defaults and updates the registry. A checkout under `~/.favlo/models/` is removed unless `--keep-bf16` is set. A checkout outside `~/.favlo/models/` stays.
 
 ## Disk
 

@@ -4,7 +4,7 @@ Text-to-video and image-to-video on the Metal 4.1 GPU.
 
 The weights are the 5B transformer from [Wan-AI/Wan2.2-TI2V-5B](https://huggingface.co/Wan-AI/Wan2.2-TI2V-5B).
 
-The packed record is `models/Wan2.2-TI2V-5B-int8`.
+The packed record is `~/.favlo/models/Wan2.2-TI2V-5B-int8`.
 
 `wan22_ti2v_5b.portable` is the serve entry. `favlo --wan22_ti2v_5b` and `favlo serve` import that package. That entry opens `metal41` on Apple Silicon and `cuda` on Windows. The CUDA generate path raises until the int4 DiT forward is packed.
 
@@ -84,11 +84,9 @@ uv run favlo --wan22_ti2v_5b umt5 setup
 uv run favlo --wan22_ti2v_5b umt5 quantize --format wan
 ```
 
-That writes `models/google/umt5-xxl-int8` with the tokenizer inside the pack and removes the BF16 checkout.
+That writes `~/.favlo/models/google/umt5-xxl-int8` with the tokenizer inside the pack and removes the BF16 checkout.
 
 A clip reads that directory.
-
-`favlo --wan22_i2v umt5` writes the same pack.
 
 ### Download the VAE
 
@@ -96,7 +94,7 @@ A clip reads that directory.
 uv run favlo --wan22_ti2v_5b setup
 ```
 
-That command downloads `Wan2.2_VAE.pth` from [Wan-AI/Wan2.2-TI2V-5B](https://huggingface.co/Wan-AI/Wan2.2-TI2V-5B) into `models/Wan-AI/Wan2.2-TI2V-5B/`.
+That command downloads `Wan2.2_VAE.pth` from [Wan-AI/Wan2.2-TI2V-5B](https://huggingface.co/Wan-AI/Wan2.2-TI2V-5B) into `~/.favlo/models/Wan-AI/Wan2.2-TI2V-5B/`.
 
 - It does not download the DiT.
 - It does not pack a record.
@@ -109,7 +107,7 @@ That command downloads `Wan2.2_VAE.pth` from [Wan-AI/Wan2.2-TI2V-5B](https://hug
 
 `quantize` reads a local DiT checkpoint.
 
-It writes `models/Wan2.2-TI2V-5B-int8` and registers that folder.
+It writes `~/.favlo/models/Wan2.2-TI2V-5B-int8` and registers that folder.
 
 The client model field is `Wan2.2-TI2V-5B-int8`.
 

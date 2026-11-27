@@ -34,7 +34,7 @@ Download, pack, and the first chat are [README.md](README.md).
 
 ## Registry
 
-- The row key in `models/registry.json` is the packed folder, such as `Qwen3.8-27B-fp4`.
+- The row key in `~/.favlo/models/registry.json` is the packed folder, such as `Qwen3.8-27B-fp4`.
 - The alias `qwen38_27b` is the public id and is not the key.
 - Write the field on that folder and save.
 - `set_model_mtp` and `set_alias` take the public id.
@@ -111,7 +111,7 @@ uv run python -c 'from favlo.smoke_lock import unload_model; unload_model()'
 
 ## Record
 
-- `quantize` streams a Hugging Face BF16 checkout into `models/Qwen3.8-27B-fp4`.
+- `quantize` streams a Hugging Face BF16 checkout into `~/.favlo/models/Qwen3.8-27B-fp4`.
 - Language projections and the feed-forward are fp4 E2M1 with an E8M0 scale every 32 along K.
 - The embedding, `lm_head`, and MTP matrices are fp8 E4M3 with an E8M0 scale every 32 along K.
 - Vision-tower matrices are fp8 E4M3 with an E8M0 scale every 32 along K. Vision norms and biases stay Metal `half`.
@@ -120,8 +120,8 @@ uv run python -c 'from favlo.smoke_lock import unload_model; unload_model()'
 - One-dimensional parameters stay Metal `half`: RMSNorm gains, `A_log`, `dt_bias`, and biases.
 - The depthwise convolution stays `half` with shape `[10240, 4]`.
 - `--ffn-fp8` is a percentage of the 64 language feed-forward layers. Omitting it, or passing an empty value, promotes none.
-- `100` stores all 64 as fp8 E4M3 and writes `models/Qwen3.8-27B-fp8`.
-- A percentage in between writes `models/Qwen3.8-27B-fp8-e<P>`, where `<P>` is that percentage. `20` writes `models/Qwen3.8-27B-fp8-e20`.
+- `100` stores all 64 as fp8 E4M3 and writes `~/.favlo/models/Qwen3.8-27B-fp8`.
+- A percentage in between writes `~/.favlo/models/Qwen3.8-27B-fp8-e<P>`, where `<P>` is that percentage. `20` writes `~/.favlo/models/Qwen3.8-27B-fp8-e20`.
 - The layer count is the largest whole number that does not exceed that percentage, so `20` is 12 layers. Those layers are the highest BF16-to-fp4 relative errors. Gate, up, and down move together.
 - `quantize` stores MTP matrices as fp8 E4M3 in `mtp.bin`. One-dimensional MTP parameters stay Metal `half` in that file.
 - `calibrate` rewrites the language projections of a finished record. The embedding and `lm_head` stay round-to-nearest fp8. Vision-tower matrices and MTP stay the round-to-nearest fp8 pack.
@@ -155,11 +155,11 @@ uv run python -c 'from favlo.smoke_lock import unload_model; unload_model()'
 `delete <folder-or-alias>` removes:
 
 - that registry row
-- the packed directory under `models/`
-- a checkout still under `models/` when no other row uses it
+- the packed directory under `~/.favlo/models/`
+- a checkout still under `~/.favlo/models/` when no other row uses it
 - that record's prefix files under `~/.favlo/prefix/qwen38_27b/`
 
-A checkout outside `models/` stays. A `:instruct` or `:thinking` suffix deletes that same model.
+A checkout outside `~/.favlo/models/` stays. A `:instruct` or `:thinking` suffix deletes that same model.
 
 `bf16` does not run a layer against the stored BF16 values.
 

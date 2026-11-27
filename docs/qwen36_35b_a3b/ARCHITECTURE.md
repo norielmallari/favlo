@@ -49,7 +49,7 @@ Kernels, the packed record layout, the registry field table, and the forward pat
 
 ## Record
 
-- `quantize` streams a Hugging Face BF16 checkout into `models/<name>-fp8-e<P>`.
+- `quantize` streams a Hugging Face BF16 checkout into `~/.favlo/models/<name>-fp8-e<P>`.
 - `--expert-fp8` is the percentage of routed experts stored as fp8.
 - Any number from 0 to 100 is accepted.
 - The default is 20. 100 stores every routed expert as fp8.
@@ -66,11 +66,11 @@ Kernels, the packed record layout, the registry field table, and the forward pat
 - The value follows Docker/Go log filters: a Go duration relative to now (`24h`, `1h30m`), an RFC 3339 timestamp, or unix seconds.
 - Omitting `--since` sums the whole log.
 - The packed folder still uses `--name` or `record_name`; a firing pack that keeps the same `--expert-fp8` budget uses a distinct folder such as `-fp8-e20-2`.
-- With no `--src`, quantize reads `models/Qwen3.6-35B-A3B-bf16` and writes `models/Qwen3.6-35B-A3B-fp8-e20`.
+- With no `--src`, quantize reads `~/.favlo/models/Qwen3.6-35B-A3B-bf16` and writes `~/.favlo/models/Qwen3.6-35B-A3B-fp8-e20`.
 - `favlo --qwen36_35b_a3b setup` downloads [Qwen/Qwen3.6-35B-A3B](https://huggingface.co/Qwen/Qwen3.6-35B-A3B) into that checkout with plain HTTP, packs the record, and removes the checkout unless `--keep-bf16` is set.
 - `setup --repo` downloads another repository that uses the same tensor names.
 - The value is `org/name` or a `huggingface.co` model link.
-- `delete` removes one packed folder, its registry row, a checkout still under `models/`, and that record's prefix partition.
+- `delete` removes one packed folder, its registry row, a checkout still under `~/.favlo/models/`, and that record's prefix partition.
 - With no `--name`, the packed folder is that repository's model name plus the quant format, and that folder is the registry id.
 - `--expert-fp8` selects the format.
 - The default is 20, which appends `-fp8-e20`.
@@ -80,7 +80,7 @@ Kernels, the packed record layout, the registry field table, and the forward pat
 - `--src` names another checkout.
 - `<name>` is the repository name when that source is a hub snapshot, and the directory name otherwise.
 - A directory name that ends in `-bf16` drops that suffix.
-- `--expert-fp8 0` writes `models/<name>-fp4` and leaves every quantized matrix at fp4.
+- `--expert-fp8 0` writes `~/.favlo/models/<name>-fp4` and leaves every quantized matrix at fp4.
 
 - An fp4 routed expert is one 1,671,168-byte image and an fp8 expert is one 3,244,032-byte image: gate-up `[1024, 2048]` then down `[2048, 512]`, with an E8M0 scale every 32 along K.
 - File order is the router order.
@@ -107,7 +107,7 @@ Kernels, the packed record layout, the registry field table, and the forward pat
 
 ## Registry
 
-- The row key in `models/registry.json` is the packed folder, such as `Qwen3.6-35B-A3B-fp8-e20`.
+- The row key in `~/.favlo/models/registry.json` is the packed folder, such as `Qwen3.6-35B-A3B-fp8-e20`.
 - The alias `qwen36_35b_a3b` is the public id and is not the key.
 - Write the field on that folder and save.
 - `set_model_mtp` and `set_alias` take the public id.

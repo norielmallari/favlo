@@ -1,6 +1,6 @@
 # BGE-M3
 
-Embeddings pipeline `bge_m3` serves [BAAI/bge-m3](https://huggingface.co/BAAI/bge-m3) (MIT License) through `favlo serve` after `quantize` registers the packed record at `models/bge-m3-int8`.
+Embeddings pipeline `bge_m3` serves [BAAI/bge-m3](https://huggingface.co/BAAI/bge-m3) (MIT License) through `favlo serve` after `quantize` registers the packed record at `~/.favlo/models/bge-m3-int8`.
 
 Chen et al., [arXiv:2402.03216](https://arxiv.org/abs/2402.03216).
 
@@ -22,7 +22,7 @@ uv run favlo --bge_m3 embed --text <sentence>
 
 Official weights are [BAAI/bge-m3](https://huggingface.co/BAAI/bge-m3).
 
-- `quantize` reads the publisher checkout and writes `models/bge-m3-int8`.
+- `quantize` reads the publisher checkout and writes `~/.favlo/models/bge-m3-int8`.
 - It is the only command that opens that checkout.
 - `embed` prints the 1024-dimensional dense vector from an existing record.
 - It does not quantize.

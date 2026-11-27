@@ -15,9 +15,9 @@ uv run python -m harness.analyze_experts_firing --model <alias-or-folder> --sinc
 uv run python -m harness.analyze_experts_firing
 ```
 
-Omitting `--model` prints every telemetry pack that has a matching `models/<folder>` record. `--since` is a Go duration (`24h`, `1h30m`), an RFC 3339 timestamp, or unix seconds. Default is `24h`. `--utc` prints finished times in UTC; omit it for the local zone. `--now` pins the clock for a duration bound (tests).
+Omitting `--model` prints every telemetry pack that has a matching `~/.favlo/models/<folder>` record. `--since` is a Go duration (`24h`, `1h30m`), an RFC 3339 timestamp, or unix seconds. Default is `24h`. `--utc` prints finished times in UTC; omit it for the local zone. `--now` pins the clock for a duration bound (tests).
 
-The script resolves the alias to the packed folder basename. The log is `~/.favlo/telemetry/<folder>/firing.sqlite`. The width plane is `models/<folder>/experts/widths.bin` (byte `8` is fp8, byte `4` is fp4).
+The script resolves the alias to the packed folder basename. The log is `~/.favlo/telemetry/<folder>/firing.sqlite`. The width plane is `~/.favlo/models/<folder>/experts/widths.bin` (byte `8` is fp8, byte `4` is fp4).
 
 ## Printed fields
 

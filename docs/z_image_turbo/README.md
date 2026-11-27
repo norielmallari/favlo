@@ -75,7 +75,7 @@ The pipelines stay in this checkout, so later commands use `uv run favlo` from t
 uv run favlo --z_image_turbo setup
 ```
 
-That command downloads [Tongyi-MAI/Z-Image-Turbo](https://huggingface.co/Tongyi-MAI/Z-Image-Turbo) into `models/Z-Image-Turbo` with plain HTTP.
+That command downloads [Tongyi-MAI/Z-Image-Turbo](https://huggingface.co/Tongyi-MAI/Z-Image-Turbo) into `~/.favlo/models/Z-Image-Turbo` with plain HTTP.
 
 - A public checkout does not need a token.
 - A file that already has its published size is left in place.
@@ -89,9 +89,9 @@ That command downloads [Tongyi-MAI/Z-Image-Turbo](https://huggingface.co/Tongyi-
 uv run favlo --z_image_turbo quantize --int8
 ```
 
-That command reads `models/Z-Image-Turbo` and registers the folder `Z-Image-Turbo-int8` in `models/registry.json`.
+That command reads `~/.favlo/models/Z-Image-Turbo` and registers the folder `Z-Image-Turbo-int8` in `~/.favlo/models/registry.json`.
 
-- The row stores `models/Z-Image-Turbo-int8`.
+- The row stores `~/.favlo/models/Z-Image-Turbo-int8`.
 - The client model field is `Z-Image-Turbo-int8`.
 - When the registry image default is empty, that registration stores `Z-Image-Turbo-int8` as the default.
 - A default that is already set stays.
@@ -101,7 +101,7 @@ That command reads `models/Z-Image-Turbo` and registers the folder `Z-Image-Turb
 - Running `quantize` again on that directory packs any missing VAE encoder tensors and leaves the other planes in place.
 - An unfinished directory is replaced.
 
-`quantize` without `--int8` writes `models/Z-Image-Turbo-fp4`.
+`quantize` without `--int8` writes `~/.favlo/models/Z-Image-Turbo-fp4`.
 
 - It does not read the int8 record.
 - The fp4 directory is not the served record.
@@ -116,14 +116,14 @@ uv run favlo --z_image_turbo quantize
 
 `--weights` is one `.safetensors` file, or a directory of those files.
 
-With no `--name` and no `--out`, the packed folder is that file name without `.safetensors`, or that directory name, plus `-int8` when `--int8` is set, or `-fp4` otherwise, under `models/`.
+With no `--name` and no `--out`, the packed folder is that file name without `.safetensors`, or that directory name, plus `-int8` when `--int8` is set, or `-fp4` otherwise, under `~/.favlo/models/`.
 
 A name that already ends in that suffix is kept.
 
 The folder is the registry id.
 
 ```text
-uv run favlo --z_image_turbo quantize --int8 --weights models/example-model.safetensors
+uv run favlo --z_image_turbo quantize --int8 --weights ~/.favlo/models/example-model.safetensors
 ```
 
 That registers `example-model-int8`.
@@ -131,21 +131,21 @@ That registers `example-model-int8`.
 The client model field is `example-model-int8`.
 
 ```text
-uv run favlo --z_image_turbo quantize --weights models/example-model.safetensors
+uv run favlo --z_image_turbo quantize --weights ~/.favlo/models/example-model.safetensors
 ```
 
 - `--name` replaces that folder.
 - The name is used as written, and it is the registry id.
 
 ```text
-uv run favlo --z_image_turbo quantize --weights models/example-model.safetensors --name example-model
+uv run favlo --z_image_turbo quantize --weights ~/.favlo/models/example-model.safetensors --name example-model
 ```
 
 That registers `example-model`.
 
 The official folder `Z-Image-Turbo-int8` stays on the official pack.
 
-- A weights-only file copies the tokenizer from `models/Z-Image-Turbo` when that checkout contains `tokenizer/tokenizer.json`.
+- A weights-only file copies the tokenizer from `~/.favlo/models/Z-Image-Turbo` when that checkout contains `tokenizer/tokenizer.json`.
 - Otherwise pass `--tokenizer-source` pointing at a tree that contains `tokenizer/`.
 - The copy is written into the packed record.
 - `--out` names the packed directory.

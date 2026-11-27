@@ -51,7 +51,7 @@ This checkout is release 0.6.0. PyPI publishes the runtime under `src/favlo`. Th
 uv run favlo --z_image_base setup
 ```
 
-- Downloads [Tongyi-MAI/Z-Image](https://huggingface.co/Tongyi-MAI/Z-Image) into `models/Z-Image` with plain HTTP.
+- Downloads [Tongyi-MAI/Z-Image](https://huggingface.co/Tongyi-MAI/Z-Image) into `~/.favlo/models/Z-Image` with plain HTTP.
 - A public checkout does not need a token.
 - A file that already has its published size is left in place.
 - A short file continues on the next run.
@@ -66,8 +66,8 @@ uv run favlo --z_image_base quantize --fp4
 uv run favlo --z_image_base kernels
 ```
 
-- `quantize` reads `models/Z-Image` and registers `Z-Image-int8` in `models/registry.json`.
-- The row stores `models/Z-Image-int8`. The client model field is `Z-Image-int8`.
+- `quantize` reads `~/.favlo/models/Z-Image` and registers `Z-Image-int8` in `~/.favlo/models/registry.json`.
+- The row stores `~/.favlo/models/Z-Image-int8`. The client model field is `Z-Image-int8`.
 - It copies `tokenizer/` into that folder. Generation reads that copy.
 - A finished directory has `manifest.json` with `complete: true`.
 - Running `quantize` again on that directory returns it.
@@ -75,30 +75,30 @@ uv run favlo --z_image_base kernels
 - A new row receives sampler defaults `steps` 28, `guidance` 4, `shift` 6, `cfg_truncation` 1, and `cfg_normalization` 0.
 - A key already on the row is left as written.
 - A request that omits one of those fields uses the row.
-- `--fp4` writes `models/Z-Image-fp4`. It does not read the int8 record. The fp4 directory is not the served record.
+- `--fp4` writes `~/.favlo/models/Z-Image-fp4`. It does not read the int8 record. The fp4 directory is not the served record.
 
 ### Another safetensors file
 
 `--weights` is one `.safetensors` file, or a directory of those files.
 
-- With no `--name` and no `--out`, the packed folder is that file name without `.safetensors`, or that directory name, plus `-int8`, under `models/`.
+- With no `--name` and no `--out`, the packed folder is that file name without `.safetensors`, or that directory name, plus `-int8`, under `~/.favlo/models/`.
 - `--fp4` uses `-fp4` instead.
 - A name that already ends in that suffix is kept.
 - The folder is the registry id.
 
 ```text
-uv run favlo --z_image_base quantize --weights models/example-model.safetensors
+uv run favlo --z_image_base quantize --weights ~/.favlo/models/example-model.safetensors
 ```
 
 That registers `example-model-int8`.
 
 ```text
-uv run favlo --z_image_base quantize --weights models/example-model.safetensors --name example-model
+uv run favlo --z_image_base quantize --weights ~/.favlo/models/example-model.safetensors --name example-model
 ```
 
 That registers `example-model`. The official folder `Z-Image-int8` stays on the official pack.
 
-- A weights-only file copies the tokenizer from `models/Z-Image` when that checkout contains `tokenizer/tokenizer.json`.
+- A weights-only file copies the tokenizer from `~/.favlo/models/Z-Image` when that checkout contains `tokenizer/tokenizer.json`.
 - Otherwise pass `--tokenizer-source` pointing at a tree that contains `tokenizer/`.
 - `--out` names the packed directory.
 - `--name` and `--out` are not used together.

@@ -6,11 +6,11 @@ As-built detail for the `qwen35_4b` language pipeline. [README.md](README.md) is
 - The listener translates a Chat Completions body into that request.
 - Clients reach this pipeline through `favlo serve` once the record is registered.
 - Apple Silicon loads `pipelines/qwen35_4b/metal41/`. Windows loads `pipelines/qwen35_4b/cuda/`.
-- The packed directory on Apple Silicon is `models/Qwen3.5-4B-fp8`. On Windows it is `models/Qwen3.5-4B-int8`.
+- The packed directory on Apple Silicon is `~/.favlo/models/Qwen3.5-4B-fp8`. On Windows it is `~/.favlo/models/Qwen3.5-4B-int8`.
 
 ## Registry
 
-- The row key in `models/registry.json` is the packed folder, `Qwen3.5-4B-fp8`.
+- The row key in `~/.favlo/models/registry.json` is the packed folder, `Qwen3.5-4B-fp8`.
 - The alias `qwen35_4b` is the public id and is not the key.
 - Write the field on that folder and save.
 - `set_model_mtp` and `set_alias` take the public id.

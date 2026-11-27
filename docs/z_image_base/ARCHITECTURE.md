@@ -35,17 +35,17 @@ On an M5 Pro with 48 GB a printed 512 generation was 70.47 s and a printed 1024 
 
 Download, pack, and drawing a picture are in [README.md](README.md).
 
-- `setup` downloads the repository into `models/Z-Image` from the Hugging Face resolve URL.
-- `quantize` packs `models/Z-Image-int8`, registers that folder, and stores that directory on the row.
+- `setup` downloads the repository into `~/.favlo/models/Z-Image` from the Hugging Face resolve URL.
+- `quantize` packs `~/.favlo/models/Z-Image-int8`, registers that folder, and stores that directory on the row.
 - That is the served record.
 - A new row also receives the sampler defaults.
 - A key already on the row is left as written.
-- `--fp4` packs `models/Z-Image-fp4`.
+- `--fp4` packs `~/.favlo/models/Z-Image-fp4`.
 - `--weights` is one `.safetensors` file or a directory of shards; with no flag, quantize uses the setup checkout.
-- With no `--name` and no `--out`, that file or directory is packed to `models/<name>-int8`, or `models/<name>-fp4` when `--fp4` is set.
-- `--name` is the folder under `models/` and the registry id.
+- With no `--name` and no `--out`, that file or directory is packed to `~/.favlo/models/<name>-int8`, or `~/.favlo/models/<name>-fp4` when `--fp4` is set.
+- `--name` is the folder under `~/.favlo/models/` and the registry id.
 - `quantize` copies `tokenizer/` into the packed record, and generation reads that copy.
-- A weights-only path copies the tokenizer from `models/Z-Image` when that checkout is present.
+- A weights-only path copies the tokenizer from `~/.favlo/models/Z-Image` when that checkout is present.
 - Otherwise pass `--tokenizer-source`.
 - `kernels` compiles the shared shaders and checks the guidance mix against the host formula.
 
@@ -53,8 +53,8 @@ Download, pack, and drawing a picture are in [README.md](README.md).
 uv run favlo --z_image_base setup
 uv run favlo --z_image_base quantize
 uv run favlo --z_image_base quantize --fp4
-uv run favlo --z_image_base quantize --weights models/example-model.safetensors
-uv run favlo --z_image_base quantize --weights models/example-model.safetensors --name example-model
+uv run favlo --z_image_base quantize --weights ~/.favlo/models/example-model.safetensors
+uv run favlo --z_image_base quantize --weights ~/.favlo/models/example-model.safetensors --name example-model
 uv run favlo --z_image_base kernels
 ```
 
@@ -71,7 +71,7 @@ The sampler fields that a request omits come from the registry row: `steps`, `gu
 
 ## Registry
 
-The row key in `models/registry.json` is the packed folder, `Z-Image-int8` or `Z-Image-fp4`. Registration leaves `alias` null, so that folder is the public id. A sampler field is read from the file on each request. `directory` is copied at open, so close the resident model after changing it. The listener stays up.
+The row key in `~/.favlo/models/registry.json` is the packed folder, `Z-Image-int8` or `Z-Image-fp4`. Registration leaves `alias` null, so that folder is the public id. A sampler field is read from the file on each request. `directory` is copied at open, so close the resident model after changing it. The listener stays up.
 
 ```python
 from favlo.registry import load_registry, save_registry

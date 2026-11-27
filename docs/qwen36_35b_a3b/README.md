@@ -6,7 +6,7 @@ Summary for the `qwen36_35b_a3b` language pipeline. Kernels, the packed record, 
 - After a record is registered, `GET /v1/models` lists it and `model` on `POST /v1/responses` loads it.
 - `kernels`, `quantize`, `mtp-fp8`, `bf16`, `complete`, and `models` require `favlo --qwen36_35b_a3b`, which loads `qwen36_35b_a3b.portable`.
 - `portable` is the serve entry. On Apple Silicon it opens `metal41`. On Windows it opens `cuda`.
-- The packed record on Apple Silicon is `models/Qwen3.6-35B-A3B-fp8-e20`. On Windows the registered record is `models/Qwen3.6-35B-A3B-int4`, with int8 keys and values.
+- The packed record on Apple Silicon is `~/.favlo/models/Qwen3.6-35B-A3B-fp8-e20`. On Windows the registered record is `~/.favlo/models/Qwen3.6-35B-A3B-int4`, with int8 keys and values.
 
 - The official checkpoint is [Qwen/Qwen3.6-35B-A3B](https://huggingface.co/Qwen/Qwen3.6-35B-A3B).
 - Those weights are under the Apache License, Version 2.0.
@@ -63,10 +63,10 @@ uv run favlo --qwen36_35b_a3b setup
 
 That command does four things:
 
-1. Downloads [Qwen/Qwen3.6-35B-A3B](https://huggingface.co/Qwen/Qwen3.6-35B-A3B) into `models/Qwen3.6-35B-A3B-bf16` with plain HTTP. A public checkout does not need a token. A short file continues on the next run.
-2. Packs `models/Qwen3.6-35B-A3B-fp8-e20`. Twenty percent of the language routed experts are fp8. The rest of those experts are fp4. The language projections, the token embedding, `lm_head`, the vision tower, and the shared expert are fp8. MTP weights are left unpacked.
-3. Registers the folder under the alias `qwen36_35b_a3b` in `models/registry.json`. The row stores `models/Qwen3.6-35B-A3B-fp8-e20`.
-4. Removes `models/Qwen3.6-35B-A3B-bf16`. `--keep-bf16` leaves that checkout on disk.
+1. Downloads [Qwen/Qwen3.6-35B-A3B](https://huggingface.co/Qwen/Qwen3.6-35B-A3B) into `~/.favlo/models/Qwen3.6-35B-A3B-bf16` with plain HTTP. A public checkout does not need a token. A short file continues on the next run.
+2. Packs `~/.favlo/models/Qwen3.6-35B-A3B-fp8-e20`. Twenty percent of the language routed experts are fp8. The rest of those experts are fp4. The language projections, the token embedding, `lm_head`, the vision tower, and the shared expert are fp8. MTP weights are left unpacked.
+3. Registers the folder under the alias `qwen36_35b_a3b` in `~/.favlo/models/registry.json`. The row stores `~/.favlo/models/Qwen3.6-35B-A3B-fp8-e20`.
+4. Removes `~/.favlo/models/Qwen3.6-35B-A3B-bf16`. `--keep-bf16` leaves that checkout on disk.
 
 A finished directory has `manifest.json` with `complete: true`. Running `setup` again on that directory registers it, if it is not already registered, and returns.
 
@@ -125,19 +125,19 @@ uv run favlo --qwen36_35b_a3b setup --expert-fp8 0
 uv run favlo --qwen36_35b_a3b setup --repo example-org/example-model --expert-fp8 100
 ```
 
-- The first command packs `models/Qwen3.6-35B-A3B-fp4`.
-- The second packs `models/example-model-fp8-e100`.
+- The first command packs `~/.favlo/models/Qwen3.6-35B-A3B-fp4`.
+- The second packs `~/.favlo/models/example-model-fp8-e100`.
 - `quantize` accepts the same `--expert-fp8` and does not download.
-- With no `--src`, it reads `models/Qwen3.6-35B-A3B-bf16`.
+- With no `--src`, it reads `~/.favlo/models/Qwen3.6-35B-A3B-bf16`.
 - `--src` names another checkout.
-- After a successful quantize, a checkout under `models/` is removed.
+- After a successful quantize, a checkout under `~/.favlo/models/` is removed.
 - `--keep-bf16` leaves it.
-- A `--src` outside `models/` is left in place.
+- A `--src` outside `~/.favlo/models/` is left in place.
 
 `setup` does not pack MTP. `mtp-fp8` adds it to a finished record from a local checkout. Every MTP routed expert and the dense MTP matrices are stored as fp8. Language experts stay as packed. The checkout is left in place. A record that already has those weights can keep them.
 
 ```bash
-uv run favlo --qwen36_35b_a3b mtp-fp8 --src models/example-model --record models/Qwen3.6-35B-A3B-fp8-e20
+uv run favlo --qwen36_35b_a3b mtp-fp8 --src ~/.favlo/models/example-model --record ~/.favlo/models/Qwen3.6-35B-A3B-fp8-e20
 ```
 
 ### Another checkpoint
@@ -151,8 +151,8 @@ uv run favlo --qwen36_35b_a3b setup --repo example-org/example-model
 uv run favlo --qwen36_35b_a3b setup --repo https://huggingface.co/example-org/example-model
 ```
 
-- The checkout is `models/example-org--example-model-bf16`.
-- It is removed after `models/example-model-fp8-e20` is registered.
+- The checkout is `~/.favlo/models/example-org--example-model-bf16`.
+- It is removed after `~/.favlo/models/example-model-fp8-e20` is registered.
 - `--keep-bf16` leaves the checkout.
 - The client model field is `example-model-fp8-e20`.
 - `example-model-fp8-e20:instruct` and `example-model-fp8-e20:thinking` select the same cards as the official alias.
@@ -163,7 +163,7 @@ uv run favlo --qwen36_35b_a3b setup --repo https://huggingface.co/example-org/ex
 uv run favlo --qwen36_35b_a3b setup --repo example-org/example-model --name example-model
 ```
 
-That registers `example-model` and stores `models/example-model` on the row. The official alias `qwen36_35b_a3b` stays on `models/Qwen3.6-35B-A3B-fp8-e20`. A different percentage of the official checkpoint is registered under its folder name, such as `Qwen3.6-35B-A3B-fp4`.
+That registers `example-model` and stores `~/.favlo/models/example-model` on the row. The official alias `qwen36_35b_a3b` stays on `~/.favlo/models/Qwen3.6-35B-A3B-fp8-e20`. A different percentage of the official checkpoint is registered under its folder name, such as `Qwen3.6-35B-A3B-fp4`.
 
 `quantize --name example-model` packs a checkout that is already on disk into that folder and registers the same id. With no `--name` and no `--output`, the folder is the checkout directory name, dropping a trailing `-bf16`, plus the quant format.
 
@@ -176,9 +176,9 @@ uv run favlo --qwen36_35b_a3b delete qwen36_35b_a3b
 
 - `delete` takes the folder name or the alias.
 - A `:instruct` or `:thinking` suffix deletes that same model.
-- The command removes the registry row, the packed directory under `models/`, and the BF16 checkout when that checkout is still under `models/` and no other row uses it.
+- The command removes the registry row, the packed directory under `~/.favlo/models/`, and the BF16 checkout when that checkout is still under `~/.favlo/models/` and no other row uses it.
 - It also removes that record's prefix files under `~/.favlo/prefix/qwen36-35b-a3b/`.
-- A checkout outside `models/` is left in place.
+- A checkout outside `~/.favlo/models/` is left in place.
 - Another model's directory and row stay.
 
 ## Further reading

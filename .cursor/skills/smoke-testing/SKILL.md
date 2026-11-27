@@ -15,7 +15,7 @@ Every GPU smoke uses `python -m favlo.smoke_lock`. No exceptions. Do not launch 
 
 Wait until the machine is free before a command that compiles shaders, dispatches Metal, loads a checkpoint onto the device, quantizes on the device, or starts `favlo serve` in its own process. That includes `pytest`, `kernels`, `complete`, `bf16`, `probe`, and `matmul`. A CPU file quantize does not wait. Editing the write set does not wait. Reading another package does not.
 
-The machine is busy when `artifacts/pipeline-test.lock` exists and the `pid` in it is still running. A running `favlo serve` is not itself a reason to wait. The file is gitignored. Do not commit it.
+The machine is busy when `~/.favlo/artifacts/pipeline-test.lock` exists and the `pid` in it is still running. A running `favlo serve` is not itself a reason to wait. The file is gitignored. Do not commit it.
 
 `run` waits until this shell owns the lock, runs the command, and releases on every exit, including a failed command and SIGINT. When the daemon is up and no request is open, it closes the resident model and holds chat until that release. The daemon stays up. Do not kill the server, and do not kill the process that holds the lock. Do not sleep and retry acquire outside the script.
 
@@ -56,7 +56,7 @@ The model field is the pipeline name. A `:instruct` or `:thinking` id pins that 
 
 In-process, this package only. The reply collects 6 carrots. Temperature 0 is used only for greedy decode.
 
-The packed folder comes from the registry: the row marked `pipeline_default` for that pipeline, else the first registered folder. Do not hardcode a `models/` name in the smoke file.
+The packed folder comes from the registry: the row marked `pipeline_default` for that pipeline, else the first registered folder. Do not hardcode a `~/.favlo/models/` name in the smoke file.
 
 Run the carrot file that imports only this package: `tests/test_<pipeline>_smoke.py`. A memory-capped variant of that file stays skipped until its skip is removed.
 

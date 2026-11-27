@@ -9,7 +9,7 @@ Summary for the `qwen35_4b` language pipeline. Kernels, the packed record, the f
 - The official checkpoint is [Qwen/Qwen3.5-4B](https://huggingface.co/Qwen/Qwen3.5-4B).
 - Those weights are under the Apache License, Version 2.0.
 - Registration sets `default_variant` to `thinking` and `kv_cache` to `fp8_e4m3` unless the request overrides them.
-- The packed record on Apple Silicon is `models/Qwen3.5-4B-fp8`. On Windows the registered record is `models/Qwen3.5-4B-int8`.
+- The packed record on Apple Silicon is `~/.favlo/models/Qwen3.5-4B-fp8`. On Windows the registered record is `~/.favlo/models/Qwen3.5-4B-int8`.
 - The served context window is 262144 tokens.
 
 After changing an open-time registry field, unload the resident model:
@@ -33,7 +33,7 @@ How to download, pack, and talk to `qwen35_4b`. The kernel contract is [ARCHITEC
 - A network path to `huggingface.co`
 - Free disk for the BF16 checkout and the packed record at the same time
 
-- `setup` downloads the official checkpoint, packs `models/Qwen3.5-4B-fp8`, registers the alias `qwen35_4b`, and removes the BF16 checkout.
+- `setup` downloads the official checkpoint, packs `~/.favlo/models/Qwen3.5-4B-fp8`, registers the alias `qwen35_4b`, and removes the BF16 checkout.
 - `--keep-bf16` leaves that checkout on disk.
 - A sharded checkout and a single `model.safetensors` both pack.
 - Prefer the official `chat_template.jinja` (tools and thinking) over a short finetune template.
@@ -57,10 +57,10 @@ uv run favlo --qwen35_4b setup
 
 That command does four things:
 
-1. Downloads [Qwen/Qwen3.5-4B](https://huggingface.co/Qwen/Qwen3.5-4B) into `models/Qwen3.5-4B-bf16` with plain HTTP. A public checkout does not need a token. A short file continues on the next run.
-2. Packs `models/Qwen3.5-4B-fp8`. Language and vision matrices are fp8 E4M3. Norms, gains, and related vectors stay Metal `half`. MTP weights are left unpacked.
-3. Registers the folder under the alias `qwen35_4b` in `models/registry.json`. The row stores `models/Qwen3.5-4B-fp8`.
-4. Removes `models/Qwen3.5-4B-bf16`. `--keep-bf16` leaves that checkout on disk.
+1. Downloads [Qwen/Qwen3.5-4B](https://huggingface.co/Qwen/Qwen3.5-4B) into `~/.favlo/models/Qwen3.5-4B-bf16` with plain HTTP. A public checkout does not need a token. A short file continues on the next run.
+2. Packs `~/.favlo/models/Qwen3.5-4B-fp8`. Language and vision matrices are fp8 E4M3. Norms, gains, and related vectors stay Metal `half`. MTP weights are left unpacked.
+3. Registers the folder under the alias `qwen35_4b` in `~/.favlo/models/registry.json`. The row stores `~/.favlo/models/Qwen3.5-4B-fp8`.
+4. Removes `~/.favlo/models/Qwen3.5-4B-bf16`. `--keep-bf16` leaves that checkout on disk.
 
 A finished directory has `manifest.json` with `complete: true`. Running `setup` again on that directory registers it, if it is not already registered, and returns.
 
@@ -79,10 +79,10 @@ uv run favlo --qwen35_4b setup --keep-bf16
 Pack a checkout that is already on disk:
 
 ```bash
-uv run favlo --qwen35_4b quantize --src models/Qwen3.5-4B-bf16
+uv run favlo --qwen35_4b quantize --src ~/.favlo/models/Qwen3.5-4B-bf16
 ```
 
-- With no `--src`, `quantize` reads `models/Qwen3.5-4B-bf16`.
+- With no `--src`, `quantize` reads `~/.favlo/models/Qwen3.5-4B-bf16`.
 - `--src` names another checkout.
 - `quantize` leaves the checkout in place.
 - A finished record whose tensor list matches that pack is left in place.
@@ -101,7 +101,7 @@ uv run favlo --qwen35_4b download --check
 `mtp-half` appends the official MTP matrices as Metal `half` from the SSD BF16 checkout onto a finished fp8 record. The checkout may include `mtp.safetensors` when the language shards omit those tensors.
 
 ```bash
-uv run favlo --qwen35_4b mtp-half --src models/Qwen3.5-4B-bf16
+uv run favlo --qwen35_4b mtp-half --src ~/.favlo/models/Qwen3.5-4B-bf16
 ```
 
 - A request field `mtp` wins; omitted uses the registry row (default off).

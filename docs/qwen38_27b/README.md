@@ -54,7 +54,7 @@ This checkout is release 0.6.0. PyPI publishes the runtime under `src/favlo`. Th
 uv run favlo --qwen38_27b download
 ```
 
-- That command downloads [Qwen/Qwen3.8-27B](https://huggingface.co/Qwen/Qwen3.8-27B) into `models/Qwen3.8-27B-bf16` with plain HTTP.
+- That command downloads [Qwen/Qwen3.8-27B](https://huggingface.co/Qwen/Qwen3.8-27B) into `~/.favlo/models/Qwen3.8-27B-bf16` with plain HTTP.
 - A public checkout does not need a token.
 - A short file continues on the next run.
 - A finished download writes `fetch_complete.json`.
@@ -72,13 +72,13 @@ uv run favlo --qwen38_27b download --check
 
 ### Pack
 
-The default pack writes `models/Qwen3.8-27B-fp4`. Language projections and the feed-forward are fp4. The embedding, `lm_head`, MTP, and the vision tower are fp8.
+The default pack writes `~/.favlo/models/Qwen3.8-27B-fp4`. Language projections and the feed-forward are fp4. The embedding, `lm_head`, MTP, and the vision tower are fp8.
 
 ```bash
-uv run favlo --qwen38_27b quantize --src models/Qwen3.8-27B-bf16
+uv run favlo --qwen38_27b quantize --src ~/.favlo/models/Qwen3.8-27B-bf16
 ```
 
-- That command registers the folder under the alias `qwen38_27b` in `models/registry.json`.
+- That command registers the folder under the alias `qwen38_27b` in `~/.favlo/models/registry.json`.
 - The row stores the directory that was written.
 - It sets `mtp` true and `mtp_depth` 3 when the row does not already store `mtp`.
 - `models add` does the same.
@@ -89,7 +89,7 @@ uv run favlo --qwen38_27b quantize --src models/Qwen3.8-27B-bf16
 
 - With no `--src`, `quantize` reads the Hugging Face cache snapshot for [Qwen/Qwen3.8-27B](https://huggingface.co/Qwen/Qwen3.8-27B).
 - A missing cache is an error.
-- `--src` names a local BF16 checkout, including `models/Qwen3.8-27B-bf16`.
+- `--src` names a local BF16 checkout, including `~/.favlo/models/Qwen3.8-27B-bf16`.
 - `--output` names the packed directory.
 - The alias stays `qwen38_27b`.
 
@@ -97,10 +97,10 @@ uv run favlo --qwen38_27b quantize --src models/Qwen3.8-27B-bf16
 
 `--ffn-fp8` is a percentage of the 64 language feed-forward layers. Omitting it stores the language projections and the feed-forward as fp4.
 
-- No `--ffn-fp8` writes `models/Qwen3.8-27B-fp4`. This is the default.
-- `100` stores all 64 language feed-forward layers as fp8 and writes `models/Qwen3.8-27B-fp8`.
-- Any other percentage stores that share of the language feed-forward layers as fp8 and writes `models/Qwen3.8-27B-fp8-e<P>`, where `<P>` is that percentage.
-- `20` writes `models/Qwen3.8-27B-fp8-e20`.
+- No `--ffn-fp8` writes `~/.favlo/models/Qwen3.8-27B-fp4`. This is the default.
+- `100` stores all 64 language feed-forward layers as fp8 and writes `~/.favlo/models/Qwen3.8-27B-fp8`.
+- Any other percentage stores that share of the language feed-forward layers as fp8 and writes `~/.favlo/models/Qwen3.8-27B-fp8-e<P>`, where `<P>` is that percentage.
+- `20` writes `~/.favlo/models/Qwen3.8-27B-fp8-e20`.
 - The count is the largest whole number that does not exceed that percentage, so `20` is 12 layers.
 - Those layers are the highest BF16-to-fp4 relative errors.
 - Gate, up, and down move together.
@@ -112,7 +112,7 @@ uv run favlo --qwen38_27b quantize --src models/Qwen3.8-27B-bf16
 `calibrate` rewrites a finished record. Language projections use GPTQ with the FOEM update. The embedding, `lm_head`, the vision tower, and MTP stay as `quantize` wrote them.
 
 ```bash
-uv run favlo --qwen38_27b calibrate --src models/Qwen3.8-27B-bf16 --record models/Qwen3.8-27B-fp4
+uv run favlo --qwen38_27b calibrate --src ~/.favlo/models/Qwen3.8-27B-bf16 --record ~/.favlo/models/Qwen3.8-27B-fp4
 ```
 
 - A missing record is packed first. Language projections are round-to-nearest fp4. The embedding, `lm_head`, MTP, and the vision tower are round-to-nearest fp8.
@@ -124,8 +124,8 @@ uv run favlo --qwen38_27b calibrate --src models/Qwen3.8-27B-bf16 --record model
 - `mtp-half` rewrites MTP matrices in `mtp.bin` to Metal `half`.
 
 ```bash
-uv run favlo --qwen38_27b quantize --src models/Qwen3.8-27B-bf16 --ffn-fp8 100
-uv run favlo --qwen38_27b quantize --src models/Qwen3.8-27B-bf16 --ffn-fp8 20
+uv run favlo --qwen38_27b quantize --src ~/.favlo/models/Qwen3.8-27B-bf16 --ffn-fp8 100
+uv run favlo --qwen38_27b quantize --src ~/.favlo/models/Qwen3.8-27B-bf16 --ffn-fp8 20
 ```
 
 ### Talk to it
@@ -177,11 +177,11 @@ uv run favlo --qwen38_27b delete qwen38_27b
 The command removes:
 
 - the registry row
-- the packed directory under `models/`
-- the BF16 checkout when that checkout is still under `models/` and no other row uses it
+- the packed directory under `~/.favlo/models/`
+- the BF16 checkout when that checkout is still under `~/.favlo/models/` and no other row uses it
 - that record's prefix files under `~/.favlo/prefix/qwen38_27b/`
 
-A checkout outside `models/` is left in place. Another model's directory and row stay.
+A checkout outside `~/.favlo/models/` is left in place. Another model's directory and row stay.
 
 ### If download stops
 

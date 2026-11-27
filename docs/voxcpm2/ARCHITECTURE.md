@@ -22,7 +22,7 @@ Another pipeline does not edit it.
 - Text-semantic stack: MiniCPM-4, [arXiv:2506.07900](https://arxiv.org/abs/2506.07900).
 - Kernel papers: [references.md](references.md).
 
-`setup` downloads the checkout into `models/openbmb/VoxCPM2`.
+`setup` downloads the checkout into `~/.favlo/models/openbmb/VoxCPM2`.
 
 - `model.safetensors` is 4,580,080,592 bytes, bfloat16.
 - `audiovae.pth` is 376,951,122 bytes.
@@ -191,13 +191,13 @@ This package does not keep a private memory cap.
 
 `models add <folder>` writes `manifest.json` with `complete` true when `config.json` is present and the directory holds `model.safetensors` or `weights.bin`, then registers the folder.
 
-The served record is `models/VoxCPM2`, a link to the checkout.
+The served record is `~/.favlo/models/VoxCPM2`, a link to the checkout.
 
 `setup` still does not register.
 
 ## Registry
 
-The row key in `models/registry.json` is the folder passed to `models add`, `VoxCPM2` for the served link.
+The row key in `~/.favlo/models/registry.json` is the folder passed to `models add`, `VoxCPM2` for the served link.
 
 `setup` does not register.
 
@@ -291,6 +291,6 @@ The row does not list speakers or emotions.
 
 `python -m harness.voice_smoke_agent --pipeline voxcpm2 --tool generate_voice` calls that tool for the model, line, and persona in [smoke.json](smoke.json).
 
-The file is `artifacts/voice-smoke-agent.wav`, 48 kHz mono, with RMS above the silence floor and a duration inside `max_seconds`.
+The file is `~/.favlo/artifacts/voice-smoke-agent.wav`, 48 kHz mono, with RMS above the silence floor and a duration inside `max_seconds`.
 
 That run is not part of `pytest`.
