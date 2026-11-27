@@ -1433,7 +1433,7 @@ def test_open_runtime_omits_owner_when_absent(monkeypatch) -> None:
 
     module = _plugin_module(opener)
     monkeypatch.setattr("favlo.pipelines.pipeline_module", lambda _selection: module)
-    runtime = open_runtime(_selection("record", "wan22_i2v"), None, None)
+    runtime = open_runtime(_selection("record", "wan22_ti2v_5b"), None, None)
     assert runtime.path == "record"
 
 

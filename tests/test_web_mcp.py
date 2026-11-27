@@ -161,7 +161,7 @@ def test_mcp_always_load_covers_generate_memory_and_media_tasks() -> None:
     from web_api.mcp_tools import eager
 
     assert eager("z_image_turbo__generate_image")
-    assert eager("wan22_i2v__generate_video")
+    assert eager("wan22_ti2v_5b__generate_video_t2v")
     assert eager("wan22_ti2v_5b__generate_video_i2v")
     assert eager("wan22_ti2v_5b__generate_video_t2v")
     assert eager("ace_step_15_turbo__generate_music")
@@ -193,7 +193,7 @@ _EAGER = frozenset(
         "media_status",
         "media_cancel",
         "z_image_turbo__generate_image",
-        "wan22_i2v__generate_video",
+        "wan22_ti2v_5b__generate_video_t2v",
         "ace_step_15_turbo__generate_music",
         "voxcpm2__generate_voice",
     }
@@ -272,7 +272,7 @@ def test_progressive_initial_functions_include_generate_tools() -> None:
     assert "favlo_load_tool" in names
     assert "favlo_list_mcp_tools" in names
     assert "favlo_z_image_turbo__generate_image" in names
-    assert "favlo_wan22_i2v__generate_video" in names
+    assert "favlo_wan22_ti2v_5b__generate_video_t2v" in names
     assert "favlo_ace_step_15_turbo__generate_music" in names
     assert "favlo_voxcpm2__generate_voice" in names
     assert "favlo_example_pipeline__custom_tool" not in names

@@ -8,7 +8,6 @@ import wave
 from pathlib import Path
 
 from ace_step_15_turbo.metal41.schedule import MIN_SECONDS
-from wan22_i2v.portable.schedule import frames_from_duration as i2v_frames
 from wan22_ti2v_5b.metal41.request import list_resolutions
 from wan22_ti2v_5b.metal41.schedule import frames_from_duration as ti2v_frames
 
@@ -35,8 +34,7 @@ from harness.media_pipeline import (
 
 
 def test_half_a_second_is_five_frames_at_320p() -> None:
-    assert i2v_frames(CLIP_SECONDS) == FRAMES
-    assert (WIDTH, HEIGHT) == (576, 320)
+    assert (FRAMES, WIDTH, HEIGHT, CLIP_SECONDS) == (5, 576, 320, 0.5)
 
 
 def test_ti2v_duration_is_five_frames_at_the_served_size() -> None:

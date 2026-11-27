@@ -110,7 +110,7 @@ def test_a_broken_pipeline_is_skipped_so_serve_keeps_the_rest(
 
 def test_registered_media_tools_publish_without_a_device() -> None:
     names = [name for name, _record, _spec in build_catalog().published()]
-    assert "z_image_turbo__generate_image" in names
-    assert "wan22_i2v__generate_video" in names
+    assert "ace_step_15_turbo__generate_music" in names
+    assert "wan22_ti2v_5b__generate_video_t2v" in names
     assert "generate_image" not in names
     assert all("__" in name for name in names)
