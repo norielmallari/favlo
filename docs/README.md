@@ -63,7 +63,6 @@ The public tree under `docs/` is **as-built** detail. The process and the write 
 | [qwen36_35b_a3b/research/synthetic-prompt.md](qwen36_35b_a3b/research/synthetic-prompt.md) | Qwen3.6-35B-A3B cold 512-token and 10000-token prompts |
 | [qwen36_35b_a3b/research/synthetic-prompt-half.md](qwen36_35b_a3b/research/synthetic-prompt-half.md) | Qwen3.6-35B-A3B cold 512, 1024, 4096, and 10000-token prompts on the fp8-e30-24h pack with half keys and values |
 | [qwen36_35b_a3b/performance.md](qwen36_35b_a3b/performance.md) | Qwen3.6-35B-A3B recorded prefill and decode rates |
-| [gemma4_26b_a4b/README.md](gemma4_26b_a4b/README.md) | Gemma 4 26B-A4B summary |
 | [qwen35_4b/README.md](qwen35_4b/README.md) | Qwen3.5-4B language pipeline |
 | [qwen35_4b/references.md](qwen35_4b/references.md) | Papers and specifications for the Qwen3.5-4B pipeline |
 | [qwen35_4b/ceilings.md](qwen35_4b/ceilings.md) | Qwen3.5-4B kernel ceilings |
@@ -76,18 +75,15 @@ The public tree under `docs/` is **as-built** detail. The process and the write 
 | [qwen35_4b/research/coding-agent-mtp.md](qwen35_4b/research/coding-agent-mtp.md) | Qwen3.5-4B vision coding agent with MTP on |
 | [qwen35_4b/research/coding-text.md](qwen35_4b/research/coding-text.md) | Qwen3.5-4B text coding agent on fp8 keys and values |
 | [qwen35_4b/research/synthetic-prompt.md](qwen35_4b/research/synthetic-prompt.md) | Qwen3.5-4B cold 512, 1024, 4096, and 10000-token prompts |
-| [gemma4_26b_a4b/ceilings.md](gemma4_26b_a4b/ceilings.md) | Gemma 4 26B-A4B kernel and bandwidth ceilings |
-| [gemma4_26b_a4b/references.md](gemma4_26b_a4b/references.md) | Papers and specifications for the Gemma 4 pipeline |
-| [gemma4_26b_a4b/research/kernel-ceilings.md](gemma4_26b_a4b/research/kernel-ceilings.md) | Gemma 4 26B-A4B packed kernel ceiling |
-| [gemma4_26b_a4b/research/recorded-forward.md](gemma4_26b_a4b/research/recorded-forward.md) | Gemma 4 26B-A4B recorded prefill and decode runs |
-| [gemma4_26b_a4b/research/coding-agent.md](gemma4_26b_a4b/research/coding-agent.md) | Gemma 4 26B-A4B vision coding-agent rates on fp8 keys and values |
-| [gemma4_26b_a4b/research/coding-agent-half.md](gemma4_26b_a4b/research/coding-agent-half.md) | Gemma 4 26B-A4B vision coding-agent rates on the fp8-e20 pack with half keys and values |
-| [gemma4_26b_a4b/research/coding-text.md](gemma4_26b_a4b/research/coding-text.md) | Gemma 4 26B-A4B text coding-agent rate |
-| [gemma4_26b_a4b/research/coding-text-cuda.md](gemma4_26b_a4b/research/coding-text-cuda.md) | Gemma 4 26B-A4B text coding-agent rates on CUDA |
-| [gemma4_26b_a4b/research/needle-page.md](gemma4_26b_a4b/research/needle-page.md) | Gemma 4 26B-A4B page-needle rate |
-| [gemma4_26b_a4b/research/synthetic-prompt.md](gemma4_26b_a4b/research/synthetic-prompt.md) | Gemma 4 26B-A4B cold 512-token and 10000-token prompts on fp8 keys and values |
-| [gemma4_26b_a4b/research/synthetic-prompt-half.md](gemma4_26b_a4b/research/synthetic-prompt-half.md) | Gemma 4 26B-A4B cold 512, 1024, 4096, and 10000-token prompts on the fp8-e20 pack with half keys and values |
-| [gemma4_26b_a4b/benchmarks.md](gemma4_26b_a4b/benchmarks.md) | Gemma 4 26B-A4B harness scores against `serve` |
+| [research/history/gemma4_26b_a4b/kernel-ceilings.md](research/history/gemma4_26b_a4b/kernel-ceilings.md) | Gemma 4 26B-A4B packed kernel ceiling |
+| [research/history/gemma4_26b_a4b/recorded-forward.md](research/history/gemma4_26b_a4b/recorded-forward.md) | Gemma 4 26B-A4B recorded prefill and decode runs |
+| [research/history/gemma4_26b_a4b/coding-agent.md](research/history/gemma4_26b_a4b/coding-agent.md) | Gemma 4 26B-A4B vision coding-agent rates on fp8 keys and values |
+| [research/history/gemma4_26b_a4b/coding-agent-half.md](research/history/gemma4_26b_a4b/coding-agent-half.md) | Gemma 4 26B-A4B vision coding-agent rates on the fp8-e20 pack with half keys and values |
+| [research/history/gemma4_26b_a4b/coding-text.md](research/history/gemma4_26b_a4b/coding-text.md) | Gemma 4 26B-A4B text coding-agent rate |
+| [research/history/gemma4_26b_a4b/coding-text-cuda.md](research/history/gemma4_26b_a4b/coding-text-cuda.md) | Gemma 4 26B-A4B text coding-agent rates on CUDA |
+| [research/history/gemma4_26b_a4b/needle-page.md](research/history/gemma4_26b_a4b/needle-page.md) | Gemma 4 26B-A4B page-needle rate |
+| [research/history/gemma4_26b_a4b/synthetic-prompt.md](research/history/gemma4_26b_a4b/synthetic-prompt.md) | Gemma 4 26B-A4B cold 512-token and 10000-token prompts on fp8 keys and values |
+| [research/history/gemma4_26b_a4b/synthetic-prompt-half.md](research/history/gemma4_26b_a4b/synthetic-prompt-half.md) | Gemma 4 26B-A4B cold 512, 1024, 4096, and 10000-token prompts on the fp8-e20 pack with half keys and values |
 | [qwen38_27b/benchmarks.md](qwen38_27b/benchmarks.md) | Harness scores against `serve` |
 | [qwen36_35b_a3b/benchmarks.md](qwen36_35b_a3b/benchmarks.md) | Harness scores against `serve` |
 | [z_image/README.md](z_image/README.md) | Shared Z-Image forward used by Turbo and the base checkpoint |
@@ -95,7 +91,6 @@ The public tree under `docs/` is **as-built** detail. The process and the write 
 | [z_image_base/README.md](z_image_base/README.md) | Z-Image summary |
 | [klein_4b/README.md](klein_4b/README.md) | FLUX.2 [klein] 4B summary |
 | [klein_4b/ceilings.md](klein_4b/ceilings.md) | FLUX.2 [klein] 4B kernel ceilings for one 576×320 edit |
-| [wan22_i2v/README.md](wan22_i2v/README.md) | Wan 2.2 I2V summary |
 | [wan22_ti2v_5b/README.md](wan22_ti2v_5b/README.md) | Wan 2.2 TI2V-5B summary |
 | [umt5_xxl/README.md](umt5_xxl/README.md) | Shared umT5-XXL int8 pack (Wan `umt5` CLI) |
 | [wan22_ti2v_5b/ceilings.md](wan22_ti2v_5b/ceilings.md) | Wan 2.2 TI2V-5B kernel ceilings |
@@ -106,10 +101,6 @@ The public tree under `docs/` is **as-built** detail. The process and the write 
 | [voxcpm2/README.md](voxcpm2/README.md) | VoxCPM2 summary |
 | [voxcpm2/references.md](voxcpm2/references.md) | Papers and specifications for the VoxCPM2 pipeline |
 | [ace_step_15_turbo/research/dit-mlp-fp4-error.md](ace_step_15_turbo/research/dit-mlp-fp4-error.md) | ACE-Step XL Turbo DiT MLP fp4 error ranking |
-| [wan22_i2v/research/clip-ceiling.md](wan22_i2v/research/clip-ceiling.md) | Wan 2.2 I2V 9-frame kernel sum |
-| [wan22_i2v/research/five-second-clip.md](wan22_i2v/research/five-second-clip.md) | Wan 2.2 I2V 81-frame printed stage times |
-| [wan22_i2v/research/block-fp4-error.md](wan22_i2v/research/block-fp4-error.md) | Wan 2.2 I2V fp8 block ranking |
-| [wan22_i2v/research/int8-weight-error.md](wan22_i2v/research/int8-weight-error.md) | Wan 2.2 I2V int8 weight error |
 | [wan22_ti2v_5b/research/int8-weight-error.md](wan22_ti2v_5b/research/int8-weight-error.md) | Wan 2.2 TI2V-5B int8 weight error |
 | [wan22_ti2v_5b/research/clip-ceiling.md](wan22_ti2v_5b/research/clip-ceiling.md) | Wan 2.2 TI2V-5B 9-frame kernel sum and printed clips |
 | [z_image_turbo/research/generation-ceiling.md](z_image_turbo/research/generation-ceiling.md) | Z-Image-Turbo 1280 generation sum |

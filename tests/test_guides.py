@@ -23,12 +23,9 @@ def test_models_guide_names_the_official_checkpoints() -> None:
     assert "Qwen/Qwen3.5-4B" in text
     assert "favlo serve` with an empty registry downloads that checkpoint" in text
     assert "favlo --qwen35_4b setup" in text
-    assert "packs `models/Qwen3.5-4B-fp8`" in text
+    assert "packs `~/.favlo/models/Qwen3.5-4B-fp8`" in text
     assert "Qwen/Qwen3.6-35B-A3B" in text
     assert "favlo --qwen36_35b_a3b setup" in text
-    assert "google/gemma-4-26B-A4B-it" in text
-    assert "favlo --gemma4_26b_a4b quantize" in text
-    assert "models/gemma-4-26B-A4B-it-fp8-e20" in text
     assert "Qwen/Qwen3.8-27B" in text
     assert "favlo --qwen38_27b download" in text
     assert "download_suggestions" in text
@@ -45,16 +42,10 @@ def test_history_is_the_carrot_naming() -> None:
 
 def test_setup_guides_load_by_pipeline_id() -> None:
     assert "qwen36_35b_a3b" in setup_pipelines()
-    assert "gemma4_26b_a4b" in setup_pipelines()
     assert "qwen38_27b" in setup_pipelines()
     assert "z_image_turbo" in setup_pipelines()
-    assert "wan22_i2v" in setup_pipelines()
+    assert "wan22_ti2v_5b" in setup_pipelines()
     assert "ace_step_15_turbo" in setup_pipelines()
-    gemma = read_setup("gemma4_26b_a4b")
-    assert "uv run favlo --gemma4_26b_a4b quantize" in gemma
-    assert "uv run favlo --gemma4_26b_a4b quantize --src models/example-model" in gemma
-    assert "google/gemma-4-26B-A4B-it" in gemma
-    assert "models/gemma-4-26B-A4B-it" in gemma
     text = read_setup("qwen36_35b_a3b")
     assert "uv run favlo --qwen36_35b_a3b setup" in text
     assert "--keep-bf16" in text
@@ -64,11 +55,7 @@ def test_setup_guides_load_by_pipeline_id() -> None:
     assert "uv run favlo --qwen38_27b delete qwen38_27b" in later
     image = read_setup("z_image_turbo")
     assert "uv run favlo --z_image_turbo setup" in image
-    assert "--weights models/example-model.safetensors" in image
-    video = read_setup("wan22_i2v")
-    assert "uv run favlo --wan22_i2v umt5 setup" in video
-    assert "uv run favlo --wan22_i2v umt5 quantize" in video
-    assert "uv run favlo --wan22_i2v setup" in video
+    assert "--weights ~/.favlo/models/example-model.safetensors" in image
     ti2v = read_setup("wan22_ti2v_5b")
     assert "uv run favlo --wan22_ti2v_5b umt5 setup" in ti2v
     assert "uv run favlo --wan22_ti2v_5b umt5 quantize" in ti2v

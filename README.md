@@ -19,13 +19,23 @@ Favlo is a runtime for language models, embeddings, and media.
 
 ## Requirements
 
-- Apple Silicon
-- Metal 4.1
-- 16 GB of memory
+### Common
+
 - Python 3.12 or newer
 - [uv](https://docs.astral.sh/uv/)
 
+### macOS
+
+- Apple M5 with 16 GB+ memory
+- Metal 4.1
+
 Shaders compile at Metal 4.1. A machine that cannot compile that version cannot run a pipeline. 8 GB is not enough to run a model capable of real-world agentic workflows.
+
+### Windows
+
+- NVIDIA RTX 30x series GPU with 6 GB+ VRAM
+- 16 GB+ RAM
+- NVIDIA driver
 
 ## Install
 
@@ -91,21 +101,29 @@ A Gallery is a workspace on an agent's channel.
 
 ## Supported Models
 
+### M5
+
 | Pipeline | Note | 16 GB | 24 GB | 48 GB |
 |---|---|---|---|---|
 | `qwen35_4b` | [Qwen3.5-4B](docs/qwen35_4b/README.md) | ✅ | ✅ | ✅ |
 | `qwen36_35b_a3b` | [Qwen3.6-35B-A3B](docs/qwen36_35b_a3b/README.md) | ⚠️ | ⚠️ | ✅ |
 | `inkling_2_mini` | [Inkling 2 Mini](docs/inkling_2_mini/README.md) | ❌ | ❌ | ✅ |
-| `gemma4_26b_a4b` | [Gemma 4 26B-A4B](docs/gemma4_26b_a4b/README.md) | ⚠️ | ⚠️ | ✅ |
 | `qwen38_27b` | [Qwen3.8-27B](docs/qwen38_27b/README.md) | ⚠️ | ⚠️ | ✅ |
 | `bge_m3` | [BGE-M3](docs/bge_m3/README.md) | ✅ | ✅ | ✅ |
 | `z_image_turbo` | [Z-Image-Turbo](docs/z_image_turbo/README.md) | ✅ | ✅ | ✅ |
 | `z_image_base` | [Z-Image](docs/z_image_base/README.md) | ✅ | ✅ | ✅ |
 | `klein_4b` | [FLUX.2 [klein] 4B](docs/klein_4b/README.md) | ✅ | ✅ | ✅ |
-| `wan22_i2v` | [Wan 2.2 I2V](docs/wan22_i2v/README.md) | ❌ | ⚠️ | ✅ |
 | `wan22_ti2v_5b` | [Wan 2.2 TI2V-5B](docs/wan22_ti2v_5b/README.md) | ✅ | ✅ | ✅ |
 | `ace_step_15_turbo` | [ACE-Step 1.5 XL Turbo](docs/ace_step_15_turbo/README.md) | ✅ | ✅ | ✅ |
 | `voxcpm2` | [VoxCPM2](docs/voxcpm2/README.md) | ✅ | ✅ | ✅ |
+
+### NVIDIA RTX 30x
+
+| Pipeline | Note | 6 GB VRAM | 8 GB+ VRAM |
+|---|---|---|---|
+| `qwen35_4b` | [Qwen3.5-4B](docs/qwen35_4b/README.md) | ✅ | ✅ |
+| `qwen36_35b_a3b` | [Qwen3.6-35B-A3B](docs/qwen36_35b_a3b/README.md) | ⚠️ | ⚠️ |
+| `klein_4b` | [FLUX.2 [klein] 4B](docs/klein_4b/README.md) | ✅ | ✅ |
 
 - ⚠️ is degraded mode. The pipeline still runs the request. It shrinks the one knob it owns until that request fits.
 - The request keeps the resolution, the frame count, and the duration it named.
@@ -240,13 +258,11 @@ Favlo is licensed under the Apache License, Version 2.0. The terms are in [LICEN
 | Qwen3.5-4B | Apache License, Version 2.0 | [note](docs/qwen35_4b/README.md) |
 | Qwen3.6-35B-A3B | Apache License, Version 2.0 | [note](docs/qwen36_35b_a3b/README.md) |
 | Inkling 2 Mini | Apache License, Version 2.0 | [note](docs/inkling_2_mini/README.md) |
-| Gemma 4 26B-A4B | [Apache License, Version 2.0](https://ai.google.dev/gemma/docs/gemma_4_license) | [note](docs/gemma4_26b_a4b/README.md) |
 | Qwen3.8-27B | Apache License, Version 2.0 | [note](docs/qwen38_27b/README.md) |
 | bge-m3 | MIT License | [note](docs/bge_m3/README.md) |
 | Z-Image-Turbo | Apache License, Version 2.0 | [note](docs/z_image_turbo/README.md) |
 | Z-Image | Apache License, Version 2.0 | [note](docs/z_image_base/README.md) |
 | FLUX.2 [klein] 4B | Apache License, Version 2.0 | [note](docs/klein_4b/README.md) |
-| Wan 2.2 I2V | Apache License, Version 2.0 | [note](docs/wan22_i2v/README.md) |
 | umT5-XXL | Apache License, Version 2.0 | [note](docs/umt5_xxl/README.md) |
 | Wan 2.2 TI2V-5B | Apache License, Version 2.0 on the base card. The source checkpoint's license is unset. | [note](docs/wan22_ti2v_5b/README.md) |
 | ACE-Step 1.5 XL Turbo | MIT License | [note](docs/ace_step_15_turbo/README.md) |

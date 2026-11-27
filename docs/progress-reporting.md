@@ -28,17 +28,13 @@ Note topics are `prompt`, `cache`, `prefix_load`, `prefix_store`, `prefix_store_
 |---|---|---|---|---|---|---|
 | `qwen36_35b_a3b` | language | `load` bytes, `prefill` tok, `decode` tok. Commands: `download` bytes, `quantize` bytes | load, prefill, decode, and those command rows | yes | `prompt`, `cache`, `prefix_load`, `prefix_store`, `prefix_store_failed`, `mtp_depth`, `mtp`, `context` | prefill, decode |
 | `qwen38_27b` | language | `load` bytes, `prefill` tok, `decode` tok. Command: `download` bytes | load, prefill, decode, and the download row | yes | `prompt`, `cache`, `prefix_load`, `prefix_store`, `prefix_store_failed`, `mtp_depth`, `mtp`, `context` | prefill, decode |
-| `gemma4_26b_a4b` | language | `load` bytes, `prefill` tok, `decode` tok | load, prefill, decode | yes | `prompt`, `cache`, `prefix_load`, `prefix_store`, `prefix_store_failed`, `context` | prefill, decode |
 | `qwen35_4b` | language | `load` bytes, `prefill` tok, `decode` tok. Command: `quantize` files | load, prefill, decode, and the quantize row | yes | `prompt`, `cache`, `prefix_load`, `prefix_store`, `prefix_store_failed`, `mtp_depth`, `mtp` | prefill, decode |
 | `z_image_turbo` | image | `load` bytes, `sample` layers | load, sample | yes | no | no |
-| `wan22_i2v` | video | `load` files, `sample` layers, `sample` blocks, `decode` blocks | the open stage row | yes | no | no |
 | `ace_step_15_turbo` | music | no | no | no | no | no |
 | `voxcpm2` | voice | no | no | no | no | no |
 | `bge_m3` | embeddings | no | no | no | no | no |
 | `umt5_xxl` (library) | text encoder pack | no | no | no | no | no |
 | `wan22_ti2v_5b` | video | no | no | no | no | no |
-
-`wan22_i2v` stage names on a `sample` or `decode` row are `compile`, `text`, `encode`, `high`, `low`, and `decode`. The job percent written onto the clip stays on the job dict. It is not a console count.
 
 `ace_step_15_turbo` increments a job percent in its own object. That object is not `begin` or `count`. `voxcpm2` keeps the console and does not call it. `bge_m3`, `umt5_xxl`, and `wan22_ti2v_5b` drop the console argument.
 

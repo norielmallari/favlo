@@ -19,7 +19,7 @@
 | Listener and daemon | `src/favlo/listener.py`, `src/favlo/daemon.py` | [docs/serve.md](docs/serve.md) |
 | Persona and configuration tools | `src/favlo/persona.py`, `src/favlo/config_tools.py` | [docs/ai-assistance](docs/ai-assistance/README.md). The persona is the horse, and Favlo web stores it on the Favlo agent and enables the configuration tool group there. |
 | Console | `src/favlo/console.py` | [docs/console.md](docs/console.md) |
-| Registry | `src/favlo/registry.py`, `models/registry.json` | This file |
+| Registry | `src/favlo/registry.py`, `~/.favlo/models/registry.json` | This file |
 | Prefix store | `src/favlo/prefix.py` | [docs/prefix.md](docs/prefix.md) |
 | Memory | `src/favlo/memory.py` | The serve process keeps the ledger: a pipeline child allocates its own Metal buffers, reports each span on the worker pipe, and asks the serve process for the budget whenever it sizes a working set. The answer is reclaimable pages plus the live, pending, and returning bytes of every child of this daemon, with a `--max-memory` cap applied. After a child exits, the ledger waits until those pages are reclaimable, a count that stops rising leaves the bytes as returning, and a buffer copy uses one blit queue and drains the autorelease pool before it returns. |
 | Pipeline lifetime | `src/favlo/pipelines.py` | Chooses the request in service and the runtime that serves it. [docs/serve.md](docs/serve.md) |
@@ -81,7 +81,6 @@ Each runtime is a separate write set, and an agent developing one runtime edits 
 | `qwen38_27b` | `pipelines/qwen38_27b/metal41/` | [docs/qwen38_27b/README.md](docs/qwen38_27b/README.md) |
 | `qwen36_35b_a3b` | `pipelines/qwen36_35b_a3b/metal41/` | [docs/qwen36_35b_a3b/README.md](docs/qwen36_35b_a3b/README.md) |
 | `inkling_2_mini` | `pipelines/inkling_2_mini/metal41/` | [docs/inkling_2_mini/README.md](docs/inkling_2_mini/README.md) |
-| `gemma4_26b_a4b` | `pipelines/gemma4_26b_a4b/metal41/` | [docs/gemma4_26b_a4b/README.md](docs/gemma4_26b_a4b/README.md) |
 | `qwen35_4b` | `pipelines/qwen35_4b/metal41/` | [docs/qwen35_4b/README.md](docs/qwen35_4b/README.md) |
 | `bge_m3` | `pipelines/bge_m3/metal41/` | [docs/bge_m3/README.md](docs/bge_m3/README.md) |
 
@@ -92,13 +91,12 @@ A media pipeline is `pipelines/<pipeline>/<runtime>/` and is registered by its m
 | `z_image_turbo` | `pipelines/z_image_turbo/metal41/` | [docs/z_image_turbo/README.md](docs/z_image_turbo/README.md) |
 | `z_image_base` | `pipelines/z_image_base/metal41/` | [docs/z_image_base/README.md](docs/z_image_base/README.md) |
 | `klein_4b` | `pipelines/klein_4b/metal41/` | [docs/klein_4b/README.md](docs/klein_4b/README.md) |
-| `wan22_i2v` | `pipelines/wan22_i2v/metal41/` | [docs/wan22_i2v/README.md](docs/wan22_i2v/README.md) |
 | `wan22_ti2v_5b` | `pipelines/wan22_ti2v_5b/metal41/` | [docs/wan22_ti2v_5b/README.md](docs/wan22_ti2v_5b/README.md) |
 | `ace_step_15_turbo` | `pipelines/ace_step_15_turbo/metal41/` | [docs/ace_step_15_turbo/README.md](docs/ace_step_15_turbo/README.md) |
 | `voxcpm2` | `pipelines/voxcpm2/metal41/` | [docs/voxcpm2/README.md](docs/voxcpm2/README.md) |
 
 - Z-Image-Turbo and Z-Image share the forward in `pipelines/z_image/metal41/`: that package has no typed `pipeline` export, so the command scan does not list it, served pipelines import `z_image.metal41`, and the note is [docs/z_image/README.md](docs/z_image/README.md).
-- Wan I2V and TI2V share the umT5 pack library in `pipelines/umt5_xxl/metal41/`: that package is not a CLI pipeline, `favlo --wan22_i2v umt5` and `favlo --wan22_ti2v_5b umt5` download and pack it, registry `parts.umt5` points at the shared directory under `models/`, and the note is [docs/umt5_xxl/README.md](docs/umt5_xxl/README.md).
+- Wan TI2V shares the umT5 pack library in `pipelines/umt5_xxl/metal41/`: that package is not a CLI pipeline, `favlo --wan22_ti2v_5b umt5` downloads and packs it, registry `parts.umt5` points at the shared directory under `~/.favlo/models/`, and the note is [docs/umt5_xxl/README.md](docs/umt5_xxl/README.md).
 - Layout is model → runtime: `pipelines/<pipeline>/<runtime>/` is the importable package (`import qwen35_4b.portable`), and runtimes are `metal41`, `cuda`, and `portable`.
 - A model that ships `portable/` is loaded from that package, `metal41` and `cuda` under that model are device packages, and a registry row that still names `metal41` loads `portable` when that package exists.
 - `qwen35_4b.metal41` also exports that portable pipeline so a listener that still imports the device name serves the same object, and the model directory name is the pipeline id and the CLI flag stem.
@@ -111,10 +109,10 @@ A media pipeline is `pipelines/<pipeline>/<runtime>/` and is registered by its m
 
 ## Registry
 
-- `models/registry.json` is gitignored, and a row stores the folder, `directory` (the quantized record that was written), the pipeline id, `runtime`, an alias, the BF16 source path, the key/value mode, the resident percent, `context_length`, `mtp`, `mtp_depth`, `enable_thinking`, optional `reasoning_effort`, optional `preserve_thinking`, and the sampling card copied from that pipeline's `sampling.py`.
+- `~/.favlo/models/registry.json` is gitignored, and a row stores the folder, `directory` (the quantized record that was written), the pipeline id, `runtime`, an alias, the BF16 source path, the key/value mode, the resident percent, `context_length`, `mtp`, `mtp_depth`, `enable_thinking`, optional `reasoning_effort`, optional `preserve_thinking`, and the sampling card copied from that pipeline's `sampling.py`.
 - A package with no variants stores that card on the row and `GET /v1/models` lists only the bare id, while a package with variants stores each suffix and does not also store the card on the row.
 - A row that omits `mtp` does not draft, a row that omits `mtp_depth` uses 3, a row that omits `preserve_thinking` leaves it off, a request that sets the field overrides the row, and a chat request that sets either field overrides the row.
-- A row may store `parts`, named quantized directories such as `umt5`, `high`, and `low`; `serve` opens `directory` and passes `parts` to a runtime that accepts them, and a row that omits `directory` opens `models/<folder>`.
+- A row may store `parts`, named quantized directories such as `umt5`, `high`, and `low`; `serve` opens `directory` and passes `parts` to a runtime that accepts them, and a row that omits `directory` opens `~/.favlo/models/<folder>`.
 - `runtime` is `metal41`, `cuda`, or `portable`; code discovery uses checkout `pipelines/` plus `pipeline_roots` in settings and `FAVLO_PIPELINE_ROOTS`, registry `pipeline_root` is not the load path, and `serve` imports `{pipeline}.{runtime}`.
 - A row that omits `context_length` uses 131072, the stored names are the `:suffix` ids, and a bare model id selects no sampling suffix: when the row stores the sampler that bare id uses those fields, otherwise the pipeline applies its default sampling card or the card the request selects.
 - A suffix is a sampling preset only, and thinking follows OpenAI request fields, else `enable_thinking` / `reasoning_effort` on the row.
@@ -196,7 +194,7 @@ uv run python -m harness.needle --model qwen36_35b_a3b --tokens 65536 --mode ret
 uv run python -m harness.worktree --model qwen36_35b_a3b
 uv run python -m harness.image_smoke_agent --pipeline z_image_turbo --tool generate_image
 uv run python -m harness.image_persona --pipeline z_image_turbo --tool generate_image
-uv run python -m harness.video_smoke_agent --pipeline wan22_i2v --tool generate_video
+uv run python -m harness.video_smoke_agent --pipeline wan22_ti2v_5b --tool generate_video_t2v
 uv run python -m harness.media_pipeline
 uv run python -m harness.language_pipeline
 uv run python -m harness.voice_smoke_agent --pipeline voxcpm2 --tool generate_voice
