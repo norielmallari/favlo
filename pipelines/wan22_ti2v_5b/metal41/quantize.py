@@ -63,7 +63,8 @@ def quantize(weights: Path, copy: str | None, root: Path | None = None) -> Path:
             worst = _save_block(archive, directory / "blocks" / f"{index:02d}", index, worst)
             print(f"block {index} int8", flush=True)
         print(f"worst {worst[1]} {worst[0]:.6f}", flush=True)
-        vae = "models/Wan-AI/Wan2.2-TI2V-5B/Wan2.2_VAE.pth"
+        vae_file = models_dir(root) / "Wan-AI" / "Wan2.2-TI2V-5B" / "Wan2.2_VAE.pth"
+        vae = str(vae_file)
         manifest = {
             "layers": LAYERS,
             "gelu": gelu,
@@ -78,11 +79,6 @@ def quantize(weights: Path, copy: str | None, root: Path | None = None) -> Path:
             encoding="utf-8",
         )
         write_dit_record(directory)
-        vae_file = Path(vae)
-        if not vae_file.is_file():
-            from favlo.cli import repo_root
-
-            vae_file = repo_root() / vae
         if vae_file.is_file():
             write_vae_checkpoint(vae_file, directory / "vae.bin")
         umt5 = models_dir(root) / "google" / "umt5-xxl-int8"

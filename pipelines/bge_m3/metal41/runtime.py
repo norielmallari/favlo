@@ -1,4 +1,4 @@
-"""Load ``models/bge-m3-int8`` and return one dense vector.
+"""Load ``~/.favlo/models/bge-m3-int8`` and return one dense vector.
 
 This module is the Metal session. The serve shell is ``bge_m3.portable``.
 This module does not quantize and does not open the float32 checkout.

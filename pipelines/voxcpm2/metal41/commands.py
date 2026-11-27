@@ -55,19 +55,16 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _pack(src: Path | None, dest: Path | None) -> int:
-    from favlo.cli import repo_root
     from voxcpm2.metal41.pack import write_pack
 
-    origin = src if src is not None else checkout(repo_root())
+    origin = src if src is not None else checkout()
     for name in write_pack(origin, dest):
         print(name, flush=True)
     return 0
 
 
 def _setup() -> int:
-    from favlo.cli import repo_root
-
-    dest = checkout(repo_root())
+    dest = checkout()
     for name in download(dest):
         print(name, flush=True)
     print(dest)
@@ -126,9 +123,9 @@ def _models(args: argparse.Namespace) -> int:
 
 
 def _mark_complete(folder: str) -> None:
-    from favlo.cli import repo_root
+    from favlo.registry import models_dir
 
-    mark_complete(repo_root() / "models" / folder, folder)
+    mark_complete(models_dir() / folder, folder)
 
 
 def mark_complete(path: Path, folder: str) -> None:
@@ -149,9 +146,7 @@ def mark_complete(path: Path, folder: str) -> None:
 
 
 def _inspect(src: Path | None) -> int:
-    from favlo.cli import repo_root
-
-    path = src if src is not None else checkout(repo_root()) / "model.safetensors"
+    path = src if src is not None else checkout() / "model.safetensors"
     if not path.is_file():
         sys.stderr.write(f"{path.name} is missing\n")
         return 1

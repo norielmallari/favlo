@@ -45,7 +45,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--name",
         type=_folder_name,
         default=None,
-        help="folder under models/ and the registry id",
+        help="folder under ~/.favlo/models/ and the registry id",
     )
     setup.add_argument(
         "--no-calibrate",
@@ -76,7 +76,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--name",
         type=_folder_name,
         default="Inkling-2-mini-fp8-e50",
-        help="folder under models/ and the registry id",
+        help="folder under ~/.favlo/models/ and the registry id",
     )
     quantize.add_argument("--expert-fp8", type=float, default=50.0)
     quantize.add_argument("--promote", choices=("error", "firing"), default="error")
@@ -93,7 +93,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--name",
         type=_folder_name,
         default="inkling-2-mini-repack",
-        help="folder under models/ and the registry id",
+        help="folder under ~/.favlo/models/ and the registry id",
     )
     try:
         args = parser.parse_args(list(argv) if argv is not None else None)
@@ -719,7 +719,7 @@ def _repo_id(text: str) -> str:
 
 
 def _folder_name(text: str) -> str:
-    """One directory name under ``models/``. That name is the registry id."""
+    """One directory name under ``~/.favlo/models/``. That name is the registry id."""
     if _FOLDER.fullmatch(text) is None:
         message = "folder name is not a single name"
         raise argparse.ArgumentTypeError(message)

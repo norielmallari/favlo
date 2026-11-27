@@ -118,7 +118,7 @@ def _source_shared(data: dict, folder: str, source: str) -> bool:
 
 
 def _remove_under_models(path: Path, root: Path) -> None:
-    """Remove a directory under ``models/``. A missing path is left missing."""
+    """Remove a directory under ``~/.favlo/models/``. A missing path is left missing."""
     try:
         base = root.expanduser().resolve()
         target = path.expanduser().resolve()
@@ -132,9 +132,9 @@ def _remove_under_models(path: Path, root: Path) -> None:
 
 
 def _models() -> Path:
-    from favlo.cli import repo_root
+    from favlo.registry import models_dir
 
-    path = repo_root() / "models"
+    path = models_dir()
     path.mkdir(parents=True, exist_ok=True)
     return path
 

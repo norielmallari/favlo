@@ -1,6 +1,6 @@
 """Fetch Tongyi-MAI/Z-Image-Turbo from the repository itself.
 
-Files land under ``models/Z-Image-Turbo``. The transfer uses the resolve URL
+Files land under ``~/.favlo/models/Z-Image-Turbo``. The transfer uses the resolve URL
 and does not read or write a hub cache.
 """
 
@@ -40,10 +40,9 @@ WEIGHTS = {
 
 
 def source_dir(root: Path | None = None) -> Path:
-    from favlo.cli import repo_root
+    from favlo.registry import models_dir
 
-    base = root or repo_root()
-    return base / "models" / "Z-Image-Turbo"
+    return models_dir(root) / "Z-Image-Turbo"
 
 
 def download(dest: Path | None = None) -> Path:

@@ -20,20 +20,19 @@ _LINK_HOSTS = frozenset({"huggingface.co", "www.huggingface.co", "hf.co"})
 
 
 def models_dir(root: Path | None = None) -> Path:
-    from favlo.cli import repo_root
+    from favlo.registry import models_dir as registry_models_dir
 
-    base = root or repo_root()
-    return base / "models"
+    return registry_models_dir(root)
 
 
 def source_dir(root: Path | None = None, repo: str | None = None) -> Path:
-    """BF16 encoder and tokenizer checkout under ``models/<org>/<name>/``."""
+    """BF16 encoder and tokenizer checkout under ``~/.favlo/models/<org>/<name>/``."""
     name = DEFAULT_REPO if repo is None else repo_id(repo)
     return models_dir(root) / name
 
 
 def pack_dir(root: Path | None = None) -> Path:
-    """Shared int8 pack under ``models/google/umt5-xxl-int8``."""
+    """Shared int8 pack under ``~/.favlo/models/google/umt5-xxl-int8``."""
     return models_dir(root).joinpath(*PACK_DIR)
 
 

@@ -66,7 +66,9 @@ def repo_root() -> Path:
 
 
 def models_dir() -> Path:
-    return repo_root() / "models"
+    from favlo.registry import models_dir as registry_models_dir
+
+    return registry_models_dir()
 
 
 def source_dir() -> Path:

@@ -38,7 +38,7 @@ def main(argv: list[str] | None = None) -> int:
     quant.add_argument(
         "--name",
         default=None,
-        help="folder under models/; this name is the registry id",
+        help="folder under ~/.favlo/models/; this name is the registry id",
     )
     quant.add_argument(
         "--int8",

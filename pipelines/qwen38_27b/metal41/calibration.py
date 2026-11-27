@@ -1,6 +1,6 @@
 """Rewrite a full fp4 record with GPTQ and FOEM.
 
-The sequences are the shared corpus in ``artifacts/calibration/``: software-agent
+The sequences are the shared corpus in ``~/.favlo/artifacts/calibration/``: software-agent
 traces, coding instructions, function-calling dialogs, then general chat.
 Each pass prefills those sequences on the packed record. The input Gram is a
 half-precision ``XᵀX`` through ``matmul2d``, accumulated in float32 on device.
@@ -235,7 +235,9 @@ def _sequence_label() -> str:
 
 def _sequences(root: Path) -> list[list[int]]:
     """128 sequences of 2048 tokens from the shared calibration corpus."""
-    cached = _root() / "artifacts" / "qwen38_27b" / "sequences.npy"
+    from favlo.logs import artifacts_dir
+
+    cached = artifacts_dir() / "qwen38_27b" / "sequences.npy"
     label_path = cached.with_suffix(".label")
     label = _sequence_label()
     count = sum(quota for _kind, quota in _QUOTAS)
@@ -627,7 +629,9 @@ def calibrate(src: Path, record: Path | None = None) -> Path:
     """Pack ``src`` as full fp4 when needed, then rewrite the language codes."""
     src = src.expanduser().resolve()
     if record is None:
-        record = Path("models") / "Qwen3.8-27B-fp4"
+        from favlo.registry import models_dir
+
+        record = models_dir() / "Qwen3.8-27B-fp4"
     record = record.expanduser().resolve()
     manifest_path = record / "manifest.json"
     if not manifest_path.is_file() or not json.loads(manifest_path.read_text()).get("complete"):

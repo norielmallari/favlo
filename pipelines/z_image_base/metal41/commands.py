@@ -21,7 +21,7 @@ def main(argv: list[str] | None = None) -> int:
     quant.add_argument("--source", type=Path, help="checkout; same as --weights when omitted")
     quant.add_argument("--tokenizer-source", type=Path, help="tree with tokenizer/")
     quant.add_argument("--out", type=Path, help="packed directory")
-    quant.add_argument("--name", default=None, help="folder under models/; the registry id")
+    quant.add_argument("--name", default=None, help="folder under ~/.favlo/models/; the registry id")
     quant.add_argument("--fp4", action="store_true", help="pack fp4 instead of int8")
     args = parser.parse_args(list(sys.argv[1:] if argv is None else argv))
     if args.command == "setup":

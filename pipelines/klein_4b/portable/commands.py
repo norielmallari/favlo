@@ -25,7 +25,7 @@ def main(argv: list[str] | None = None) -> int:
     quant = sub.add_parser("quantize", help="pack the cached checkpoint as int8")
     quant.add_argument("--weights", "-w", type=Path, help="snapshot directory")
     quant.add_argument("--out", type=Path, help="packed directory")
-    quant.add_argument("--name", default=None, help="folder under models/; the registry id")
+    quant.add_argument("--name", default=None, help="folder under ~/.favlo/models/; the registry id")
     args = parser.parse_args(list(sys.argv[1:] if argv is None else argv))
     if args.command == "setup":
         return _setup()
@@ -203,7 +203,9 @@ def _record_dir(name: str | None, out: Path | None) -> Path:
 
 
 def _locked(fn, command: str) -> int:
-    root = repo_root()
+    from favlo.logs import favlo_home
+
+    root = favlo_home()
     created = hold(root=root, pipeline=_PIPELINE, command=command)
     try:
         return fn()

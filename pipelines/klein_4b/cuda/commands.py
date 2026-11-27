@@ -21,9 +21,10 @@ def main(argv: Sequence[str]) -> int:
         quantize()
         return 0
     if command == "kernels":
+        from favlo.logs import favlo_home
         from favlo.smoke_lock import hold, release
 
-        root = repo_root()
+        root = favlo_home()
         created = hold(root=root, pipeline="klein_4b", command="kernels")
         try:
             from klein_4b.cuda.checks import run

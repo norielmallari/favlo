@@ -35,9 +35,9 @@ def main(argv: list[str] | None = None) -> int:
 
 def _quantize(source: Path, out: Path | None) -> int:
     from bge_m3.metal41.quantize import quantize
-    from favlo.cli import repo_root
+    from favlo.registry import models_dir
 
-    dest = out or repo_root() / "models" / RECORD
+    dest = out or models_dir() / RECORD
     quantize(source, dest)
     print(dest, flush=True)
     return 0
@@ -45,9 +45,9 @@ def _quantize(source: Path, out: Path | None) -> int:
 
 def _embed(text: str, record: Path | None) -> int:
     from bge_m3.metal41.runtime import Runtime
-    from favlo.cli import repo_root
+    from favlo.registry import models_dir
 
-    path = record or repo_root() / "models" / RECORD
+    path = record or models_dir() / RECORD
     if not (path / "manifest.json").is_file():
         print(f"{path} is not a packed record", file=sys.stderr)
         return 1

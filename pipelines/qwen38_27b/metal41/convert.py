@@ -700,7 +700,9 @@ def quantize(src: Path, output: Path | None = None, *, ffn_fp8: float | None = N
     layers = int(text["num_hidden_layers"])
     count = 0 if ffn_fp8 is None else ffn_promote_count(ffn_fp8, layers)
     if output is None:
-        output = Path("models") / record_name(ffn_fp8, layers)
+        from favlo.registry import models_dir
+
+        output = models_dir() / record_name(ffn_fp8, layers)
     output = output.expanduser().resolve()
     output.mkdir(parents=True, exist_ok=True)
     manifest_path = output / "manifest.json"

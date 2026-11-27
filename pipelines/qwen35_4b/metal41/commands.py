@@ -33,7 +33,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     setup.add_argument(
         "--keep-bf16",
         action="store_true",
-        help="leave the BF16 checkout under models/ after a successful quantize",
+        help="leave the BF16 checkout under ~/.favlo/models/ after a successful quantize",
     )
     setup.add_argument("--console", choices=("auto", "pretty", "plain", "json"), default="auto")
     sub.add_parser("kernels", help="compile the shader library and run the dispatch checks")
@@ -44,12 +44,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     mtp.add_argument(
         "--src",
         default=None,
-        help="BF16 checkout with mtp.* (default: models/Qwen3.5-4B-bf16)",
+        help="BF16 checkout with mtp.* (default: ~/.favlo/models/Qwen3.5-4B-bf16)",
     )
     mtp.add_argument(
         "--record",
         default=None,
-        help="packed record directory (default: models/Qwen3.5-4B-fp8)",
+        help="packed record directory (default: ~/.favlo/models/Qwen3.5-4B-fp8)",
     )
     mtp.add_argument("--console", choices=("auto", "pretty", "plain", "json"), default="auto")
     complete = sub.add_parser("complete", help="argmax completion from the packed record")
@@ -215,7 +215,7 @@ def _register(src: Path, output: Path) -> None:
 
 
 def _remove_checkout(path: Path, *, spare: Path | None = None) -> None:
-    """Remove a BF16 checkout that lives under ``models/``."""
+    """Remove a BF16 checkout that lives under ``~/.favlo/models/``."""
     import shutil
 
     root = models_dir().resolve()

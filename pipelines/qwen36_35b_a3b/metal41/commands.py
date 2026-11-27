@@ -43,7 +43,8 @@ CARROT_PROMPT = (
     "Amanda and Celestia have 15 carrots. They collect more carrots for Favlo the Horse. "
     "After collecting, they have 21 carrots. How many carrots did they collect?"
 )
-_BF16 = Path("models/Qwen3.6-35B-A3B-bf16")
+def _default_bf16() -> Path:
+    return models_dir() / "Qwen3.6-35B-A3B-bf16"
 _ALIAS = "qwen36_35b_a3b"
 _REPO_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$")
 _FOLDER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
@@ -85,7 +86,7 @@ def _repo_id(text: str) -> str:
 
 
 def _folder_name(text: str) -> str:
-    """One directory name under ``models/``. That name is the registry id."""
+    """One directory name under ``~/.favlo/models/``. That name is the registry id."""
     if _FOLDER.fullmatch(text) is None:
         message = "folder name is not a single name"
         raise argparse.ArgumentTypeError(message)
@@ -93,9 +94,9 @@ def _folder_name(text: str) -> str:
 
 
 def _checkout_name(repo: str) -> str:
-    """BF16 directory under ``models/``. The official checkout name stays put."""
+    """BF16 directory under ``~/.favlo/models/``. The official checkout name stays put."""
     if repo == REPO:
-        return _BF16.name
+        return _default_bf16().name
     org, leaf = repo.split("/", 1)
     return f"{org}--{leaf}-bf16"
 
@@ -126,7 +127,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--name",
         type=_folder_name,
         default=None,
-        help="folder under models/ and the registry id",
+        help="folder under ~/.favlo/models/ and the registry id",
     )
     quant.add_argument(
         "--expert-fp8",
@@ -157,7 +158,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     quant.add_argument(
         "--keep-bf16",
         action="store_true",
-        help="leave the BF16 checkout under models/ after a successful quantize",
+        help="leave the BF16 checkout under ~/.favlo/models/ after a successful quantize",
     )
     sub.add_parser("bf16", help="run this package's shaders on stored BF16 values")
     complete = sub.add_parser("complete", help="complete from the packed record")
@@ -184,7 +185,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--name",
         type=_folder_name,
         default=None,
-        help="folder under models/ and the registry id",
+        help="folder under ~/.favlo/models/ and the registry id",
     )
     setup.add_argument(
         "--expert-fp8",
@@ -195,7 +196,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     setup.add_argument(
         "--keep-bf16",
         action="store_true",
-        help="leave the BF16 checkout under models/ after a successful quantize",
+        help="leave the BF16 checkout under ~/.favlo/models/ after a successful quantize",
     )
     setup.add_argument("--console", choices=("auto", "pretty", "plain", "json"), default="auto")
     mtp = sub.add_parser("mtp-fp8", help="store every MTP matrix as fp8 from a local checkout")
@@ -342,7 +343,7 @@ def _register(output: Path, source: Path, alias: str | None) -> None:
 
 
 def _remove_checkout(path: Path, *, spare: Path | None = None) -> None:
-    """Remove a BF16 checkout that lives under ``models/``."""
+    """Remove a BF16 checkout that lives under ``~/.favlo/models/``."""
     root = models_dir().resolve()
     try:
         target = path.expanduser().resolve()
@@ -359,7 +360,7 @@ def _remove_checkout(path: Path, *, spare: Path | None = None) -> None:
 
 
 def _quantize(args: argparse.Namespace) -> int:
-    src = args.src or _BF16
+    src = args.src or _default_bf16()
     percent = float(args.expert_fp8)
     name = args.name
     if name is not None:
@@ -369,7 +370,7 @@ def _quantize(args: argparse.Namespace) -> int:
         output = args.output
         alias = _ALIAS
     else:
-        output = Path("models") / record_name(Path(src), percent)
+        output = models_dir() / record_name(Path(src), percent)
         alias = _ALIAS
     if args.since is not None and args.promote != "firing":
         sys.stderr.write("--since needs --promote firing\n")

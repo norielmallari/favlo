@@ -17,8 +17,10 @@ FILES = {
 }
 
 
-def checkout(root: Path) -> Path:
-    return root / "models" / "openbmb" / "VoxCPM2"
+def checkout(root: Path | None = None) -> Path:
+    from favlo.registry import models_dir
+
+    return models_dir(root) / "openbmb" / "VoxCPM2"
 
 
 def download(dest: Path) -> list[str]:

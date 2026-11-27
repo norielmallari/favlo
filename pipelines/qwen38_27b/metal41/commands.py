@@ -135,7 +135,7 @@ def _mtp_half(args: argparse.Namespace) -> int:
 
 
 def _download(args: argparse.Namespace) -> int:
-    """Fetch Qwen/Qwen3.8-27B into ``models/Qwen3.8-27B-bf16``. Quantize is separate."""
+    """Fetch Qwen/Qwen3.8-27B into ``~/.favlo/models/Qwen3.8-27B-bf16``. Quantize is separate."""
     dest = models_dir() / CHECKOUT
     if not args.check and (dest / "fetch_complete.json").is_file():
         sys.stdout.write(f"{dest}\n")
@@ -390,7 +390,7 @@ def _drop_prefix(record: Path, data: dict, folder: str) -> None:
 
 
 def _remove_checkout(path: Path) -> None:
-    """Remove a directory that lives under ``models/``."""
+    """Remove a directory that lives under ``~/.favlo/models/``."""
     root = models_dir().resolve()
     try:
         target = path.expanduser().resolve()

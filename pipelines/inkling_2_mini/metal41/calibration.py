@@ -1,6 +1,6 @@
 """Calibrate NVFP4 experts: capture their inputs, then round with FOEM.
 
-Sequences are packed to 2048 tokens from ``artifacts/calibration/`` and rendered
+Sequences are packed to 2048 tokens from ``~/.favlo/artifacts/calibration/`` and rendered
 with the checkpoint template. SWE traces come first, then coding instructions,
 then function-calling dialogs. General chat fills the remaining sequences.
 Nothing is generated. The capture prefill sums ``X^T X`` for each expert on

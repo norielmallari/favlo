@@ -56,7 +56,7 @@ def _setup(student_dir: Path | None) -> int:
 
     from favlo.registry import models_dir
 
-    dest = models_dir(repo_root()) / "Wan-AI" / "Wan2.2-TI2V-5B"
+    dest = models_dir() / "Wan-AI" / "Wan2.2-TI2V-5B"
     dest.mkdir(parents=True, exist_ok=True)
     hf_hub_download(repo_id=_VAE_REPO, filename="Wan2.2_VAE.pth", local_dir=str(dest))
     print("vae Wan2.2_VAE.pth", flush=True)
@@ -68,7 +68,9 @@ def _setup(student_dir: Path | None) -> int:
 
 
 def _locked(fn, command: str) -> int:
-    root = repo_root()
+    from favlo.logs import favlo_home
+
+    root = favlo_home()
     created = hold(root=root, pipeline=_PIPELINE, command=command)
     try:
         return fn()
