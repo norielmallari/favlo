@@ -313,10 +313,11 @@ def _foreground(args: Any) -> int:
     """This process is the listener. A terminal paints progress on stderr."""
     from favlo.cli import repo_root
     from favlo.daemon import DaemonError, occupy, reclaim
+    from favlo.logs import favlo_home
     from favlo.setup import prepare
 
     if sys.stdin.isatty():
-        code = prepare(repo_root(), stdin_tty=True, console=args.console)
+        code = prepare(repo_root(), stdin_tty=True, console=args.console, registry_root=favlo_home())
         if code != 0:
             return code
     reclaim(args.host, args.port)

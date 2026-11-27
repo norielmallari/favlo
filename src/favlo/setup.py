@@ -60,10 +60,11 @@ def prepare(
     console: str,
     metal: Callable[[], bool] | None = None,
     run: Callable[..., Any] = subprocess.run,
+    registry_root: Path | None = None,
 ) -> int:
     """Download and pack when this terminal has no models. ``0`` continues to listen."""
     ready = host_ready if metal is None else metal
-    if not registry_empty(root):
+    if not registry_empty(root if registry_root is None else registry_root):
         return 0
     if not stdin_tty:
         return 0
