@@ -134,7 +134,7 @@ def main(argv: list[str] | None = None) -> int:
     note = smoke_note(root, args.pipeline)
     names = [published_name(args.pipeline, tool) for tool in args.tools]
     size = args.size or f"{note['width']}x{note['height']}"
-    model = args.judge or judge_model(root)
+    model = args.judge or judge_model()
     listener = None
     try:
         listener = open_listener()
@@ -142,8 +142,11 @@ def main(argv: list[str] | None = None) -> int:
         base = f"http://{HOST}:{port}/v1"
         print(f"generating on {port} size {size}", flush=True)
         png = asyncio.run(create_image(base, port, names, size, model))
-        (root / "artifacts").mkdir(parents=True, exist_ok=True)
-        (root / "artifacts" / "favlo-horse.png").write_bytes(png)
+        from favlo.logs import artifacts_dir
+
+        artifacts = artifacts_dir()
+        artifacts.mkdir(parents=True, exist_ok=True)
+        (artifacts / "favlo-horse.png").write_bytes(png)
         print(f"image bytes {len(png)}", flush=True)
         print("checking", flush=True)
         reply = judge(port, png, model)

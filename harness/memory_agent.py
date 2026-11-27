@@ -246,10 +246,8 @@ def main(argv: list[str] | None = None) -> int:
         help="leave FAVLO_MEMORY_HOME unset and use the listener's existing database",
     )
     parser.add_argument("--model", default=None, help="chat model id; default is the registry default")
-    parser.add_argument("--root", type=Path, default=Path("."))
     args = parser.parse_args(argv)
-    root = args.root.resolve()
-    model = args.model or judge_model(root)
+    model = args.model or judge_model()
     run_id = secrets.token_hex(4)
     fact_a = f"Harness {run_id}: The aurora borealis is visible in Tromsø in winter."
     fact_b = f"Harness {run_id}: Wheat prices rose after the dry season."

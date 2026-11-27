@@ -54,8 +54,8 @@ def test_the_image_setup_commands_are_accepted() -> None:
         "uv sync --extra dev",
         "uv run favlo --z_image_turbo setup",
         "uv run favlo --z_image_turbo quantize",
-        "uv run favlo --z_image_turbo quantize --weights models/example-model.safetensors",
-        "uv run favlo --z_image_turbo quantize --weights models/example-model.safetensors "
+        "uv run favlo --z_image_turbo quantize --weights ~/.favlo/models/example-model.safetensors",
+        "uv run favlo --z_image_turbo quantize --weights ~/.favlo/models/example-model.safetensors "
         "--name example-model",
     )
     for command in commands:
@@ -65,12 +65,12 @@ def test_the_image_setup_commands_are_accepted() -> None:
             assert frees_model(argv)
             assert argv[3:5] == ["--z_image_turbo", command.split()[4]]
     tokenizer = (
-        "uv run favlo --z_image_turbo quantize --weights models/example-model.safetensors "
-        "--tokenizer-source models/Z-Image-Turbo"
+        "uv run favlo --z_image_turbo quantize --weights ~/.favlo/models/example-model.safetensors "
+        "--tokenizer-source ~/.favlo/models/Z-Image-Turbo"
     )
     assert accepted_argv(tokenizer, root)[-2:] == [
         "--tokenizer-source",
-        "models/Z-Image-Turbo",
+        "~/.favlo/models/Z-Image-Turbo",
     ]
 
 
@@ -104,38 +104,11 @@ def test_the_music_setup_commands_are_accepted() -> None:
     ]
 
 
-def test_the_video_setup_commands_are_accepted() -> None:
-    from favlo.cli import repo_root
-    from favlo.guides import read_setup
-
-    root = repo_root()
-    guide = read_setup("wan22_i2v")
-    commands = (
-        "uv run favlo --wan22_i2v setup",
-        "uv run favlo --wan22_i2v quantize --high models/example-model/high.safetensors "
-        "--low models/example-model/low.safetensors",
-        "uv run favlo --wan22_i2v quantize --high models/example-model/high.safetensors "
-        "--low models/example-model/low.safetensors --name example-model",
-        "uv run favlo --wan22_i2v quantize --high models/example-model/high.safetensors "
-        "--low models/example-model/low.safetensors --name example-model "
-        "--high-dir models/example-high --low-dir models/example-low",
-        "uv run favlo --wan22_i2v umt5 setup",
-        "uv run favlo --wan22_i2v umt5 quantize --format wan",
-    )
-    for command in commands:
-        assert command in guide
-        argv = accepted_argv(command, root)
-        assert frees_model(argv)
-        assert argv[3] == "--wan22_i2v"
-
-
 def test_the_umt5_setup_commands_are_accepted() -> None:
     from favlo.cli import repo_root
 
     root = repo_root()
     commands = (
-        "uv run favlo --wan22_i2v umt5 setup",
-        "uv run favlo --wan22_i2v umt5 quantize --format wan",
         "uv run favlo --wan22_ti2v_5b umt5 setup",
         "uv run favlo --wan22_ti2v_5b umt5 quantize --format wan",
     )

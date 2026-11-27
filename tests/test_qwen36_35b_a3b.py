@@ -252,12 +252,14 @@ def test_an_omitted_completion_cap_is_the_context_room() -> None:
 
 
 def _chat_root() -> Path | None:
+    from favlo.registry import models_dir
+
     for name in (
         "Qwen3.6-35B-A3B-fp8-e30-24h",
         "Qwen3.6-35B-A3B-fp8-e20",
         "Qwen3.6-35B-A3B-fp4",
     ):
-        root = Path("models") / name
+        root = models_dir() / name
         if (root / "chat_template.jinja").is_file() and (root / "tokenizer.json").is_file():
             return root
     return None
@@ -529,7 +531,9 @@ def test_the_chat_codec_loads_once(tmp_path: Path, monkeypatch: pytest.MonkeyPat
 
 
 def test_a_passed_reasoning_effort_is_not_rendered(tmp_path: Path) -> None:
-    source = Path("models/Qwen3.6-35B-A3B-fp4/tokenizer.json")
+    from favlo.registry import models_dir
+
+    source = models_dir() / "Qwen3.6-35B-A3B-fp4" / "tokenizer.json"
     if not source.is_file():
         pytest.skip("tokenizer is not installed")
     (tmp_path / "tokenizer.json").symlink_to(source.resolve())
@@ -1942,7 +1946,9 @@ def test_kv_widths_and_atlas_budget() -> None:
         pass
     else:
         raise AssertionError("a cap below one layer file must fail")
-    root = Path("models/Qwen3.6-35B-A3B-fp4")
+    from favlo.registry import models_dir
+
+    root = models_dir() / "Qwen3.6-35B-A3B-fp4"
     if (root / "config.json").is_file():
         assert max_position(root) == 262144
 

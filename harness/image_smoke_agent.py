@@ -200,7 +200,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     root = args.root.resolve()
-    judge_id = args.judge or judge_model(root)
+    judge_id = args.judge or judge_model()
     note = smoke_note(root, args.pipeline)
     names = [published_name(args.pipeline, tool) for tool in args.tools]
     runs = smoke_runs(note, args.model)
@@ -209,11 +209,14 @@ def main(argv: list[str] | None = None) -> int:
         listener = open_listener()
         port = listener.port
         base = f"http://{HOST}:{port}/v1"
-        (root / "artifacts").mkdir(parents=True, exist_ok=True)
+        from favlo.logs import artifacts_dir
+
+        artifacts = artifacts_dir()
+        artifacts.mkdir(parents=True, exist_ok=True)
         request = runs[0]
         print(f"generating on {port}", flush=True)
         png = asyncio.run(create_image(base, port, names, request, judge_id))
-        out = root / "artifacts" / "image-smoke-agent.png"
+        out = artifacts / "image-smoke-agent.png"
         out.write_bytes(png)
         print(f"wrote {out.name} bytes {out.stat().st_size}", flush=True)
         if png_color_type(png) != 2:

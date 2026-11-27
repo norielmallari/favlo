@@ -37,6 +37,10 @@ def favlo_home() -> Path:
     return Path.home() / ".favlo"
 
 
+def artifacts_dir(root: Path | None = None) -> Path:
+    return (favlo_home() if root is None else root) / "artifacts"
+
+
 def settings_path(home: Path) -> Path:
     return home / _SETTINGS_NAME
 

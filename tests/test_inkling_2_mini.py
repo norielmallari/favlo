@@ -137,7 +137,9 @@ def test_reasoning_stays_until_the_request_drops_it() -> None:
     assert keep_reasoning({}, False) is False
     assert keep_reasoning({"preserve_thinking": False}, True) is False
     assert keep_reasoning({"chat_template_kwargs": {"preserve_thinking": True}}, False) is True
-    root = Path(__file__).resolve().parents[1] / "models" / "inkling-2-mini-repack"
+    from favlo.registry import models_dir
+
+    root = models_dir() / "inkling-2-mini-repack"
     if not (root / "tokenizer.json").is_file():
         return
     messages = [
@@ -840,7 +842,9 @@ def test_a_copied_image_sentinel_stays_text() -> None:
     )
     assert "<|unused_200054|>" not in kept[0]["content"][0]["text"]
     assert kept[0]["content"][1] == image
-    root = Path(__file__).resolve().parents[1] / "models" / "Inkling-2-Mini-fp4-gptq-foem"
+    from favlo.registry import models_dir
+
+    root = models_dir() / "Inkling-2-Mini-fp4-gptq-foem"
     if not (root / "tokenizer.json").is_file():
         pytest.skip("checkpoint tokenizer is not present")
     copied = encode_chat(

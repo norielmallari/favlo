@@ -3,8 +3,8 @@
 The still is ``tests/assets/favlo-horse.png``. The pipeline resizes it to
 416×240. The published tool from ``--pipeline`` / ``--tool`` then runs twice,
 at ``quality`` ``low`` and ``max``, with no chat between them. Each result is
-read from the tool result and saved as ``artifacts/video-quality-low.mp4``
-and ``artifacts/video-quality-max.mp4``. Exit 0 means both files are 5 frames
+read from the tool result and saved as ``~/.favlo/artifacts/video-quality-low.mp4``
+and ``~/.favlo/artifacts/video-quality-max.mp4``. Exit 0 means both files are 5 frames
 at 416×240 and the max file is larger. This command is not part of pytest.
 The smoke clip stays ``harness.video_smoke_agent``.
 """
@@ -65,7 +65,9 @@ def main(argv: list[str] | None = None) -> int:
             except RuntimeError as exc:
                 print(exc, flush=True)
                 return 1
-            out = root / "artifacts" / f"video-quality-{quality}.mp4"
+            from favlo.logs import artifacts_dir
+
+            out = artifacts_dir() / f"video-quality-{quality}.mp4"
             saved = save_mp4(blob, out)
             sizes[quality] = out.stat().st_size
             frames, width, height = saved

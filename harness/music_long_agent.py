@@ -185,9 +185,11 @@ def main(argv: list[str] | None = None) -> int:
     try:
         listener = open_listener()
         port = listener.port
-        out = root / "artifacts" / "music-long-agent.wav"
+        from favlo.logs import artifacts_dir
+
+        out = artifacts_dir() / "music-long-agent.wav"
         print("music", flush=True)
-        model = args.judge or judge_model(root)
+        model = args.judge or judge_model()
         report = asyncio.run(
             create_music(f"http://{HOST}:{port}/v1", port, names, body, model, out)
         )

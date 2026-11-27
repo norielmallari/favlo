@@ -88,10 +88,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.mtp_depth < 1:
         parser.error("--mtp-depth must be a positive integer")
     stem = args.model.partition(":")[0]
-    from favlo.cli import repo_root
+    from favlo.logs import artifacts_dir
 
-    root = repo_root()
-    workspace = _ROOT / "artifacts" / "coding" / stem
+    workspace = artifacts_dir() / "coding" / stem
     if workspace.exists():
         for child in sorted(workspace.rglob("*"), reverse=True):
             if child.is_file() or child.is_symlink():
@@ -116,9 +115,9 @@ def main(argv: list[str] | None = None) -> int:
             if not isinstance(coding, str):
                 print("auto is not configured", flush=True)
                 return 1
-            selection = resolve(coding, root=root)
+            selection = resolve(coding)
         else:
-            selection = resolve(args.model, root=root)
+            selection = resolve(args.model)
         server.start()
         vision_flag = "on" if args.vision else "off"
         store = args.store == "on"

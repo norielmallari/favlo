@@ -2,7 +2,7 @@
 
 One ONNX session. Callers that need an RGBA subject call ``cutout`` after an
 opaque generate. Image generate does not. The weights live at
-``models/BiRefNet/model.onnx``.
+``~/.favlo/models/BiRefNet/model.onnx``.
 """
 
 from __future__ import annotations
@@ -27,10 +27,9 @@ _session: Any | None = None
 
 
 def matte_dir(root: Path | None = None) -> Path:
-    from favlo.cli import repo_root
+    from favlo.registry import models_dir
 
-    base = root or repo_root()
-    return base / "models" / "BiRefNet"
+    return models_dir(root) / "BiRefNet"
 
 
 def ensure_matte(dest: Path | None = None) -> Path:

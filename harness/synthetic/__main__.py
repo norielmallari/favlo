@@ -70,11 +70,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.warmup in lengths:
         parser.error("--warmup must differ from every --tokens value")
     stem = args.model.partition(":")[0]
-    from favlo.cli import repo_root
     from favlo.registry import resolve
 
-    root = repo_root()
-    selection = resolve(args.model, root=root)
+    selection = resolve(args.model)
     thinking = args.thinking == "on"
     encode = chat_encode(selection, thinking=thinking)
     nonce = uuid.uuid4().hex[:8]

@@ -96,7 +96,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--judge", default=None, help="chat model id; default is the registry default")
     parser.add_argument("--embed", default=MODEL, help="embedding model id")
     args = parser.parse_args(argv)
-    judge_id = args.judge or judge_model(args.root.resolve())
+    judge_id = args.judge or judge_model()
     listener = None
     ran: list[bool] = []
     try:

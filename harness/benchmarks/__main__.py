@@ -539,7 +539,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.mtp_depth is not None and args.mtp_depth < 1:
         parser.error("--mtp-depth must be a positive integer")
-    output = args.output or (_ROOT / "artifacts" / "benchmarks" / args.model.split(":", 1)[0])
+    from favlo.logs import artifacts_dir
+
+    output = args.output or (artifacts_dir() / "benchmarks" / args.model.split(":", 1)[0])
     only = set(args.only) if args.only else None
     return run(
         output,

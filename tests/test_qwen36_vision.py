@@ -28,8 +28,10 @@ from qwen36_35b_a3b.metal41.vision import (
     vision_rotary,
 )
 
+from favlo.registry import models_dir
+
 ROOT = Path(__file__).resolve().parents[1]
-RECORD = ROOT / "models" / "Qwen3.6-35B-A3B-fp4"
+RECORD = models_dir() / "Qwen3.6-35B-A3B-fp4"
 
 
 def _png(image: np.ndarray) -> bytes:

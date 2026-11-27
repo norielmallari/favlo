@@ -3,8 +3,8 @@
 One Microsoft Agent Framework agent, on the registry default chat model,
 starts a task with the matching MCP tool. The next turn is a chat
 completion, which preempts that task. The tool polls ``media_status`` and
-``tasks/get``, then reads the file. The cases are an image, the Wan 2.2
-I2V clip, the Wan 2.2 TI2V text clip, a music clip, and a spoken line.
+``tasks/get``, then reads the file. The cases are an image, an
+image-conditioned clip, a text clip, a music clip, and a spoken line.
 Exit 0 means each selected task was paused with ``task is ongoing`` and
 the same task finished at that case's shape. Names after the command run
 that subset, in catalog order. An omitted list runs every probe. This
@@ -550,7 +550,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     root = args.root.resolve()
-    judge_id = args.judge or judge_model(root)
+    judge_id = args.judge or judge_model()
     still = root / HORSE
     if not still.is_file():
         print(f"missing {HORSE.as_posix()}", flush=True)
@@ -595,10 +595,12 @@ def main(argv: list[str] | None = None) -> int:
             if failed != 0 or not media:
                 print(f"{probe.name} did not recover", flush=True)
                 return 1
+            from favlo.logs import artifacts_dir
+
             reason = accept(
                 probe,
                 media[-1],
-                root / "artifacts" / probe.filename,
+                artifacts_dir() / probe.filename,
                 voice_rate=voice_rate,
                 voice_max=voice_max,
             )

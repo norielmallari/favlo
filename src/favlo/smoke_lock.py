@@ -1,7 +1,7 @@
 """Take the GPU for a pipeline smoke without stopping favlo serve.
 
 ``acquire`` closes the resident model when the daemon is up and no request
-is open, then writes ``artifacts/pipeline-test.lock``. ``release`` clears
+is open, then writes ``~/.favlo/artifacts/pipeline-test.lock``. ``release`` clears
 that hold. The daemon process stays up. The next chat loads a model again.
 
 ``attach`` does not take that lock. It reuses ``127.0.0.1:8129``, starts the
@@ -33,8 +33,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from favlo.cli import repo_root
 from favlo.daemon import alive
+from favlo.logs import favlo_home
 
 _HOST = "127.0.0.1"
 _PORT = 8129
@@ -224,7 +224,7 @@ def open_attached(
         print(f"reuse {host}:{port}", flush=True)
         attached = Attached(host=host, port=port, owned=False)
     else:
-        pid, started = ensure(host, port, max_memory=max_memory, root=root)
+        pid, started = ensure(host, port, max_memory=max_memory)
         if started:
             print(f"started {host}:{port}", flush=True)
             attached = Attached(host=host, port=port, owned=True, pid=pid)
@@ -569,7 +569,7 @@ def main(argv: list[str] | None = None) -> int:
     joined.add_argument("--max-memory", default=None)
     joined.add_argument("argv", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
-    root = repo_root()
+    root = favlo_home()
     if args.action == "acquire":
         if args.wait is not None and args.wait > 0:
             hold(

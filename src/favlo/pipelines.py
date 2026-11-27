@@ -354,7 +354,7 @@ def source_mtime(selection: Any) -> float:
     """Newest source mtime for the pipeline tree, or 0 when that tree is missing.
 
     The entry file and the package beside it count. ``__pycache__`` does not.
-    A checkpoint under ``models/`` is not part of this tree.
+    A checkpoint under ``~/.favlo/models/`` is not part of this tree.
     """
     runtime = getattr(selection, "runtime", "")
     pipeline = getattr(selection, "pipeline", "")

@@ -1,4 +1,4 @@
-"""Flavor registry. One file under models/, never committed.
+"""Flavor registry. One file under ~/.favlo/models/, never committed.
 
 A flavor is a packed record directory. When the row stores an alias, that
 alias is the public id for ``GET /v1/models`` and for ``resolve``. The folder
@@ -19,12 +19,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NoReturn
 
+from favlo.logs import favlo_home
+
 _CARD_FIELDS = ("temperature", "top_p", "top_k", "presence_penalty")
 DEFAULT_CONTEXT_LENGTH = 131072
 
 
 def models_dir(root: Path | None = None) -> Path:
-    return (root or _repo_root()) / "models"
+    return (root or favlo_home()) / "models"
 
 
 def registry_path(root: Path | None = None) -> Path:

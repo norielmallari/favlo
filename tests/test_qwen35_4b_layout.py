@@ -164,7 +164,9 @@ def test_vision_still_packing() -> None:
 
 
 def test_a_dropped_think_shares_the_prompt_before_the_generation_suffix() -> None:
-    root = Path("models") / "Qwen3.5-4B-fp8"
+    from favlo.registry import models_dir
+
+    root = models_dir() / "Qwen3.5-4B-fp8"
     if not (root / "chat_template.jinja").is_file() or not (root / "tokenizer.json").is_file():
         pytest.skip("chat template is not installed")
     from qwen35_4b.portable.chat import encode_chat, generation_cut
@@ -192,7 +194,9 @@ def test_a_dropped_think_shares_the_prompt_before_the_generation_suffix() -> Non
 
 
 def test_a_later_turn_shares_the_user_turn_not_the_open_think() -> None:
-    root = Path("models") / "Qwen3.5-4B-fp8"
+    from favlo.registry import models_dir
+
+    root = models_dir() / "Qwen3.5-4B-fp8"
     if not (root / "chat_template.jinja").is_file() or not (root / "tokenizer.json").is_file():
         pytest.skip("chat template is not installed")
     from qwen35_4b.portable.chat import encode_chat, generation_cut, user_turn_cut

@@ -296,7 +296,7 @@ def main(argv: list[str] | None = None) -> int:
     from harness.harness_model import judge_model
 
     root = repo_root()
-    model = args.model or judge_model(root)
+    model = args.model or judge_model()
     log = Log()
     attached = None
     follow_stop = threading.Event()

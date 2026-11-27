@@ -5,7 +5,7 @@ A Microsoft Agent Framework ``MCPStreamableHTTPTool`` registers those names
 and no others. The still is ``tests/assets/favlo-horse.png``. The pipeline
 resizes it to the clip size. The run calls the first name with the prompt,
 size, frames, and seed in ``docs/<pipeline>/smoke.json``. The MP4 is
-``artifacts/video-smoke-agent.mp4``. The vision tower then reads frame 0,
+``~/.favlo/artifacts/video-smoke-agent.mp4``. The vision tower then reads frame 0,
 the middle frame, and the last frame and must affirm the still sentence.
 Exit 0 means each of those frames was affirmed and the file has the smoke
 geometry. This command is not part of pytest.
@@ -186,7 +186,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     root = args.root.resolve()
-    judge_id = args.judge or judge_model(root)
+    judge_id = args.judge or judge_model()
     note = smoke_note(root, args.pipeline)
     names = [published_name(args.pipeline, tool) for tool in args.tools]
     still = root / HORSE
@@ -201,7 +201,9 @@ def main(argv: list[str] | None = None) -> int:
         base = f"http://{HOST}:{port}/v1"
         print(f"video on {port}", flush=True)
         blob = asyncio.run(create_video(base, port, names, body, judge_id))
-        out = root / "artifacts" / "video-smoke-agent.mp4"
+        from favlo.logs import artifacts_dir
+
+        out = artifacts_dir() / "video-smoke-agent.mp4"
         saved = save_mp4(blob, out)
         print(f"wrote {out} frames {saved[0]} size {saved[1]}x{saved[2]}", flush=True)
         expected = (int(note["frames"]), int(note["width"]), int(note["height"]))

@@ -271,7 +271,7 @@ def test_acquire_wait_zero_stays_nonblocking(tmp_path: Path, monkeypatch) -> Non
     path = tmp_path / "artifacts" / "pipeline-test.lock"
     path.parent.mkdir()
     path.write_text(json.dumps({"pipeline": "qwen38_27b", "pid": os.getppid(), "command": "smoke"}))
-    monkeypatch.setattr("favlo.smoke_lock.repo_root", lambda: tmp_path)
+    monkeypatch.setattr("favlo.smoke_lock.favlo_home", lambda: tmp_path)
     code = main(
         [
             "--port",
@@ -342,7 +342,7 @@ def test_attach_stops_a_listener_it_started(tmp_path: Path, monkeypatch, capsys)
 
 
 def test_attach_requires_a_command(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr("favlo.smoke_lock.repo_root", lambda: tmp_path)
+    monkeypatch.setattr("favlo.smoke_lock.favlo_home", lambda: tmp_path)
     code = main(["attach", "--pipeline", "qwen36_35b_a3b", "--command", "coding"])
     assert code == 2
 

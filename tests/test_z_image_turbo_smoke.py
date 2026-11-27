@@ -133,7 +133,9 @@ def test_img2img_horse() -> None:
     assert digest
     assert timing["steps"]
     assert not np.array_equal(pixels, source)
-    out = ROOT / "artifacts" / "z-image-turbo-horse.png"
+    from favlo.logs import artifacts_dir
+
+    out = artifacts_dir() / "z-image-turbo-horse.png"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_bytes(encode_png(pixels, "high"))
     print(f"img2img {out} steps {len(timing['steps'])} total {timing['total']:.2f}s", flush=True)

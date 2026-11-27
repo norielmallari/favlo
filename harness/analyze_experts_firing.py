@@ -285,7 +285,7 @@ def resolve_folder(model: str, *, root: Path) -> tuple[str, Path]:
 
 
 def list_folders(*, home: Path, root: Path) -> list[tuple[str, Path, Path]]:
-    """Telemetry folders that have a sqlite log and a models/ record."""
+    """Telemetry folders that have a sqlite log and a ~/.favlo/models/ record."""
     telemetry = home / "telemetry"
     if not telemetry.is_dir():
         return []
@@ -361,11 +361,11 @@ def main(argv: list[str] | None = None) -> int:
     zone = timezone.utc if args.utc else datetime.now().astimezone().tzinfo
     blocks: list[str] = []
     if args.model:
-        folder, path = resolve_folder(args.model, root=root)
-        summary = analyze_folder(folder, root=root, home=home, since=since, model_path=path)
+        folder, path = resolve_folder(args.model, root=home)
+        summary = analyze_folder(folder, root=home, home=home, since=since, model_path=path)
         blocks.append(format_report(summary, tz=zone))
     else:
-        packs = list_folders(home=home, root=root)
+        packs = list_folders(home=home, root=home)
         if not packs:
             print("packs 0")
             return 0

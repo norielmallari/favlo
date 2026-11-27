@@ -172,7 +172,9 @@ def test_sway_schedule_keeps_the_endpoints() -> None:
 
 
 def test_line_tokens_follow_the_published_tokenize_path() -> None:
-    path = Path("models/openbmb/VoxCPM2/tokenizer.json")
+    from favlo.registry import models_dir
+
+    path = models_dir() / "openbmb" / "VoxCPM2" / "tokenizer.json"
     if not path.is_file():
         pytest.skip("checkout missing")
     tokens = LineTokenizer(path).encode("Hello.")

@@ -3,7 +3,7 @@
 Each source is a public dataset file at a pinned revision. JSON and JSONL
 files are downloaded from that revision. Parquet splits are read in file order
 from the dataset viewer at the same revision. The write is
-``artifacts/calibration/<kind>.json``. ``manifest.json`` names those files.
+``~/.favlo/artifacts/calibration/<kind>.json``. ``manifest.json`` names those files.
 A pipeline calls ``build`` and reads one kind with ``load``.
 ``build`` replaces only the kinds it is given. Other kind files stay.
 """
@@ -81,7 +81,9 @@ SEQUENCE_LENGTH = 2048
 
 def corpus_dir() -> Path:
     """The shared calibration directory."""
-    return Path(__file__).resolve().parents[2] / "artifacts" / "calibration"
+    from favlo.logs import artifacts_dir
+
+    return artifacts_dir() / "calibration"
 
 
 def file_url(source: dict[str, str]) -> str:

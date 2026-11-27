@@ -170,7 +170,9 @@ def add_worktree(repo: Path, dest: Path, commit: str = "main") -> None:
 
 
 def remove_worktree(repo: Path, dest: Path) -> None:
-    """Remove a worktree. A leftover directory under ``artifacts`` is deleted."""
+    """Remove a worktree. A leftover directory under ``~/.favlo/artifacts`` is deleted."""
+    from favlo.logs import artifacts_dir
+
     subprocess.run(
         ["git", "worktree", "remove", "--force", os.fspath(dest)],
         cwd=repo,
@@ -179,7 +181,7 @@ def remove_worktree(repo: Path, dest: Path) -> None:
         text=True,
     )
     resolved = dest.resolve()
-    artifacts = (repo.resolve() / "artifacts").resolve()
+    artifacts = artifacts_dir().resolve()
     if resolved == artifacts or artifacts not in resolved.parents:
         return
     if resolved.exists():
@@ -187,10 +189,13 @@ def remove_worktree(repo: Path, dest: Path) -> None:
 
 
 def open_agent_worktree(repo: Path) -> Path:
-    """Detached worktree of ``main`` at ``artifacts/agent-worktree``."""
+    """Detached worktree of ``main`` at ``~/.favlo/artifacts/agent-worktree``."""
+    from favlo.logs import artifacts_dir
+
     root = repo.resolve()
-    dest = root / "artifacts" / "agent-worktree"
-    if dest.parent.resolve() != (root / "artifacts").resolve():
+    artifacts = artifacts_dir().resolve()
+    dest = artifacts / "agent-worktree"
+    if dest.parent.resolve() != artifacts:
         message = "worktree path is not under artifacts"
         raise RuntimeError(message)
     dest.parent.mkdir(parents=True, exist_ok=True)

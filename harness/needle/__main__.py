@@ -58,14 +58,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.mtp_depth < 1:
         parser.error("--mtp-depth must be a positive integer")
     stem = args.model.partition(":")[0]
-    from favlo.cli import repo_root
+    from favlo.logs import artifacts_dir
     from favlo.registry import resolve
 
-    root = repo_root()
-    workspace = _ROOT / "artifacts" / "needle" / stem
+    workspace = artifacts_dir() / "needle" / stem
     server: Server | None = None
     try:
-        selection = resolve(args.model, root=root)
+        selection = resolve(args.model)
         haystack = generate(
             tokens=args.tokens,
             depth=args.depth,

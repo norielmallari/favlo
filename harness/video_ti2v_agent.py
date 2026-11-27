@@ -142,7 +142,7 @@ def main(argv: list[str] | None = None) -> int:
         print("pass the text tool and the still tool", flush=True)
         return 1
     root = args.root.resolve()
-    judge_id = args.judge or judge_model(root)
+    judge_id = args.judge or judge_model()
     card = smoke_note(root, args.pipeline)
     names = [published_name(args.pipeline, tool) for tool in args.tools]
     still = root / HORSE
@@ -179,8 +179,10 @@ def main(argv: list[str] | None = None) -> int:
         )
         text_expected = (int(card["frames"]), int(card["width"]), int(card["height"]))
         still_expected = (int(card["frames"]), int(card["i2v_width"]), int(card["i2v_height"]))
-        text_path = root / "artifacts" / "video-ti2v-t2v.mp4"
-        still_path = root / "artifacts" / "video-ti2v-agent.mp4"
+        from favlo.logs import artifacts_dir
+
+        text_path = artifacts_dir() / "video-ti2v-t2v.mp4"
+        still_path = artifacts_dir() / "video-ti2v-agent.mp4"
         if save_mp4(text_blob, text_path) != text_expected:
             print("text clip geometry does not match", flush=True)
             return 1
