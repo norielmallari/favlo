@@ -38,7 +38,7 @@ Run Python through `uv run` so the command uses this checkout's environment. A m
 
 **One-at-a-time rule:** Never run multiple `favlo media` or `favlo` CLI invocations in parallel. Each CLI call loads model weights into Metal VRAM; concurrent calls race for the same GPU context and corrupt state. Always queue them serially — finish or kill the previous invocation before launching the next. Use background terminal sessions with explicit sequencing or run them sequentially in Python loops.
 
-Changes stay in this repository. Edit another repository only when the user asks for that repository.
+Changes stay in this repository. Edit another repository only when the user asks for that repository. Never mention other Favlo repositories in code, docs, or commit messages. When removing a model or package, state only that it was removed.
 
 The open product in this repository is the listener, the web app, and the web API. A hosted build of the same app calls another process that implements the same HTTP contract. That process is not part of this repository, and this repository does not name it. Stay in this repository unless the operator names another checkout.
 
