@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import threading
 import time
+from dataclasses import dataclass
 
 import pytest
 
@@ -579,14 +580,18 @@ def test_lazy_embed_open_uses_the_beside_path(monkeypatch: pytest.MonkeyPatch) -
     assert open_for("embed", {}, {}, _Args()) == "beside"
 
 
+@dataclass
+class _ImageHold:
+    stage: str
+
+
 def test_a_chat_call_does_not_unpickle_a_media_hold(tmp_path) -> None:
     import pickle
 
     from favlo.pipeline_worker import _child_state
-    from z_image.metal41.hold import ImageHold
 
     path = tmp_path / "image_hold.pkl"
-    path.write_bytes(pickle.dumps(ImageHold(stage="text")))
+    path.write_bytes(pickle.dumps(_ImageHold(stage="text")))
     message = {"holds": {"image_hold": str(path)}}
     control = {"preempt": threading.Event(), "cancel": threading.Event()}
     chat = _child_state(message, control, "chat")
@@ -600,9 +605,8 @@ def test_a_hold_export_is_a_unique_file_removed_on_load() -> None:
     from pathlib import Path
 
     from favlo.pipeline_worker import _child_state, _export_holds
-    from z_image.metal41.hold import ImageHold
 
-    state = {"image_hold": ImageHold(stage="text")}
+    state = {"image_hold": _ImageHold(stage="text")}
     first = _export_holds(state)
     second = _export_holds(state)
     assert first["image_hold"] != second["image_hold"]

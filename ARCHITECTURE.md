@@ -5,7 +5,7 @@
 - The latest listed call selects that task, any other call or a turn with no tool call uses `default`, and the pipeline then runs as that alias.
 - Every served language pipeline answers that route through `handle_responses`, and `POST /v1/chat/completions` is translated on the listener (`chat_to_responses` and `ChatWire` in `favlo.responses`) into that same path because pipelines do not implement Chat Completions.
 - A chat record and a media record are not resident together, and an embeddings record opens beside the resident model and stays warm for `embeddings_ttl_seconds` after the request returns (`0` closes immediately).
-- A pipeline does not import another pipeline: Z-Image-Turbo and Z-Image both call the shared forward in `pipelines/z_image/metal41/`, and no other pipeline shares a forward, records, or kernels.
+- A pipeline does not import another pipeline. A shared library that has no typed `pipeline` export is not a served pipeline.
 - Quantize and the other non-serve commands require `favlo --<pipeline>`, a pipeline command does not generate, and `favlo media` is that call.
 - `GET /props` and `GET /v1/props` report `modalities.vision` and `default_generation_settings.n_ctx` for one registered language or embeddings id and do not load that model.
 - This file is the map and the write set: it wins for the listener, the registry, the console, and which files an agent may edit, and a pipeline note wins for that pipeline's records, cache, and kernels.
@@ -88,14 +88,11 @@ A media pipeline is `pipelines/<pipeline>/<runtime>/` and is registered by its m
 
 | Pipeline | Package | As-built note |
 |---|---|---|
-| `z_image_turbo` | `pipelines/z_image_turbo/metal41/` | [docs/z_image_turbo/README.md](docs/z_image_turbo/README.md) |
-| `z_image_base` | `pipelines/z_image_base/metal41/` | [docs/z_image_base/README.md](docs/z_image_base/README.md) |
 | `klein_4b` | `pipelines/klein_4b/metal41/` | [docs/klein_4b/README.md](docs/klein_4b/README.md) |
 | `wan22_ti2v_5b` | `pipelines/wan22_ti2v_5b/metal41/` | [docs/wan22_ti2v_5b/README.md](docs/wan22_ti2v_5b/README.md) |
 | `ace_step_15_turbo` | `pipelines/ace_step_15_turbo/metal41/` | [docs/ace_step_15_turbo/README.md](docs/ace_step_15_turbo/README.md) |
 | `voxcpm2` | `pipelines/voxcpm2/metal41/` | [docs/voxcpm2/README.md](docs/voxcpm2/README.md) |
 
-- Z-Image-Turbo and Z-Image share the forward in `pipelines/z_image/metal41/`: that package has no typed `pipeline` export, so the command scan does not list it, served pipelines import `z_image.metal41`, and the note is [docs/z_image/README.md](docs/z_image/README.md).
 - Wan TI2V shares the umT5 pack library in `pipelines/umt5_xxl/metal41/`: that package is not a CLI pipeline, `favlo --wan22_ti2v_5b umt5` downloads and packs it, registry `parts.umt5` points at the shared directory under `~/.favlo/models/`, and the note is [docs/umt5_xxl/README.md](docs/umt5_xxl/README.md).
 - Layout is model → runtime: `pipelines/<pipeline>/<runtime>/` is the importable package (`import qwen35_4b.portable`), and runtimes are `metal41`, `cuda`, and `portable`.
 - A model that ships `portable/` is loaded from that package, `metal41` and `cuda` under that model are device packages, and a registry row that still names `metal41` loads `portable` when that package exists.
@@ -192,8 +189,8 @@ uv run python -m harness.coding --model qwen38_27b
 uv run python -m harness.needle --model qwen36_35b_a3b --tokens 65536
 uv run python -m harness.needle --model qwen36_35b_a3b --tokens 65536 --mode retrieve --depth 0.5
 uv run python -m harness.worktree --model qwen36_35b_a3b
-uv run python -m harness.image_smoke_agent --pipeline z_image_turbo --tool generate_image
-uv run python -m harness.image_persona --pipeline z_image_turbo --tool generate_image
+uv run python -m harness.image_smoke_agent --pipeline klein_4b --tool generate_image
+uv run python -m harness.image_persona --pipeline klein_4b --tool generate_image
 uv run python -m harness.video_smoke_agent --pipeline wan22_ti2v_5b --tool generate_video_t2v
 uv run python -m harness.media_pipeline
 uv run python -m harness.language_pipeline

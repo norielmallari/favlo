@@ -181,16 +181,16 @@ def test_media_uses_the_registry_default_when_model_is_omitted(monkeypatch) -> N
 
     registry = {
         "models": {
-            "first": {"pipeline": "z_image_turbo"},
-            "chosen": {"pipeline": "z_image_turbo", "alias": "served"},
-            "other": {"pipeline": "z_image_base"},
+            "first": {"pipeline": "klein_4b"},
+            "chosen": {"pipeline": "klein_4b", "alias": "served"},
+            "other": {"pipeline": "wan22_ti2v_5b"},
         },
         "media": {"image": "chosen"},
     }
     monkeypatch.setattr("favlo.registry.load_registry", lambda root=None: registry)
-    assert _default_model("z_image_turbo", "image") == "served"
+    assert _default_model("klein_4b", "image") == "served"
     registry["media"]["image"] = "other"
-    assert _default_model("z_image_turbo", "image") == "first"
+    assert _default_model("klein_4b", "image") == "first"
 
 
 def test_media_body_keeps_numbers() -> None:
@@ -198,8 +198,8 @@ def test_media_body_keeps_numbers() -> None:
 
     body = _body(
         ["guidance=3.5", "steps=28", "shift=6", "cfg_normalization=false", "size=1024x1024"],
-        "Z-Image-int8",
-        "z_image_base",
+        "example-model",
+        "klein_4b",
         "image",
     )
     assert body["guidance"] == 3.5
@@ -207,7 +207,7 @@ def test_media_body_keeps_numbers() -> None:
     assert body["shift"] == 6
     assert body["cfg_normalization"] is False
     assert body["size"] == "1024x1024"
-    assert body["model"] == "Z-Image-int8"
+    assert body["model"] == "example-model"
 
 
 def test_an_unknown_argument_is_an_error(capsys) -> None:

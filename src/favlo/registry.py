@@ -333,6 +333,39 @@ def register_quantized(
     save_registry(data, root)
 
 
+def component_dir(group: str, name: str, root: Path | None = None) -> Path | None:
+    """A shared pack path from ``components.<group>.<name>``. An empty value is unset."""
+    data = load_registry(root)
+    components = data.get("components")
+    if not isinstance(components, dict):
+        return None
+    body = components.get(group)
+    if not isinstance(body, dict):
+        return None
+    raw = body.get(name)
+    if not isinstance(raw, str) or not raw:
+        return None
+    return Path(raw)
+
+
+def set_component(group: str, name: str, path: Path, root: Path | None = None) -> None:
+    """Record a shared pack path. A path that is already set stays."""
+    data = load_registry(root)
+    components = data.get("components")
+    if not isinstance(components, dict):
+        components = {}
+        data["components"] = components
+    body = components.get(group)
+    if not isinstance(body, dict):
+        body = {}
+        components[group] = body
+    current = body.get(name)
+    if isinstance(current, str) and current:
+        return
+    body[name] = str(path)
+    save_registry(data, root)
+
+
 def set_part(folder: str, name: str, path: Path, root: Path | None = None) -> None:
     """Record one quantized component directory on an existing row."""
     data = load_registry(root)

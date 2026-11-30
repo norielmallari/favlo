@@ -90,8 +90,6 @@ Status words match Historical. Image, video, music, and voice notes live here.
 
 | Slug | Pipeline | Status | Searched | Shipped | Benchmarks | Remainder | Note |
 |---|---|---|---|---|---|---|---|
-| `generation-ceiling` | `z_image_turbo` | narrowed | 2026-10-25 | 2026-10-21 |  | An int8 1024 generation of the smoke prompt printed 26.01 s, and the fp4 kernel sum stays 95.45 s. | [docs/z_image_turbo/research/generation-ceiling.md](docs/z_image_turbo/research/generation-ceiling.md) |
-| `generation-time` | `z_image_base` | shipped | 2026-11-09 | 2026-11-09 |  | On an M5 Pro with 48 GB the int8 record printed 70.47 s at 512 and 362.05 s at 1024, both at 50 steps and guidance 4. | [docs/z_image_base/research/generation-time.md](docs/z_image_base/research/generation-time.md) |
 | `int8-weight-error` | `wan22_ti2v_5b` | shipped | 2026-10-26 | 2026-10-25 |  | The worst int8 relative RMS is 0.014504 on blocks.11.ffn.2. | [docs/wan22_ti2v_5b/research/int8-weight-error.md](docs/wan22_ti2v_5b/research/int8-weight-error.md) |
 | `clip-ceiling` | `wan22_ti2v_5b` | narrowed | 2026-10-26 | 2026-11-19 |  | On an M5 Pro with 48 GB the isolated DiT sum at 576×320 and 9 frames is 2.258 s, and native attention at 1280×704 and 121 frames is 119.567 s. | [docs/wan22_ti2v_5b/research/clip-ceiling.md](docs/wan22_ti2v_5b/research/clip-ceiling.md) |
 | `dit-mlp-fp4-error` | `ace_step_15_turbo` | shipped | 2026-10-24 | 2026-10-24 |  | The six DiT MLP layers with the highest fp4 relative RMS error are 0, 1, 2, 3, 4, and 21. | [docs/ace_step_15_turbo/research/dit-mlp-fp4-error.md](docs/ace_step_15_turbo/research/dit-mlp-fp4-error.md) |

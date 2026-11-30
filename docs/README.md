@@ -86,9 +86,6 @@ The public tree under `docs/` is **as-built** detail. The process and the write 
 | [research/history/gemma4_26b_a4b/synthetic-prompt-half.md](research/history/gemma4_26b_a4b/synthetic-prompt-half.md) | Gemma 4 26B-A4B cold 512, 1024, 4096, and 10000-token prompts on the fp8-e20 pack with half keys and values |
 | [qwen38_27b/benchmarks.md](qwen38_27b/benchmarks.md) | Harness scores against `serve` |
 | [qwen36_35b_a3b/benchmarks.md](qwen36_35b_a3b/benchmarks.md) | Harness scores against `serve` |
-| [z_image/README.md](z_image/README.md) | Shared Z-Image forward used by Turbo and the base checkpoint |
-| [z_image_turbo/README.md](z_image_turbo/README.md) | Z-Image-Turbo summary |
-| [z_image_base/README.md](z_image_base/README.md) | Z-Image summary |
 | [klein_4b/README.md](klein_4b/README.md) | FLUX.2 [klein] 4B summary |
 | [klein_4b/ceilings.md](klein_4b/ceilings.md) | FLUX.2 [klein] 4B kernel ceilings for one 576×320 edit |
 | [wan22_ti2v_5b/README.md](wan22_ti2v_5b/README.md) | Wan 2.2 TI2V-5B summary |
@@ -103,8 +100,6 @@ The public tree under `docs/` is **as-built** detail. The process and the write 
 | [ace_step_15_turbo/research/dit-mlp-fp4-error.md](ace_step_15_turbo/research/dit-mlp-fp4-error.md) | ACE-Step XL Turbo DiT MLP fp4 error ranking |
 | [wan22_ti2v_5b/research/int8-weight-error.md](wan22_ti2v_5b/research/int8-weight-error.md) | Wan 2.2 TI2V-5B int8 weight error |
 | [wan22_ti2v_5b/research/clip-ceiling.md](wan22_ti2v_5b/research/clip-ceiling.md) | Wan 2.2 TI2V-5B 9-frame kernel sum and printed clips |
-| [z_image_turbo/research/generation-ceiling.md](z_image_turbo/research/generation-ceiling.md) | Z-Image-Turbo 1280 generation sum |
-| [z_image_base/research/generation-time.md](z_image_base/research/generation-time.md) | Z-Image base 512 and 1024 generation times |
 | [bge_m3/research/recorded-encode.md](bge_m3/research/recorded-encode.md) | BGE-M3 warm encode times |
 
 Do not commit plan or option-comparison notes here. A measured research remainder lives at `docs/<pipeline>/research/<slug>.md` and does not change the serving note until that behavior ships.

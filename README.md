@@ -110,8 +110,6 @@ A Gallery is a workspace on an agent's channel.
 | `inkling_2_mini` | [Inkling 2 Mini](docs/inkling_2_mini/README.md) | ❌ | ❌ | ✅ |
 | `qwen38_27b` | [Qwen3.8-27B](docs/qwen38_27b/README.md) | ⚠️ | ⚠️ | ✅ |
 | `bge_m3` | [BGE-M3](docs/bge_m3/README.md) | ✅ | ✅ | ✅ |
-| `z_image_turbo` | [Z-Image-Turbo](docs/z_image_turbo/README.md) | ✅ | ✅ | ✅ |
-| `z_image_base` | [Z-Image](docs/z_image_base/README.md) | ✅ | ✅ | ✅ |
 | `klein_4b` | [FLUX.2 [klein] 4B](docs/klein_4b/README.md) | ✅ | ✅ | ✅ |
 | `wan22_ti2v_5b` | [Wan 2.2 TI2V-5B](docs/wan22_ti2v_5b/README.md) | ✅ | ✅ | ✅ |
 | `ace_step_15_turbo` | [ACE-Step 1.5 XL Turbo](docs/ace_step_15_turbo/README.md) | ✅ | ✅ | ✅ |
@@ -136,7 +134,6 @@ A media package lives at `pipelines/<pipeline>/<runtime>/`.
 - The host publishes `{pipeline}__{local name}`.
 - The call takes a media ticket. A chat preempts it.
 - The package note names the tool and the checkpoint.
-- `z_image` is the shared image forward and is not a CLI flag.
 - `umt5_xxl` is the shared text-encoder pack. The Wan commands pack it.
 
 ## Methodology
@@ -260,8 +257,6 @@ Favlo is licensed under the Apache License, Version 2.0. The terms are in [LICEN
 | Inkling 2 Mini | Apache License, Version 2.0 | [note](docs/inkling_2_mini/README.md) |
 | Qwen3.8-27B | Apache License, Version 2.0 | [note](docs/qwen38_27b/README.md) |
 | bge-m3 | MIT License | [note](docs/bge_m3/README.md) |
-| Z-Image-Turbo | Apache License, Version 2.0 | [note](docs/z_image_turbo/README.md) |
-| Z-Image | Apache License, Version 2.0 | [note](docs/z_image_base/README.md) |
 | FLUX.2 [klein] 4B | Apache License, Version 2.0 | [note](docs/klein_4b/README.md) |
 | umT5-XXL | Apache License, Version 2.0 | [note](docs/umt5_xxl/README.md) |
 | Wan 2.2 TI2V-5B | Apache License, Version 2.0 on the base card. The source checkpoint's license is unset. | [note](docs/wan22_ti2v_5b/README.md) |

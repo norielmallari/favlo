@@ -43,7 +43,7 @@ def test_history_is_the_carrot_naming() -> None:
 def test_setup_guides_load_by_pipeline_id() -> None:
     assert "qwen36_35b_a3b" in setup_pipelines()
     assert "qwen38_27b" in setup_pipelines()
-    assert "z_image_turbo" in setup_pipelines()
+    assert "klein_4b" in setup_pipelines()
     assert "wan22_ti2v_5b" in setup_pipelines()
     assert "ace_step_15_turbo" in setup_pipelines()
     text = read_setup("qwen36_35b_a3b")
@@ -53,9 +53,9 @@ def test_setup_guides_load_by_pipeline_id() -> None:
     later = read_setup("qwen38_27b")
     assert "uv run favlo --qwen38_27b download" in later
     assert "uv run favlo --qwen38_27b delete qwen38_27b" in later
-    image = read_setup("z_image_turbo")
-    assert "uv run favlo --z_image_turbo setup" in image
-    assert "--weights ~/.favlo/models/example-model.safetensors" in image
+    image = read_setup("klein_4b")
+    assert "uv run favlo --klein_4b setup" in image
+    assert "uv run favlo --klein_4b quantize" in image
     ti2v = read_setup("wan22_ti2v_5b")
     assert "uv run favlo --wan22_ti2v_5b umt5 setup" in ti2v
     assert "uv run favlo --wan22_ti2v_5b umt5 quantize" in ti2v

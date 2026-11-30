@@ -30,7 +30,7 @@ A question the guide does not answer stays unanswered.
 
 ## Setup guides
 
-`config_read_setup` returns `docs/<pipeline>/README.md`. The argument is the pipeline id, the same stem as `favlo --<pipeline>`. `qwen35_4b` is Qwen3.5-4B. `qwen36_35b_a3b` is Qwen3.6-35B-A3B. `qwen38_27b` is Qwen3.8-27B. `z_image_turbo` is Z-Image-Turbo. `wan22_ti2v_5b` is Wan 2.2 TI2V-5B. `ace_step_15_turbo` is ACE-Step. The chat calls it when someone wants to set up, download, quantize, or delete that model. A pipeline with no setup page is an error that names the pipelines that have one. The page is not part of the standing instructions. It is loaded when the chat asks for it.
+`config_read_setup` returns `docs/<pipeline>/README.md`. The argument is the pipeline id, the same stem as `favlo --<pipeline>`. `qwen35_4b` is Qwen3.5-4B. `qwen36_35b_a3b` is Qwen3.6-35B-A3B. `qwen38_27b` is Qwen3.8-27B. `klein_4b` is FLUX.2 [klein] 4B. `wan22_ti2v_5b` is Wan 2.2 TI2V-5B. `ace_step_15_turbo` is ACE-Step. The chat calls it when someone wants to set up, download, quantize, or delete that model. A pipeline with no setup page is an error that names the pipelines that have one. The page is not part of the standing instructions. It is loaded when the chat asks for it.
 
 ## Setup commands
 

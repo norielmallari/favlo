@@ -21,8 +21,8 @@ INSTRUCTIONS = (
     "before you answer. When someone wants to set up Qwen3.6-35B-A3B, call config_read_setup "
     "with qwen36-35b-a3b before you answer. When someone wants to set up "
     "Qwen3.8-27B, call config_read_setup with "
-    "qwen38-27b before you answer. When someone wants to set up Z-Image-Turbo, call "
-    "config_read_setup with z-image-turbo before you answer. When someone wants to set up "
+    "qwen38-27b before you answer. When someone wants to set up FLUX.2 [klein] 4B, call "
+    "config_read_setup with klein_4b before you answer. When someone wants to set up "
     "Wan 2.2 TI2V-5B, call config_read_setup with wan22_ti2v_5b before you answer. When someone wants to "
     "set up ACE-Step, call config_read_setup with ace-step-15-turbo before you answer. For any other "
     "pipeline "
@@ -137,14 +137,14 @@ def _setup_guide_tool() -> object:
     def read_setup(
         pipeline: Annotated[
             str,
-            Field(description="Pipeline id (e.g. z_image_turbo)."),
+            Field(description="Pipeline id (e.g. klein_4b)."),
         ],
     ) -> str:
         """Read one pipeline's setup guide.
 
         Call this when someone wants to set up, download, quantize, or delete a model.
         qwen35-4b is Qwen3.5-4B. qwen36-35b-a3b is Qwen3.6-35B-A3B.
-        qwen38-27b is Qwen3.8-27B. z-image-turbo is Z-Image-Turbo. wan22_ti2v_5b is Wan 2.2 TI2V-5B.
+        qwen38-27b is Qwen3.8-27B. klein_4b is FLUX.2 [klein] 4B. wan22_ti2v_5b is Wan 2.2 TI2V-5B.
         ace-step-15-turbo is ACE-Step.
         The result is that pipeline's setup page.
         A pipeline with no setup page names the ones that have one.

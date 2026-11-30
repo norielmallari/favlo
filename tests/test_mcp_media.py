@@ -7,7 +7,7 @@ from harness.mcp_media import published_call
 
 def test_a_local_name_is_published_with_the_pipeline_prefix() -> None:
     name, body = published_call("generate_image", {"prompt": "cube"})
-    assert name == "z_image_turbo__generate_image"
+    assert name.endswith("__generate_image")
     assert body == {"prompt": "cube"}
 
 

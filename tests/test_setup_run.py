@@ -49,28 +49,23 @@ def test_the_image_setup_commands_are_accepted() -> None:
     from favlo.guides import read_setup
 
     root = repo_root()
-    guide = read_setup("z_image_turbo")
+    guide = read_setup("klein_4b")
     commands = (
-        "uv sync --extra dev",
-        "uv run favlo --z_image_turbo setup",
-        "uv run favlo --z_image_turbo quantize",
-        "uv run favlo --z_image_turbo quantize --weights ~/.favlo/models/example-model.safetensors",
-        "uv run favlo --z_image_turbo quantize --weights ~/.favlo/models/example-model.safetensors "
-        "--name example-model",
+        "uv run favlo --klein_4b setup",
+        "uv run favlo --klein_4b quantize",
     )
     for command in commands:
         assert command in guide
         argv = accepted_argv(command, root)
-        if command != "uv sync --extra dev":
-            assert frees_model(argv)
-            assert argv[3:5] == ["--z_image_turbo", command.split()[4]]
+        assert frees_model(argv)
+        assert argv[3:5] == ["--klein_4b", command.split()[4]]
     tokenizer = (
-        "uv run favlo --z_image_turbo quantize --weights ~/.favlo/models/example-model.safetensors "
-        "--tokenizer-source ~/.favlo/models/Z-Image-Turbo"
+        "uv run favlo --klein_4b quantize --weights ~/.favlo/models/example-model.safetensors "
+        "--tokenizer-source ~/.favlo/models/example-model"
     )
     assert accepted_argv(tokenizer, root)[-2:] == [
         "--tokenizer-source",
-        "~/.favlo/models/Z-Image-Turbo",
+        "~/.favlo/models/example-model",
     ]
 
 

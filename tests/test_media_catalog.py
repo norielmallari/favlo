@@ -11,7 +11,7 @@ from favlo.media_catalog import build_catalog, publish
 
 
 def test_publish_uses_the_pipeline_id() -> None:
-    assert publish("z_image_turbo", "generate_image") == "z_image_turbo__generate_image"
+    assert publish("klein_4b", "generate_image") == "klein_4b__generate_image"
 
 
 def test_a_broken_pipeline_is_skipped_so_serve_keeps_the_rest(
