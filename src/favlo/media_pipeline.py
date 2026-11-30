@@ -444,9 +444,13 @@ class MediaPipeline(Pipeline):
         model = ""
         if isinstance(job, dict) and isinstance(job.get("model"), str):
             model = job["model"]
+        from favlo.media_meta import load_media
+
         names = _media_names(payload)
         base = fields.get("seed")
         for index, name in enumerate(names):
+            if load_media(name, home=root) is not None:
+                continue
             item = dict(fields)
             if isinstance(base, int) and not isinstance(base, bool) and index:
                 item["seed"] = base + index
