@@ -61,6 +61,12 @@ def quantize(
     out = Path(dest) if dest is not None else pack_dir()
     out.mkdir(parents=True, exist_ok=True)
     source = tokenizer_src if tokenizer_src is not None else weights.parent
+    if _planes_ready(out):
+        _drop_loose(out)
+        _copy_tokenizer(Path(source), out)
+        if drop_source:
+            _drop_source(weights.parent, out)
+        return _stored_worst(out)
     reader = open_weights(encoder_format, weights)
     try:
         _write_embed(reader, out / "embed.npy")
@@ -178,7 +184,8 @@ def _save(path: Path, pack) -> None:
 def _write_planes(dest: Path) -> None:
     """Write ``weights.bin`` and ``planes.json`` from the arrays already stored.
 
-    The ``.npy`` and ``.npz`` files stay. Codes are copied. ``perm`` is not.
+    Codes are copied. ``perm`` is not. The temporary ``.npy`` and ``.npz`` files
+    are removed after both replacements succeed.
     """
     blob_fd, blob_name = tempfile.mkstemp(prefix=".weights.", suffix=".tmp", dir=dest)
     blob_path: Path | None = Path(blob_name)
@@ -199,6 +206,7 @@ def _write_planes(dest: Path) -> None:
         blob_path = None
         os.replace(json_path, dest / "planes.json")
         json_path = None
+        _drop_loose(dest)
     finally:
         if blob_path is not None:
             blob_path.unlink(missing_ok=True)
@@ -285,6 +293,73 @@ def _append_array(handle, planes: list[dict[str, object]], offset: int, name: st
 def _aligned(offset: int) -> int:
     mask = _PLANE_ALIGN - 1
     return (offset + mask) & ~mask
+
+
+def _drop_loose(dest: Path) -> None:
+    """Remove the per-plane files once ``weights.bin`` holds those bytes."""
+    names = ["embed.npy", "norm.npy"]
+    for layer in range(_LAYERS):
+        prefix = f"blocks.{layer}"
+        names.append(f"{prefix}.norm1.npy")
+        names.append(f"{prefix}.norm2.npy")
+        names.append(f"{prefix}.pos.npy")
+        for suffix in _MATRICES:
+            names.append(f"{prefix}.{suffix}.npz")
+    for name in names:
+        (dest / name).unlink(missing_ok=True)
+
+
+def _planes_ready(dest: Path) -> bool:
+    """True when the blob and the index already name every plane."""
+    blob = dest / "weights.bin"
+    index = dest / "planes.json"
+    if not blob.is_file() or not index.is_file():
+        return False
+    try:
+        planes = json.loads(index.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return False
+    if not isinstance(planes, list) or not planes:
+        return False
+    names = [item.get("name") if isinstance(item, dict) else None for item in planes]
+    if names != _plane_names():
+        return False
+    last = planes[-1]
+    try:
+        end = int(last["offset"]) + int(last["nbytes"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    return blob.stat().st_size >= end
+
+
+def _plane_names() -> list[str]:
+    names = ["embed"]
+    fields = ("packed", "scales", "bias")
+    for layer in range(_LAYERS):
+        prefix = f"blocks.{layer}"
+        names.append(f"{prefix}.norm1")
+        for stem in _PLANES_BEFORE_POS:
+            names.extend(f"{prefix}.{stem}.weight.{field}" for field in fields)
+        names.append(f"{prefix}.pos")
+        names.append(f"{prefix}.norm2")
+        for stem in _PLANES_AFTER_NORM2:
+            names.extend(f"{prefix}.{stem}.weight.{field}" for field in fields)
+    names.append("norm")
+    return names
+
+
+def _stored_worst(dest: Path) -> float:
+    path = dest / "manifest.json"
+    if not path.is_file():
+        return 0.0
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return 0.0
+    try:
+        return float(payload.get("worst", 0.0))
+    except (TypeError, ValueError):
+        return 0.0
 
 
 def _stored_kind(path: Path) -> str | None:

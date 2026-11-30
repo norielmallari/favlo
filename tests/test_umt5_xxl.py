@@ -195,7 +195,7 @@ def test_commands_quantize_writes_the_pack(
     assert seen["drop"] is False
 
 
-def test_quantize_writes_aligned_planes_beside_the_npz(
+def test_quantize_writes_aligned_planes_and_drops_the_loose_files(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from umt5_xxl.metal41 import quantize as quantize_mod
@@ -206,6 +206,7 @@ def test_quantize_writes_aligned_planes_beside_the_npz(
     encoder = source / "encoder.safetensors"
     _write_bf16_safetensors(encoder, _tiny_encoder())
     (source / TOKENIZER_FILE).write_text("{}", encoding="utf-8")
+    expected = _expected_planes(encoder)
     quantize(
         src=encoder,
         dest=pack,
@@ -223,19 +224,18 @@ def test_quantize_writes_aligned_planes_beside_the_npz(
         assert list(plane) == ["name", "dtype", "offset", "nbytes", "shape"]
         offset = int(plane["offset"])
         nbytes = int(plane["nbytes"])
+        payload = expected[str(plane["name"])]
         assert offset % 128 == 0
         assert offset >= cursor
         assert blob[cursor:offset] == b"\x00" * (offset - cursor)
-        assert blob[offset : offset + nbytes] == _stored_plane(pack, str(plane["name"]))
-        assert nbytes == len(_stored_plane(pack, str(plane["name"])))
+        assert blob[offset : offset + nbytes] == payload
+        assert nbytes == len(payload)
         cursor = offset + nbytes
     assert cursor == len(blob)
-    assert (pack / "blocks.0.attn.o.weight.npz").is_file()
-    assert (pack / "blocks.0.attn.q.weight.npz").is_file()
+    assert not list(pack.glob("*.npy"))
+    assert not list(pack.glob("*.npz"))
     assert (pack / TOKENIZER_FILE).is_file()
     assert (pack / "manifest.json").is_file()
-    with np.load(pack / "blocks.0.attn.q.weight.npz") as stored:
-        assert "perm" in stored.files
     by_name = {str(plane["name"]): plane for plane in planes}
     assert by_name["embed"]["dtype"] == "float16"
     assert by_name["blocks.0.norm1"]["dtype"] == "float16"
@@ -245,10 +245,8 @@ def test_quantize_writes_aligned_planes_beside_the_npz(
     assert by_name["blocks.0.pos"]["dtype"] == "float16"
     assert by_name["blocks.0.norm2"]["dtype"] == "float16"
     assert by_name["norm"]["dtype"] == "float16"
-    pos = np.load(pack / "blocks.0.pos.npy")
-    assert pos.dtype == np.float16
-    assert by_name["blocks.0.pos"]["nbytes"] == int(pos.nbytes)
-    assert by_name["blocks.0.pos"]["shape"] == [int(dim) for dim in pos.shape]
+    assert by_name["blocks.0.pos"]["nbytes"] == len(expected["blocks.0.pos"])
+    assert by_name["blocks.0.pos"]["shape"] == [2, 4]
     first_blob = blob
     first_planes = (pack / "planes.json").read_text(encoding="utf-8")
 
@@ -292,18 +290,40 @@ def _plane_names() -> list[str]:
     return names
 
 
-def _stored_plane(pack: Path, name: str) -> bytes:
-    for field in ("packed", "scales", "bias"):
-        suffix = f".{field}"
-        if name.endswith(suffix):
-            stem = name[: -len(suffix)]
-            with np.load(pack / f"{stem}.npz") as loaded:
-                return np.ascontiguousarray(loaded[field]).tobytes()
-    array = np.load(pack / f"{name}.npy", mmap_mode="r")
+def _expected_planes(encoder: Path) -> dict[str, bytes]:
+    from umt5_xxl.metal41.formats import pack_int8
+    from umt5_xxl.metal41.weights import open_weights
+
+    reader = open_weights("hf", encoder)
     try:
-        return np.ascontiguousarray(array).tobytes()
+        rows, _width = reader.embed_shape()
+        embed = np.ascontiguousarray(reader.read_embed_rows(0, rows), dtype=np.float16)
+        planes = {"embed": embed.tobytes()}
+        planes["norm"] = np.ascontiguousarray(reader.tensor("norm.weight"), dtype=np.float16).tobytes()
+        stems = (
+            "attn.q",
+            "attn.k",
+            "attn.v",
+            "attn.o",
+            "ffn.gate.0",
+            "ffn.fc1",
+            "ffn.fc2",
+        )
+        for layer in range(24):
+            prefix = f"blocks.{layer}"
+            for half in ("norm1", "norm2"):
+                array = reader.tensor(f"{prefix}.{half}.weight")
+                planes[f"{prefix}.{half}"] = np.ascontiguousarray(array, dtype=np.float16).tobytes()
+            pos = reader.tensor(f"{prefix}.pos_embedding.embedding.weight")
+            planes[f"{prefix}.pos"] = np.ascontiguousarray(pos, dtype=np.float16).tobytes()
+            for stem in stems:
+                pack = pack_int8(reader.tensor(f"{prefix}.{stem}.weight"))
+                planes[f"{prefix}.{stem}.weight.packed"] = np.ascontiguousarray(pack.packed).tobytes()
+                planes[f"{prefix}.{stem}.weight.scales"] = np.ascontiguousarray(pack.scales).tobytes()
+                planes[f"{prefix}.{stem}.weight.bias"] = np.ascontiguousarray(pack.bias).tobytes()
+        return planes
     finally:
-        del array
+        reader.close()
 
 
 def _tiny_encoder() -> dict[str, np.ndarray]:

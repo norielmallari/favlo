@@ -27,16 +27,16 @@ uv run favlo --wan22_ti2v_5b umt5 quantize --format wan
 - Every attention and feed-forward linear is symmetric int8.
 - One float32 scale sits per output row.
 - Output rows pad to 128. K pads to 256.
-- Each linear is one `.npz` with codes, scales, bias, and extents.
-- The token embedding (`embed.npy`), RMSNorm weights, and relative position buckets stay float16.
-- `weights.bin` and `planes.json` are written beside those files. The contract is [below](#weightsbin).
+- Quantize writes each linear to a temporary `.npz` and each float16 table to a temporary `.npy`.
+- The token embedding, RMSNorm weights, and relative position buckets are float16.
+- Those files are copied into `weights.bin` and `planes.json`, then removed. The contract is [below](#weightsbin).
 - Tokenizer files are copied into the pack directory.
 - `manifest.json` records weight kind and the worst relative RMS name and value.
 - A clip never opens the BF16 file.
 
 ## weights.bin
 
-`quantize` writes `weights.bin` and `planes.json` in the pack directory. The `.npy` files and the `.npz` files stay.
+`quantize` writes `weights.bin` and `planes.json` in the pack directory. The temporary `.npy` and `.npz` files are removed after both files are in place. A finished pack is those two files, the tokenizer, and `manifest.json`.
 
 - `weights.bin` is raw array bytes. It has no zip header and no `.npy` header.
 - `planes.json` is a JSON list in file order. That list is the only index.
@@ -45,10 +45,10 @@ uv run favlo --wan22_ti2v_5b umt5 quantize --format wan
 - Bytes between planes are `0`. Those pad bytes are not included in `nbytes`.
 - `nbytes` is the array size in bytes. `shape` is that array's shape.
 - `dtype` is the NumPy dtype name: `float16`, `int8`, or `float32`.
-- The embedding, layer norms, position tables, and the final norm are the `.npy` payloads.
-- The position table is the float16 array in `blocks.{layer}.pos.npy`. It is not cast to float32.
+- The embedding, layer norms, position tables, and the final norm are float16 arrays.
+- The position table is float16. It is not cast to float32.
 - A linear contributes `packed` (int8), `scales` (float32), and `bias` (float16).
-- `perm` is not copied. `kind` and the extent fields stay in the `.npz`.
+- `perm`, `kind`, and the extent fields are not copied.
 - Tokenizer files and `manifest.json` are not in the blob.
 
 Plane order:
@@ -63,7 +63,7 @@ Plane order:
   - the same three names for `ffn.gate.0`, `ffn.fc1`, and `ffn.fc2`
 - `norm`
 
-`blocks.0.attn.q.weight.packed` is `packed` in `blocks.0.attn.q.weight.npz`. `blocks.0.pos` is the payload of `blocks.0.pos.npy`. `embed` is the payload of `embed.npy`. `norm` is the payload of `norm.npy`.
+`blocks.0.attn.q.weight.packed` is the int8 codes for that linear. `blocks.0.pos` is the position table. `embed` is the token embedding. `norm` is the final norm.
 
 ## Registry
 
