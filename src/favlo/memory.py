@@ -348,6 +348,34 @@ class Memory:
         used = int(device.currentAllocatedSize())
         return limit - used
 
+    def resident_room(self) -> int:
+        """Bytes that can still join the residency set.
+
+        A heap left out of that set is still bound by the command buffer, and
+        the GPU reports insufficient memory. The sum is every live heap.
+        """
+        with self._lock:
+            device = self._device
+            if device is not None:
+                limit = int(device.recommendedMaxWorkingSetSize())
+                used = sum(item.size for item in self._segments if item.heap is not None)
+                return max(0, limit - used)
+        return self.room()
+
+    def resident_bytes(self, nbytes: int) -> int:
+        """Bytes one resident heap for ``nbytes`` adds to the residency set."""
+        alignment = self._align
+        request = max(int(nbytes), _PAGE, _SLAB)
+        sized = bin_size(request, alignment)
+        if self._device is None or self._metal is None:
+            return sized
+        with self._lock:
+            device = self._device
+            if device is None or self._metal is None:
+                return sized
+            info = device.heapBufferSizeAndAlignWithLength_options_(sized, self._options("shared"))
+            return max(sized, int(info.size))
+
     def _raw_locked(self) -> int:
         reported = sum(self._reported.values())
         for child in self._children.values():
