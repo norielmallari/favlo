@@ -280,15 +280,6 @@ def _held_load(
     return not preserve_thinking and hit < previous.prompt_tokens
 
 
-def rebind_chat_client(client: Any, port: int) -> None:
-    """Point the framework client at the restarted listener."""
-    url = f"http://127.0.0.1:{port}/v1"
-    client.base_url = url
-    http = getattr(client, "client", None)
-    if http is not None:
-        http.base_url = url
-
-
 def run_session(
     server: Server,
     model: str,
@@ -321,10 +312,6 @@ def run_session(
             )
         )
         text = ledger_log(pipeline_log(server.log.text(), model))
-        if scores_prefix(model):
-            problems.extend(
-                prefix_problems(parse_requests(text), preserve_thinking=preserve_thinking)
-            )
         if vision is not None:
             from harness.coding.compliance import vision_problems
 
@@ -347,7 +334,7 @@ async def _run(
     preserve_thinking: bool,
     problems: list[str],
 ) -> None:
-    from agent_framework import Agent, ChatMiddleware
+    from agent_framework import Agent
 
     from favlo.chat_client import close_chat_client, open_chat_client
 
@@ -363,18 +350,6 @@ async def _run(
         store=store,
         preserve_thinking=preserve_thinking,
     )
-    restarter = _PrefixRestart(server, client, model)
-
-    class PrefixRestartMiddleware(ChatMiddleware):
-        """Unload the resident model after the first turn so the next loads from SSD."""
-
-        async def process(self, _context: Any, call_next: Any) -> None:
-            if restarter.calls == 1:
-                print("unloading model", flush=True)
-                restarter.restart()
-            await call_next()
-            restarter.calls += 1
-
     agent = Agent(
         client=client,
         name="coding",
@@ -384,7 +359,6 @@ async def _run(
         ),
         tools=coding_tools(session),
         default_options=options,
-        middleware=[PrefixRestartMiddleware()],
     )
     printer = TurnPrinter(sys.stdout)
     try:
@@ -399,21 +373,6 @@ async def _run(
             await _describe(agent, client, vision, options, chat, printer, problems)
     finally:
         await close_chat_client(client)
-
-
-class _PrefixRestart:
-    """Unload the resident model once, keeping the listener and the followed log."""
-
-    def __init__(self, server: Server, client: Any, model: str) -> None:
-        self.server = server
-        self.client = client
-        self.model = model
-        self.calls = 0
-
-    def restart(self) -> None:
-        _wait_latest_decode(self.server, self.model)
-        self.server.restart()
-        rebind_chat_client(self.client, self.server.port)
 
 
 def decode_ready(requests: list[RequestRate]) -> bool:

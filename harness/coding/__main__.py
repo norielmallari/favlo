@@ -7,20 +7,18 @@ sends the draft flag. Omitted, that flag is off. ``--mtp-depth`` is the draft
 length, three when omitted. ``--vision`` is off unless set. When it is set,
 the first chat is the horse still. A cached still is read from disk. A later
 request must reuse that result.
-After the ledger, that same still is sent again, and that request must extend the prefix.
+After the ledger, that same still is sent again.
 Each model call prints the reasoning and the reply as the tokens arrive, then
 the tool calls when that call ends. The framework runs the coding tools.
 After the ledger, the same listener runs the chat contract.
-The ledger stores its prefix under a scratch partition that this command
-clears first, so a file from an earlier run cannot satisfy the restart.
 Exit 0 means ``ledger.py`` ``collect`` returns 6, 0, and -6, and every
 contract check held. After that, two raw Responses calls with thinking off,
 stream on and stream off, must hold. A stream error fails the run. Which
-tools the model called is not part of that result.
+tools the model called is not part of that result. A prefix reload is
+``python -m harness.prefix``. This command does not unload the model to
+force that load, and a missing prefix line does not fail it.
 Each request's server prefill and decode lines are the thinking series. The
-harness reuses ``127.0.0.1:8129``. After the first model turn it unloads the
-resident model so the next turn loads the prefix from disk. Exit 1 when that
-load is missing or a later turn does not extend it.
+harness reuses ``127.0.0.1:8129``.
 
     uv run python -m harness.coding --model qwen38-27b
     uv run python -m harness.coding --model qwen38-27b --mtp on
