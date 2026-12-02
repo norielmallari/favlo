@@ -22,6 +22,7 @@ from agent_framework import Agent, MCPStreamableHTTPTool
 
 from favlo.chat_client import open_chat_client
 from harness.harness_model import judge_model
+from harness.image_attachment import HORSE
 from harness.mcp_media import published_name
 from harness.server import close_listener, open_listener
 
@@ -114,9 +115,15 @@ async def create_image(
             "temperature": 0,
             "tool_choice": {"mode": "required", "required_function_name": call},
         }
+        extra: dict[str, Any] = {}
         folder = body.get("model")
         if isinstance(folder, str) and folder:
-            options["additional_function_arguments"] = {"model": folder}
+            extra["model"] = folder
+        image = body.get("image")
+        if isinstance(image, str) and image:
+            extra["image"] = image
+        if extra:
+            options["additional_function_arguments"] = extra
         await agent.run(_ask(call, body), options=options)
     if not png:
         message = "the agent did not generate an image"
@@ -214,6 +221,9 @@ def main(argv: list[str] | None = None) -> int:
         artifacts = artifacts_dir()
         artifacts.mkdir(parents=True, exist_ok=True)
         request = runs[0]
+        if args.tools[0] == "edit_image":
+            request = dict(request)
+            request["image"] = HORSE.resolve().as_uri()
         print(f"generating on {port}", flush=True)
         png = asyncio.run(create_image(base, port, names, request, judge_id))
         out = artifacts / "image-smoke-agent.png"
