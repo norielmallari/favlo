@@ -105,6 +105,7 @@ A Gallery is a workspace on an agent's channel.
 
 | Pipeline | Note | 16 GB | 24 GB | 48 GB |
 |---|---|---|---|---|
+| `qwen4_35b_a3b` | [Qwen4-35B-A3B](docs/qwen4_35b_a3b/README.md) | ❌ | ❌ | ✅ |
 | `qwen35_4b` | [Qwen3.5-4B](docs/qwen35_4b/README.md) | ✅ | ✅ | ✅ |
 | `qwen36_35b_a3b` | [Qwen3.6-35B-A3B](docs/qwen36_35b_a3b/README.md) | ⚠️ | ⚠️ | ✅ |
 | `inkling_2_mini` | [Inkling 2 Mini](docs/inkling_2_mini/README.md) | ❌ | ❌ | ✅ |
@@ -252,6 +253,7 @@ Favlo is licensed under the Apache License, Version 2.0. The terms are in [LICEN
 
 | Checkpoint | License | Note |
 |---|---|---|
+| Qwen4-35B-A3B | Apache License, Version 2.0 | [note](docs/qwen4_35b_a3b/README.md) |
 | Qwen3.5-4B | Apache License, Version 2.0 | [note](docs/qwen35_4b/README.md) |
 | Qwen3.6-35B-A3B | Apache License, Version 2.0 | [note](docs/qwen36_35b_a3b/README.md) |
 | Inkling 2 Mini | Apache License, Version 2.0 | [note](docs/inkling_2_mini/README.md) |

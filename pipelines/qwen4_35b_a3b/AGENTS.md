@@ -1,0 +1,9 @@
+# Qwen4-35B-A3B
+
+This package is the Qwen4-35B-A3B language pipeline. It does not import another pipeline.
+
+- Quantize writes sequential files and opens them with ``pread`` in 8 MiB chunks.
+- ``resident.bin`` and ``experts/images.bin`` are one forward scan into shared memory.
+- ``ngram.bin`` stays on SSD. A request reads only the rows its token ids name.
+- ``vision.bin`` and ``mtp.bin`` are read when that request needs them.
+- The packed folder belongs on the SSD that holds ``~/.favlo/models``.

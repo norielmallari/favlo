@@ -1,0 +1,502 @@
+"""One Responses turn: encode, generate, stream, and record the prefix."""
+
+from __future__ import annotations
+
+import json
+import re
+import time
+
+from favlo.console import format_rate
+from favlo.prefix import PrefixSession, PrefixStore, checkpoint_digest, default_prefix_dir
+from favlo.responses import (
+    function_tools,
+    new_id,
+    response_object,
+    template_messages,
+    usage_object,
+    web_search_context,
+)
+from qwen4_35b_a3b.metal41.engine import Engine
+from qwen4_35b_a3b.portable.chat import Chat
+from qwen4_35b_a3b.portable.sampling import VARIANTS
+from qwen4_35b_a3b.portable.vision import image_bytes, install
+
+_STOP = {248044, 248046}
+
+
+def run_turn(reply, runtime, body: dict, selection, args) -> None:
+    console = getattr(args, "console_ui", None)
+    effort = _effort(body, selection)
+    card = VARIANTS["instruct"] if effort == "off" else VARIANTS["thinking"]
+    preserve = _preserve(body, selection)
+    chat = Chat(runtime.record.root)
+    messages, tools, images = _messages(body)
+    search, note = web_search_context(body)
+    if note:
+        messages.append({"role": "user", "content": note})
+    prompt = chat.encode(messages, tools, effort=str(effort), preserve_thinking=bool(preserve))
+    engine = _engine(runtime)
+    vision: dict[int, bytes] = {}
+    if images:
+        prompt, vision = install(engine, prompt, images, int(chat.ids["<|image_pad|>"]), console)
+    store = PrefixStore(
+        default_prefix_dir(),
+        model="qwen4_35b_a3b",
+        digest=checkpoint_digest(runtime.record.root),
+        tag="half",
+    )
+    session = PrefixSession(store, _Adapter(engine))
+    cached = session.align(prompt)
+    if console is not None:
+        console.note("cache", hit=cached)
+    sampler = _sampler(card, selection, body)
+    if console is not None:
+        console.note("prompt", tokens=len(prompt))
+    started = time.perf_counter()
+    fresh = max(len(prompt), 1)
+    progress = None if console is None else console.begin("prefill", total=fresh)
+    engine.prefill(
+        prompt,
+        vision,
+        progress=None if progress is None else lambda done: console.count(progress, done),
+    )
+    elapsed = max(time.perf_counter() - started, 1e-3)
+    if progress is not None:
+        console.end(progress, format_rate("prefill", fresh, elapsed))
+    limit = _limit(body)
+    stops = _stops(body)
+    started = time.perf_counter()
+    token = engine.first(sampler)
+    produced: list[int] = []
+    capped = False
+    while token not in _STOP and len(produced) < limit:
+        produced.append(token)
+        if _hit_stop(chat.decode(produced), stops):
+            break
+        if len(produced) >= limit:
+            capped = True
+            break
+        token = engine.decode(token, sampler)
+    elapsed = max(time.perf_counter() - started, 1e-3)
+    if console is not None:
+        progress = console.begin("decode", total=len(produced))
+        console.end(progress, format_rate("decode", len(produced), elapsed))
+    tokens = produced
+    session.note(prompt + tokens)
+    try:
+        session.flush()
+    except OSError:
+        pass
+    text = _trim_stops(chat.decode(tokens), stops)
+    reasoning, answer, calls = _split(text)
+    if not _tools_enabled(body):
+        calls = []
+    _write(
+        reply,
+        answer,
+        reasoning,
+        calls,
+        str(getattr(selection, "requested_id", "") or "qwen4_35b_a3b"),
+        body,
+        prompt_tokens=len(prompt),
+        completion_tokens=max(len(tokens), 1),
+        capped=capped,
+        stream=bool(body.get("stream")),
+        search=search,
+    )
+
+
+def _engine(runtime) -> Engine:
+    engine = getattr(runtime, "engine", None)
+    if engine is None:
+        engine = Engine(runtime.record)
+        runtime.engine = engine
+    return engine
+
+
+def _messages(body: dict) -> tuple[list[dict], list[dict] | None, list[bytes]]:
+    messages, _saw = template_messages(body)
+    images: list[bytes] = []
+    for message in messages:
+        if not message.get("reasoning") and message.get("reasoning_content"):
+            message["reasoning"] = message["reasoning_content"]
+        images.extend(_image_parts(message.get("content")))
+    tools = function_tools(body.get("tools")) if _tools_enabled(body) else []
+    return messages, tools or None, images
+
+
+def _tools_enabled(body: dict) -> bool:
+    choice = body.get("tool_choice")
+    if choice == "none":
+        return False
+    if isinstance(choice, dict):
+        mode = choice.get("mode") or choice.get("type")
+        if mode == "none":
+            return False
+    return True
+
+
+def _image_parts(content) -> list[bytes]:
+    if not isinstance(content, list):
+        return []
+    found: list[bytes] = []
+    for part in content:
+        if not isinstance(part, dict):
+            continue
+        blob = image_bytes(part)
+        if blob is not None:
+            found.append(blob)
+    return found
+
+
+def _effort(body: dict, selection) -> str:
+    reasoning = body.get("reasoning")
+    if isinstance(reasoning, dict):
+        named = reasoning.get("effort")
+        if isinstance(named, str) and named.strip():
+            return _named_effort(named)
+    stored = getattr(selection, "reasoning_effort", None)
+    if isinstance(stored, str) and stored.strip():
+        return _named_effort(stored)
+    if getattr(selection, "enable_thinking", None) is False:
+        return "off"
+    return "high"
+
+
+def _named_effort(name: str) -> str:
+    folded = name.strip().lower()
+    if folded in {"none", "off"}:
+        return "off"
+    if folded == "medium":
+        return "high"
+    return folded
+
+
+def _preserve(body: dict, selection) -> bool:
+    if "preserve_thinking" in body:
+        return bool(body["preserve_thinking"])
+    stored = getattr(selection, "preserve_thinking", None)
+    if stored is None:
+        return True
+    return bool(stored)
+
+
+def _sampler(card: dict, selection, body: dict) -> dict:
+    overrides = dict(getattr(selection, "sampling", None) or {})
+    for name in ("temperature", "top_p", "top_k", "presence_penalty"):
+        if body.get(name) is not None:
+            overrides[name] = body[name]
+
+    def pick(name: str, cast):
+        if name in overrides and overrides[name] is not None:
+            return cast(overrides[name])
+        return cast(card[name])
+
+    return {
+        "temperature": pick("temperature", float),
+        "presence": pick("presence_penalty", float),
+        "top_k": pick("top_k", int),
+        "top_p": pick("top_p", float),
+    }
+
+
+def _limit(body: dict) -> int:
+    raw = body.get("max_output_tokens")
+    if raw is None:
+        raw = body.get("max_tokens")
+    try:
+        limit = int(raw)
+    except (TypeError, ValueError):
+        return 1024
+    return limit if limit > 0 else 1024
+
+
+def _stops(body: dict) -> list[str]:
+    raw = body.get("stop") or []
+    if isinstance(raw, str):
+        raw = [raw]
+    if not isinstance(raw, list):
+        return []
+    return [item for item in raw if isinstance(item, str) and item]
+
+
+def _hit_stop(text: str, stops: list[str]) -> bool:
+    return any(word in text for word in stops)
+
+
+def _pieces(text: str) -> list[str]:
+    if len(text) < 2:
+        return [text] if text else []
+    cut = len(text) // 2
+    return [text[:cut], text[cut:]]
+
+
+def _trim_stops(text: str, stops: list[str]) -> str:
+    cut = len(text)
+    for word in stops:
+        at = text.find(word)
+        if at >= 0:
+            cut = min(cut, at)
+    return text[:cut]
+
+
+_TOOL = re.compile(
+    r"<tool_call>\s*<function=([^>\n]+)>\s*(.*?)</function>\s*</tool_call>",
+    re.DOTALL,
+)
+_PARAM = re.compile(r"<parameter=([^>\n]+)>\s*(.*?)\s*</parameter>", re.DOTALL)
+
+
+def _split(text: str) -> tuple[str, str, list[dict]]:
+    reasoning = ""
+    answer = text
+    mark = "</think>"
+    if mark in text:
+        reasoning, _, answer = text.partition(mark)
+        reasoning = reasoning.removeprefix("<think>").strip()
+    calls: list[dict] = []
+    visible = []
+    cursor = 0
+    for index, found in enumerate(_TOOL.finditer(answer)):
+        visible.append(answer[cursor : found.start()])
+        cursor = found.end()
+        arguments = {
+            key.strip(): value.strip()
+            for key, value in _PARAM.findall(found.group(2))
+        }
+        call_id = f"call_{index}"
+        calls.append(
+            {
+                "type": "function_call",
+                "id": f"fc_{call_id}",
+                "call_id": call_id,
+                "name": found.group(1).strip(),
+                "arguments": json.dumps(arguments, ensure_ascii=False),
+                "status": "completed",
+            }
+        )
+    visible.append(answer[cursor:])
+    cleaned = "".join(visible).replace("<tool_call>", "").replace("</tool_call>", "").strip()
+    return reasoning, cleaned, calls
+
+
+def _write(
+    reply,
+    text: str,
+    reasoning: str,
+    calls: list[dict],
+    model: str,
+    body: dict,
+    *,
+    prompt_tokens: int,
+    completion_tokens: int,
+    capped: bool,
+    stream: bool,
+    search: dict | None = None,
+) -> None:
+    output: list[dict] = []
+    if search is not None:
+        output.append(search)
+    reasoning_id = new_id("rs_")
+    if reasoning:
+        output.append(
+            {
+                "type": "reasoning",
+                "id": reasoning_id,
+                "status": "completed",
+                "summary": [],
+                "content": [{"type": "reasoning_text", "text": reasoning}],
+                "encrypted_content": reasoning,
+            }
+        )
+    for call in calls:
+        output.append(call)
+    if text or not calls:
+        output.append(
+            {
+                "type": "message",
+                "id": "msg_qwen4",
+                "role": "assistant",
+                "status": "completed",
+                "content": [{"type": "output_text", "text": text, "annotations": []}],
+            }
+        )
+    response = response_object(
+        model=model,
+        output=output,
+        usage=usage_object(prompt_tokens, completion_tokens, 0, 0),
+        body=body,
+        status="incomplete" if capped else "completed",
+        incomplete="max_output_tokens" if capped else None,
+        response_id="resp_qwen4",
+    )
+    response["_chat_usage"] = {
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "total_tokens": prompt_tokens + completion_tokens,
+    }
+    if stream and hasattr(reply, "begin_events"):
+        reply.begin_events()
+        reply.event(
+            {
+                "type": "response.created",
+                "response": {
+                    "id": response["id"],
+                    "object": "response",
+                    "created_at": response["created_at"],
+                    "status": "in_progress",
+                    "model": model,
+                    "output": [],
+                },
+            }
+        )
+        if reasoning:
+            reasoning_index = 1 if search else 0
+            reply.event(
+                {
+                    "type": "response.output_item.added",
+                    "output_index": reasoning_index,
+                    "item": {
+                        "type": "reasoning",
+                        "id": reasoning_id,
+                        "status": "in_progress",
+                        "summary": [],
+                        "content": [],
+                    },
+                }
+            )
+            reply.event(
+                {
+                    "type": "response.reasoning_text.delta",
+                    "content_index": 0,
+                    "delta": reasoning,
+                    "item_id": reasoning_id,
+                    "output_index": reasoning_index,
+                }
+            )
+            reply.event(
+                {
+                    "type": "response.output_item.done",
+                    "output_index": reasoning_index,
+                    "item": output[reasoning_index],
+                }
+            )
+        message_index = len(calls) + (1 if reasoning else 0) + (1 if search else 0)
+        if text and calls:
+            for piece in _pieces(text):
+                reply.event({"type": "response.output_text.delta", "delta": piece})
+        elif text:
+            reply.event(
+                {
+                    "type": "response.output_item.added",
+                    "output_index": message_index,
+                    "item": {
+                        "type": "message",
+                        "id": "msg_qwen4",
+                        "role": "assistant",
+                        "status": "in_progress",
+                        "content": [],
+                    },
+                }
+            )
+            reply.event(
+                {
+                    "type": "response.content_part.added",
+                    "content_index": 0,
+                    "item_id": "msg_qwen4",
+                    "output_index": message_index,
+                    "part": {"type": "output_text", "text": "", "annotations": []},
+                }
+            )
+            for piece in _pieces(text):
+                reply.event(
+                    {
+                        "type": "response.output_text.delta",
+                        "content_index": 0,
+                        "delta": piece,
+                        "item_id": "msg_qwen4",
+                        "output_index": message_index,
+                    }
+                )
+            reply.event(
+                {
+                    "type": "response.output_text.done",
+                    "content_index": 0,
+                    "item_id": "msg_qwen4",
+                    "output_index": message_index,
+                    "text": text,
+                }
+            )
+            reply.event(
+                {
+                    "type": "response.content_part.done",
+                    "content_index": 0,
+                    "item_id": "msg_qwen4",
+                    "output_index": message_index,
+                    "part": {"type": "output_text", "text": text, "annotations": []},
+                }
+            )
+            reply.event(
+                {
+                    "type": "response.output_item.done",
+                    "output_index": message_index,
+                    "item": output[-1],
+                }
+            )
+        output_index = 1 if reasoning else 0
+        for call in calls:
+            opened = dict(call)
+            opened["arguments"] = ""
+            opened["status"] = "in_progress"
+            reply.event(
+                {"type": "response.output_item.added", "output_index": output_index, "item": opened}
+            )
+            arguments = str(call["arguments"])
+            midpoint = max(len(arguments) // 2, 1)
+            reply.event(
+                {
+                    "type": "response.function_call_arguments.delta",
+                    "item_id": call["id"],
+                    "output_index": output_index,
+                    "call_id": call["call_id"],
+                    "delta": arguments[:midpoint],
+                }
+            )
+            reply.event(
+                {
+                    "type": "response.function_call_arguments.delta",
+                    "item_id": call["id"],
+                    "output_index": output_index,
+                    "call_id": call["call_id"],
+                    "delta": arguments[midpoint:],
+                }
+            )
+            reply.event(
+                {"type": "response.output_item.done", "output_index": output_index, "item": call}
+            )
+            output_index += 1
+        reply.event({"type": "response.completed", "response": response})
+        reply.done()
+        return
+    reply.json(200, response)
+
+
+class _Adapter:
+    def __init__(self, engine: Engine) -> None:
+        self.engine = engine
+
+    def capture(self):
+        from favlo.prefix import Region
+
+        return [Region("kv", b"")]
+
+    def install(self, header) -> bool:
+        del header
+        return False
+
+    def reset(self) -> None:
+        self.engine.kv_len = 0
+
+    def accept(self, header, prompt) -> bool:
+        del header, prompt
+        return False

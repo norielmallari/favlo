@@ -36,7 +36,7 @@ Work on `main`. Do not create a branch unless the user asks for one.
 
 Run Python through `uv run` so the command uses this checkout's environment. A module is `uv run python -m <module>`. A script is `uv run python <path>`. Pytest is `uv run pytest`. Do not call `python` or `python3` from `PATH`.
 
-**One-at-a-time rule:** Never run multiple `favlo media` or `favlo` CLI invocations in parallel. Each CLI call loads model weights into Metal VRAM; concurrent calls race for the same GPU context and corrupt state. Always queue them serially — finish or kill the previous invocation before launching the next. Use background terminal sessions with explicit sequencing or run them sequentially in Python loops.
+**One-at-a-time rule:** Never run multiple `favlo media` or `favlo` CLI invocations in parallel. Each CLI call loads model weights into Metal VRAM; concurrent calls race for the same GPU context and corrupt state. Always queue them serially — finish or kill the previous invocation before launching the next. Use background terminal sessions with explicit sequencing or run them sequentially in Python loops. A debug script that opens the packed record, constructs the engine, or calls `open_runtime` is a second load. `smoke_lock attach` loads the checkpoint in the listener, and `smoke_lock run` loads it in that command. One of those holds the weights. Do not open them again while that process is alive, including to inspect a hang. After a kill, wait until the process is gone before the next open.
 
 Changes stay in this repository. Edit another repository only when the user asks for that repository. Never mention other Favlo repositories in code, docs, or commit messages. When removing a model or package, state only that it was removed.
 

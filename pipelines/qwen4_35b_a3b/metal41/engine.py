@@ -1,0 +1,895 @@
+"""Metal forward. Prefill is a chunk of matmul2d. Decode stays a GEMV.
+
+The vocabulary projection is that GEMV.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import os
+
+import Metal
+import numpy as np
+import objc
+
+from favlo.memory import bind
+from favlo.memory import memory as weights
+from qwen4_35b_a3b.metal41.device import Library
+from qwen4_35b_a3b.portable.layout import pread_indexed
+from qwen4_35b_a3b.portable.record import Record
+
+_HIDDEN = 2048
+_GROUP_ACT = 8 * 32 * 512 * 2
+_GROUP_OUT = 8 * 32 * 2048 * 4
+_HEAD = 256
+_VOCAB = 248320
+_EXPERTS = 256
+_LAYERS = 40
+_CTX = 16384
+_EOS = 248044
+
+
+def _size(width: int, height: int = 1):
+    return Metal.MTLSizeMake(width, height, 1)
+
+
+class Engine:
+    def __init__(self, record: Record) -> None:
+        self.record = record
+        self.owner = record.owner
+        self.lib = Library()
+        self.tensors = {
+            item["name"]: item
+            for group in ("resident", "vision", "mtp")
+            for item in record.manifest[group]["tensors"]
+        }
+        root = record.root / "experts"
+        self.widths = np.fromfile(root / "widths.bin", dtype=np.uint8)
+        self.offsets = np.fromfile(root / "offsets.bin", dtype=np.uint64)
+        self.table = None
+        self._widths_at = int(self.offsets.nbytes)
+        self.held: list = []
+        self.half = self._buf(8192 * 2)
+        self.token_id = self._buf(4)
+        self.wide = self._buf(8192 * 2)
+        self.extra = self._buf(8192 * 2)
+        self.streams = self._buf(4 * _HIDDEN * 2)
+        self.qkv = self._buf(8192 * 2)
+        self.query = self._buf(4096 * 2)
+        self.keyr = self._buf(4096 * 2)
+        self.gate = self._buf(4096 * 2)
+        self.proj_a = self._buf(64)
+        self.proj_b = self._buf(64)
+        self.alpha = self._buf(32 * 4)
+        self.beta = self._buf(32 * 4)
+        self.scales4 = self._buf(16)
+        self.pack = self._buf(512)
+        self.table = self._buf(self._widths_at + int(self.widths.nbytes))
+        weights.store(self.table, 0, np.ascontiguousarray(self.offsets).tobytes())
+        weights.store(self.table, self._widths_at, np.ascontiguousarray(self.widths).tobytes())
+        self.pad = self._buf(64 * 8192 * 2)
+        self.floats = self._buf(64 * _VOCAB * 4)
+        self.gdn = self._buf(30 * 32 * 128 * 128 * 4, zero=True)
+        self.conv = self._buf(30 * 3 * 8192 * 2, zero=True)
+        self.ple_hist = self._buf(9 * 8192 * 2, zero=True)
+        self.ngram_raw = self._buf(16 * 132)
+        self.kv = self._buf(10 * 2 * 2 * _CTX * _HEAD * 2, zero=True)
+        self.kv_len = 0
+        self.tokens: list[int] = []
+        self.past = [_EOS, _EOS]
+        self.rows: dict[int, int] = {}
+        self.counts = self._buf(_VOCAB * 4, zero=True)
+        self.command = None
+        self.encoder = None
+        self.hash = record.manifest.get("hash") or {}
+        self.vision_rows: dict[int, bytes] = {}
+
+    def _buf(self, nbytes: int, *, zero: bool = False):
+        return weights.allocate(max(nbytes, 16), owner=self.owner, storage="shared", zero=zero)
+
+    def weight(self, name: str):
+        item = self.tensors[name]
+        handle = self.record.resident
+        if name.startswith("model.visual.") or name.startswith("visual."):
+            handle = self.record.vision()
+        elif name.startswith("mtp."):
+            handle = self.record.mtp()
+        return handle, int(item["offset"]), [int(part) for part in item["shape"]]
+
+    def prefill(
+        self,
+        ids: list[int],
+        vision: dict[int, bytes] | None = None,
+        progress=None,
+    ) -> None:
+        self.vision_rows = vision or {}
+        self.kv_len = 0
+        self.tokens = []
+        self.past = [_EOS, _EOS]
+        weights.zero(self.gdn, 0, weights.nbytes(self.gdn))
+        weights.zero(self.conv, 0, weights.nbytes(self.conv))
+        weights.zero(self.ple_hist, 0, weights.nbytes(self.ple_hist))
+        from qwen4_35b_a3b.metal41.chunk import prefill_ids
+
+        prefill_ids(self, ids, progress)
+
+    def decode(self, token: int, sampler: dict) -> int:
+        self._count(token)
+        self._forward(token)
+        return self._sample(sampler)
+
+    def first(self, sampler: dict) -> int:
+        return self._sample(sampler)
+
+    def _begin(self) -> None:
+        self.command, self.encoder = self.lib.encode()
+
+    def _handoff(self) -> None:
+        fence = self.lib.device.newFence()
+        self.held.append(fence)
+        self.encoder.updateFence_(fence)
+        self.encoder.endEncoding()
+        self.encoder = self.command.computeCommandEncoder()
+        self.encoder.waitForFence_(fence)
+
+    def _flush(self) -> None:
+        self.encoder.endEncoding()
+        self.command.commit()
+        self.command.waitUntilCompleted()
+        self._begin()
+
+    def _kick(self) -> None:
+        fence = self.lib.device.newFence()
+        self.held.append(fence)
+        self.encoder.updateFence_(fence)
+        self.encoder.endEncoding()
+        self.command.commit()
+        self.command, self.encoder = self.lib.encode()
+        self.encoder.waitForFence_(fence)
+
+    def _forward(self, token: int) -> None:
+        with objc.autorelease_pool():
+            self._forward_token(token)
+
+    def _forward_token(self, token: int) -> None:
+        self.tokens.append(int(token))
+        self._begin()
+        row = self.vision_rows.get(self.kv_len)
+        if row is not None:
+            weights.store(self.half, 0, row)
+        else:
+            self._embed(token)
+        self._threads("copy_f16", (self.half, self.streams), _HIDDEN)
+        for branch in range(1, 4):
+            self._threads(
+                "copy_f16",
+                ((self.half, 0), (self.streams, branch * _HIDDEN * 2)),
+                _HIDDEN,
+            )
+        for layer in range(_LAYERS):
+            self._layer(layer)
+        self._head()
+        self.encoder.endEncoding()
+        self.command.commit()
+        self.command.waitUntilCompleted()
+        self.held.clear()
+        self.past = [self.past[-1], int(token)]
+        self.kv_len += 1
+
+    def _embed(self, token: int) -> None:
+        table, offset, shape = self.weight("model.language_model.embed_tokens.weight")
+        weights.store(self.token_id, 0, np.int32(token).tobytes())
+        encoder = self.encoder
+        encoder.setComputePipelineState_(self.lib.pipelines["embed_f16"])
+        bind(encoder, 0, table, offset)
+        bind(encoder, 1, self.token_id)
+        bind(encoder, 2, self.half)
+        self.lib._uints(encoder, 3, (int(shape[1]), 1), self.held)
+        encoder.dispatchThreads_threadsPerThreadgroup_(_size(_HIDDEN), _size(256))
+
+    def _layer(self, layer: int) -> None:
+        if os.environ.get("QWEN4_TRACE"):
+            print("layer", layer, flush=True)
+        prefix = f"model.language_model.layers.{layer}."
+        if layer == 1:
+            self._ngram()
+        mixed = self._read(prefix + "attn_hyper_connection.")
+        if layer % 4 == 3:
+            mixed = self._attention(prefix, layer // 4, mixed)
+        else:
+            mixed = self._deltanet(prefix, layer - layer // 4, mixed)
+        self._write(prefix + "attn_hyper_connection.", mixed)
+        mixed = self._read(prefix + "mlp_hyper_connection.")
+        mixed = self._moe(prefix, layer, mixed)
+        self._write(prefix + "mlp_hyper_connection.", mixed)
+        self._kick()
+
+    def _linear(self, source, name: str):
+        handle, offset, shape = self.weight(name)
+        cols, inner = int(shape[0]), int(shape[1])
+        self.lib.matmul(
+            self.encoder,
+            "matmul_f16",
+            source,
+            (handle, offset),
+            self.floats,
+            1,
+            cols,
+            inner,
+            out_stride=cols,
+            held=self.held,
+        )
+        self.encoder.setComputePipelineState_(self.lib.pipelines["cast_f32_f16"])
+        bind(self.encoder, 0, self.floats)
+        bind(self.encoder, 1, self.wide)
+        self.encoder.dispatchThreads_threadsPerThreadgroup_(_size(cols), _size(256))
+        return cols
+
+    def _read(self, prefix: str):
+        gain, gain_at, _shape = self.weight(prefix + "hc_norm.weight")
+        for branch in range(4):
+            self._norm(self.streams, branch * _HIDDEN * 2, gain, gain_at + branch * _HIDDEN * 2)
+            self._threads(
+                "copy_f16",
+                ((self.half, 0), (self.extra, branch * _HIDDEN * 2)),
+                _HIDDEN,
+            )
+        down = self._span_linear((self.extra, 0), prefix + "input_mix_weight_down.weight")
+        self._silu_div(down)
+        up = self._span_linear(self.half, prefix + "input_mix_weight_up.weight")
+        self._threads("sigmoid_f16", (self.wide, self.half), up)
+        self._mean(up)
+        return self.wide
+
+    def _write(self, prefix: str, update) -> None:
+        source = update if isinstance(update, tuple) else (update, 0)
+        self._copy(source, self.keyr, _HIDDEN)
+        gain, gain_at, _shape = self.weight(prefix + "hc_norm.weight")
+        for branch in range(4):
+            self._norm(self.streams, branch * _HIDDEN * 2, gain, gain_at + branch * _HIDDEN * 2)
+            self._copy(self.half, (self.extra, branch * _HIDDEN * 2), _HIDDEN)
+        self._linear_from(self.extra, prefix + "block_inject_weight.weight")
+        self._copy(self.keyr, self.half, _HIDDEN)
+        encoder = self.encoder
+        encoder.setComputePipelineState_(self.lib.pipelines["inject_scales"])
+        bind(encoder, 0, self.wide)
+        bind(encoder, 1, self.scales4)
+        denom = ctypes.c_float(4.0)
+        self.held.append(denom)
+        encoder.setBytes_length_atIndex_(denom, 4, 2)
+        encoder.dispatchThreads_threadsPerThreadgroup_(_size(4), _size(4))
+        self._handoff()
+        encoder = self.encoder
+        encoder.setComputePipelineState_(self.lib.pipelines["residual_write"])
+        bind(encoder, 0, self.streams)
+        bind(encoder, 1, self.half)
+        bind(encoder, 2, self.scales4)
+        width = ctypes.c_uint32(_HIDDEN)
+        self.held.append(width)
+        encoder.setBytes_length_atIndex_(width, 4, 3)
+        encoder.dispatchThreads_threadsPerThreadgroup_(_size(4 * _HIDDEN), _size(256))
+
+    def _deltanet(self, prefix: str, slot: int, hidden):
+        self._copy(hidden, (self.extra, 0), _HIDDEN)
+        self._linear_from((self.extra, 0), prefix + "linear_attn.in_proj_qkv.weight")
+        self._copy(self.wide, self.qkv, 8192)
+        self._linear_from((self.extra, 0), prefix + "linear_attn.in_proj_z.weight")
+        self._copy(self.wide, self.gate, 4096)
+        self._linear_from((self.extra, 0), prefix + "linear_attn.in_proj_a.weight")
+        self._copy(self.wide, self.proj_a, 32)
+        self._linear_from((self.extra, 0), prefix + "linear_attn.in_proj_b.weight")
+        self._copy(self.wide, self.proj_b, 32)
+        self._conv(prefix + "linear_attn.conv1d.weight", slot, 8192)
+        self._roll(self.qkv, slot, 8192)
+        self._threads("silu_f16", (self.extra, self.qkv), 8192)
+        self._gates(prefix)
+        self._l2((self.qkv, 0), 16, 128, 0.0883883476)
+        self._l2((self.qkv, 2048 * 2), 16, 128, 1.0)
+        self._repeat((self.qkv, 0), self.query, 128, 2, 32)
+        self._repeat((self.qkv, 2048 * 2), self.keyr, 128, 2, 32)
+        self._gdn_heads(slot)
+        gain, gain_at, _shape = self.weight(prefix + "linear_attn.norm.weight")
+        self._norm_mul(self.half, gain, gain_at, 32, 128)
+        self._threads("sigmoid_mul", (self.half, self.gate), 4096)
+        self._linear_from(self.half, prefix + "linear_attn.out_proj.weight")
+        return (self.wide, 0)
+
+    def _attention(self, prefix: str, slot: int, hidden):
+        self._copy(hidden, (self.extra, 0), _HIDDEN)
+        self._linear_from((self.extra, 0), prefix + "self_attn.q_proj.weight")
+        self._copy(self.wide, self.qkv, 8192)
+        self._split_q()
+        gain, gain_at, _shape = self.weight(prefix + "self_attn.q_norm.weight")
+        self._norm_heads(self.query, gain, gain_at, 16, 256)
+        self._rope(self.query, 16, 256)
+        self._linear_from((self.extra, 0), prefix + "self_attn.k_proj.weight")
+        self._copy(self.wide, self.keyr, 512)
+        gain, gain_at, _shape = self.weight(prefix + "self_attn.k_norm.weight")
+        self._norm_heads(self.keyr, gain, gain_at, 2, 256)
+        self._rope(self.keyr, 2, 256)
+        self._store_kv(self.keyr, slot, 0)
+        self._linear_from((self.extra, 0), prefix + "self_attn.v_proj.weight")
+        self._store_kv(self.wide, slot, 1)
+        self._gqa(slot)
+        self._threads("sigmoid_mul", (self.half, self.gate), 4096)
+        self._linear_from(self.half, prefix + "self_attn.o_proj.weight")
+        return (self.wide, 0)
+
+    def _moe(self, prefix: str, layer: int, hidden):
+        origin = hidden if isinstance(hidden, tuple) else (hidden, 0)
+        self._copy(origin, self.keyr, _HIDDEN)
+        self._span_linear(self.keyr, prefix + "mlp.gate.weight")
+        self._handoff()
+        self._router8()
+        self._handoff()
+        self._threads("zero_f16", (self.extra,), _HIDDEN)
+        self._copy(self.keyr, self.pad, _HIDDEN)
+        self._mixed(layer, 0, 1024, _HIDDEN, 0)
+        self._swiglu_experts(8, 0, 0)
+        self._mixed(layer, 1, _HIDDEN, 512, 32 * 512)
+        self._accumulate(8, None, 32, 0)
+        self._shared_gpu(prefix, self.keyr)
+        return (self.extra, 0)
+
+    def _router8(self) -> None:
+        encoder = self.encoder
+        encoder.setComputePipelineState_(self.lib.pipelines["router8_f16"])
+        bind(encoder, 0, self.wide)
+        bind(encoder, 1, self.pack, 0)
+        bind(encoder, 2, self.pack, 32)
+        encoder.dispatchThreadgroups_threadsPerThreadgroup_(_size(1), _size(256))
+
+    def _mixed(self, layer: int, mode: int, cols: int, inner: int, act_stride: int) -> None:
+        encoder = self.encoder
+        encoder.setComputePipelineState_(self.lib.pipelines["gemv_mixed_x4"])
+        bind(encoder, 0, self.pad)
+        bind(encoder, 1, self.record.experts)
+        bind(encoder, 2, self.table)
+        bind(encoder, 3, self.table, self._widths_at)
+        bind(encoder, 4, self.pack)
+        bind(encoder, 5, self.floats)
+        self.lib._uints(encoder, 6, (cols, inner, layer, mode, act_stride), self.held)
+        encoder.dispatchThreadgroups_threadsPerThreadgroup_(_size(cols // 4, 8), _size(32))
+
+    def _routed_group(self, group: list[tuple[int, float]], bits: int, region: int) -> None:
+        kind = "matmul_fp8_experts" if bits == 8 else "matmul_fp4_experts"
+        gate_data = 2_097_152 if bits == 8 else 1_048_576
+        down_data = 1_048_576 if bits == 8 else 524_288
+        gate_scale = 65_536
+        slots = [slot for slot, _scale in group]
+        scales = np.array([scale for _slot, scale in group], np.float32)
+        act = region * _GROUP_ACT
+        out = region * _GROUP_OUT
+        pack = region * 192
+        self._gemm_experts(slots, kind, 0, gate_data, 1024, _HIDDEN, 0, pack, act, out)
+        self._swiglu_experts(len(slots), act, out)
+        self._gemm_experts(
+            slots,
+            kind,
+            gate_data + gate_scale,
+            down_data,
+            _HIDDEN,
+            512,
+            32 * 512,
+            pack + 64,
+            act,
+            out,
+        )
+        self._accumulate(len(slots), scales, pack + 128, out)
+
+    def _gemm_experts(
+        self, slots, kind, codes_at, scale_bytes, cols, inner, act_stride, pack_at, act, out
+    ) -> None:
+        offsets = np.array([int(self.offsets[slot]) + codes_at for slot in slots], np.uint64)
+        weights.store(self.pack, pack_at, offsets.tobytes())
+        encoder = self.encoder
+        gemv = "gemv_fp8_x4_experts" if "fp8" in kind else "gemv_fp4_x4_experts"
+        encoder.setComputePipelineState_(self.lib.pipelines[gemv])
+        bind(encoder, 0, self.pad, act)
+        bind(encoder, 1, self.record.experts)
+        bind(encoder, 2, self.pack, pack_at)
+        bind(encoder, 3, self.floats, out)
+        self.lib._uints(encoder, 4, (cols, inner, scale_bytes, act_stride), self.held)
+        encoder.dispatchThreadgroups_threadsPerThreadgroup_(
+            _size(cols // 4, len(slots)),
+            _size(32),
+        )
+
+    def _swiglu_experts(self, count: int, act: int, out: int) -> None:
+        encoder = self.encoder
+        encoder.setComputePipelineState_(self.lib.pipelines["swiglu_experts"])
+        bind(encoder, 0, self.floats, out)
+        bind(encoder, 1, self.pad, act)
+        self.lib._uints(encoder, 2, (512, count), self.held)
+        encoder.dispatchThreads_threadsPerThreadgroup_(_size(count * 512), _size(256))
+
+    def _accumulate(self, count: int, scales: np.ndarray | None, pack_at: int, out: int) -> None:
+        if scales is not None:
+            weights.store(self.pack, pack_at, np.ascontiguousarray(scales, np.float32).tobytes())
+        encoder = self.encoder
+        encoder.setComputePipelineState_(self.lib.pipelines["accumulate_experts"])
+        bind(encoder, 0, self.extra)
+        bind(encoder, 1, self.floats, out)
+        bind(encoder, 2, self.pack, pack_at)
+        self.lib._uints(encoder, 3, (_HIDDEN, count), self.held)
+        encoder.dispatchThreads_threadsPerThreadgroup_(_size(_HIDDEN), _size(256))
+
+    def _routed(self, hidden, slot: int) -> None:
+        bits = int(self.widths[slot])
+        base = int(self.offsets[slot])
+        kind = "matmul_fp8" if bits == 8 else "matmul_fp4"
+        gate_data = 2_097_152 if bits == 8 else 1_048_576
+        down_data = 1_048_576 if bits == 8 else 524_288
+        gate_scale = 65_536
+        experts = self.record.experts
+        self._copy(hidden, self.pad, _HIDDEN)
+        self.lib.matmul(
+            self.encoder,
+            kind,
+            self.pad,
+            (experts, base),
+            self.floats,
+            1,
+            1024,
+            _HIDDEN,
+            scale=(experts, base + gate_data),
+            out_stride=1024,
+            held=self.held,
+        )
+        self._cast(1024, self.wide)
+        mid = ctypes.c_uint32(512)
+        self.held.append(mid)
+        encoder = self.encoder
+        encoder.setComputePipelineState_(self.lib.pipelines["swiglu"])
+        bind(encoder, 0, self.wide)
+        bind(encoder, 1, self.half)
+        encoder.setBytes_length_atIndex_(mid, 4, 2)
+        encoder.dispatchThreads_threadsPerThreadgroup_(_size(512), _size(256))
+        down_at = base + gate_data + gate_scale
+        self._copy(self.half, self.pad, 512)
+        self.lib.matmul(
+            self.encoder,
+            kind,
+            self.pad,
+            (experts, down_at),
+            self.floats,
+            1,
+            _HIDDEN,
+            512,
+            scale=(experts, down_at + down_data),
+            out_stride=_HIDDEN,
+            held=self.held,
+        )
+        self._cast(_HIDDEN, self.half)
+
+    def _shared_gpu(self, prefix: str, hidden) -> None:
+        self._span_linear(hidden, prefix + "mlp.shared_expert.gate_proj.weight")
+        self._threads("copy_f16", (self.wide, self.gate), 512)
+        self._span_linear(hidden, prefix + "mlp.shared_expert.up_proj.weight")
+        self._threads("silu_f16", (self.gate, self.half), 512)
+        self._threads("mul_f16", (self.half, self.wide), 512)
+        self._span_linear(self.half, prefix + "mlp.shared_expert.down_proj.weight")
+        self._copy(self.wide, self.query, _HIDDEN)
+        handle, offset, _shape = self.weight(prefix + "mlp.shared_expert_gate.weight")
+        self._handoff()
+        encoder = self.encoder
+        encoder.setComputePipelineState_(self.lib.pipelines["shared_scale"])
+        bind(encoder, 0, hidden)
+        bind(encoder, 1, handle, offset)
+        bind(encoder, 2, self.query)
+        bind(encoder, 3, self.extra)
+        encoder.dispatchThreadgroups_threadsPerThreadgroup_(_size(1), _size(32))
+
+    def _shared(self, prefix: str, hidden, acc) -> None:
+        self._span_linear(hidden, prefix + "mlp.shared_expert.gate_proj.weight")
+        self._threads("copy_f16", (self.wide, self.gate), 512)
+        self._span_linear(hidden, prefix + "mlp.shared_expert.up_proj.weight")
+        self._threads("silu_f16", (self.gate, self.half), 512)
+        self._threads("mul_f16", (self.half, self.wide), 512)
+        self._span_linear(self.half, prefix + "mlp.shared_expert.down_proj.weight")
+        self._copy(self.wide, self.query, _HIDDEN)
+        self._span_linear(hidden, prefix + "mlp.shared_expert_gate.weight")
+        self._flush()
+        gate = float(np.frombuffer(weights.load(self.wide, 0, 2), dtype=np.float16)[0])
+        scale = 1.0 / (1.0 + np.exp(-np.clip(gate, -40, 40)))
+        self._add(acc, self.query, float(scale))
+
+    def _ngram(self) -> None:
+        from qwen4_35b_a3b.metal41.chunk import ngram_rows
+
+        token = self.tokens[-1]
+        previous = int(self.past[-1])
+        older = int(self.past[-2])
+        rows = ngram_rows(self.hash, token, previous, older)
+        raw = bytearray(16 * 132)
+        pread_indexed(self.record.ngram_fd, rows, memoryview(raw), window=132)
+        weights.store(self.ngram_raw, 0, raw)
+        prefix = "model.language_model.layers.1.ple."
+        self._ngram_restore(self.ngram_raw, self.query, 1)
+        self._linear_from(self.query, prefix + "value_proj.weight")
+        self._copy(self.wide, self.keyr, _HIDDEN)
+        self._linear_from(self.query, prefix + "key_proj.weight")
+        self._copy(self.wide, self.qkv, 8192)
+        self._streams_norm(self.qkv, prefix + "norm_key.weight", self.extra, 1)
+        self._streams_norm(self.streams, prefix + "norm_query.weight", self.pad, 1)
+        self._ple_gate(self.keyr, self.extra, self.pad, self.qkv, 1, _HIDDEN)
+        self._add_count(self.streams, self.qkv, 8192, 1.0)
+        self._streams_norm(self.qkv, prefix + "norm_conv.weight", self.extra, 1)
+        self._ple_conv_span(self.extra, prefix + "conv1d.weight", self.half, 1)
+        self._add_count(self.streams, self.half, 8192, 1.0)
+
+    def _ngram_restore(self, raw, dst, count: int) -> None:
+        encoder = self.encoder
+        encoder.setComputePipelineState_(self.lib.pipelines["ngram_restore"])
+        bind(encoder, 0, raw)
+        bind(encoder, 1, dst)
+        span = ctypes.c_uint32(count)
+        self.held.append(span)
+        encoder.setBytes_length_atIndex_(span, 4, 2)
+        encoder.dispatchThreads_threadsPerThreadgroup_(_size(count * _HIDDEN), _size(256))
+
+    def _streams_norm(self, source, name: str, dest, count: int) -> None:
+        gain, gain_at, _shape = self.weight(name)
+        encoder = self.encoder
+        encoder.setComputePipelineState_(self.lib.pipelines["rmsnorm_streams"])
+        bind(encoder, 0, source)
+        bind(encoder, 1, gain, gain_at)
+        bind(encoder, 2, dest)
+        span = ctypes.c_uint32(count)
+        self.held.append(span)
+        encoder.setBytes_length_atIndex_(span, 4, 3)
+        encoder.dispatchThreadgroups_threadsPerThreadgroup_(_size(count), _size(256))
+
+    def _ple_gate(self, value, key, query, dst, count: int, stride: int) -> None:
+        encoder = self.encoder
+        encoder.setComputePipelineState_(self.lib.pipelines["ple_gate"])
+        bind(encoder, 0, value)
+        bind(encoder, 1, key)
+        bind(encoder, 2, query)
+        bind(encoder, 3, dst)
+        rows = ctypes.c_uint32(count)
+        wide = ctypes.c_uint32(stride)
+        self.held.extend((rows, wide))
+        encoder.setBytes_length_atIndex_(rows, 4, 4)
+        encoder.setBytes_length_atIndex_(wide, 4, 5)
+        encoder.dispatchThreadgroups_threadsPerThreadgroup_(_size(count), _size(256))
+
+    def _ple_conv_span(self, current, name: str, out, count: int) -> None:
+        handle, offset, _shape = self.weight(name)
+        encoder = self.encoder
+        encoder.setComputePipelineState_(self.lib.pipelines["ple_conv_span"])
+        bind(encoder, 0, current)
+        bind(encoder, 1, self.ple_hist)
+        bind(encoder, 2, handle, offset)
+        bind(encoder, 3, out)
+        span = ctypes.c_uint32(count)
+        self.held.append(span)
+        encoder.setBytes_length_atIndex_(span, 4, 4)
+        encoder.dispatchThreads_threadsPerThreadgroup_(_size(8192), _size(256))
+
+    def _head(self) -> None:
+        self._read("model.language_model.hyper_connection_mixer.")
+        self._copy(self.wide, self.pad, _HIDDEN)
+        head, offset, shape = self.weight("lm_head.weight")
+        encoder = self.encoder
+        encoder.setComputePipelineState_(self.lib.pipelines["gemv_f32"])
+        bind(encoder, 0, self.pad)
+        bind(encoder, 1, head, offset)
+        bind(encoder, 2, self.floats)
+        self.lib._uints(encoder, 3, (int(shape[1]),), self.held)
+        encoder.dispatchThreadgroups_threadsPerThreadgroup_(_size(int(shape[0])), _size(32))
+
+    def _span_linear(self, source, name: str) -> int:
+        return self._linear_from(source, name)
+
+    def _linear_from(self, source, name: str) -> int:
+        handle, offset, shape = self.weight(name)
+        cols, inner = int(shape[0]), int(shape[1])
+        if cols <= 8192 and inner % 4 == 0:
+            encoder = self.encoder
+            encoder.setComputePipelineState_(self.lib.pipelines["gemv_f16"])
+            if isinstance(source, tuple):
+                bind(encoder, 0, source[0], int(source[1]))
+            else:
+                bind(encoder, 0, source)
+            bind(encoder, 1, handle, offset)
+            bind(encoder, 2, self.wide)
+            self.lib._uints(encoder, 3, (inner,), self.held)
+            encoder.dispatchThreadgroups_threadsPerThreadgroup_(_size(cols), _size(32))
+            return cols
+        self._copy(source, self.pad, inner)
+        self.lib.matmul(
+            self.encoder,
+            "matmul_f16",
+            self.pad,
+            (handle, offset),
+            self.floats,
+            1,
+            cols,
+            inner,
+            out_stride=cols,
+            held=self.held,
+        )
+        self._cast(cols, self.wide)
+        return cols
+
+    def _cast(self, count: int, dest) -> None:
+        self.encoder.setComputePipelineState_(self.lib.pipelines["cast_f32_f16"])
+        bind(self.encoder, 0, self.floats)
+        if isinstance(dest, tuple):
+            bind(self.encoder, 1, dest[0], dest[1])
+        else:
+            bind(self.encoder, 1, dest)
+        self.encoder.dispatchThreads_threadsPerThreadgroup_(_size(count), _size(256))
+
+    def _norm(self, source, source_at: int, gain, gain_at: int, width: int = _HIDDEN) -> None:
+        encoder = self.encoder
+        encoder.setComputePipelineState_(self.lib.pipelines["rmsnorm_f16"])
+        bind(encoder, 0, source, source_at)
+        bind(encoder, 1, gain, gain_at)
+        bind(encoder, 2, self.half)
+        span = ctypes.c_uint32(width)
+        eps = ctypes.c_float(1e-6)
+        self.held.extend((span, eps))
+        encoder.setBytes_length_atIndex_(span, 4, 3)
+        encoder.setBytes_length_atIndex_(eps, 4, 4)
+        encoder.dispatchThreadgroups_threadsPerThreadgroup_(_size(1), _size(256))
+
+    def _threads(self, name: str, buffers, count: int) -> None:
+        encoder = self.encoder
+        encoder.setComputePipelineState_(self.lib.pipelines[name])
+        for index, item in enumerate(buffers):
+            if isinstance(item, tuple):
+                bind(encoder, index, item[0], int(item[1]))
+            else:
+                bind(encoder, index, item)
+        encoder.dispatchThreads_threadsPerThreadgroup_(_size(count), _size(256))
+
+    def _add(self, dest, src, scale: float) -> None:
+        encoder = self.encoder
+        encoder.setComputePipelineState_(self.lib.pipelines["add_f16"])
+        bind(encoder, 0, dest)
+        if isinstance(src, tuple):
+            bind(encoder, 1, src[0], src[1])
+        else:
+            bind(encoder, 1, src)
+        factor = ctypes.c_float(scale)
+        self.held.append(factor)
+        encoder.setBytes_length_atIndex_(factor, 4, 2)
+        encoder.dispatchThreads_threadsPerThreadgroup_(_size(_HIDDEN), _size(256))
+
+    def _conv(self, name: str, slot: int, width: int) -> None:
+        handle, offset, _shape = self.weight(name)
+        history = slot * 3 * width * 2
+        encoder = self.encoder
+        encoder.setComputePipelineState_(self.lib.pipelines["conv4"])
+        bind(encoder, 0, self.qkv)
+        bind(encoder, 1, self.conv, history)
+        bind(encoder, 2, handle, offset)
+        bind(encoder, 3, self.extra)
+        span = ctypes.c_uint32(width)
+        self.held.append(span)
+        encoder.setBytes_length_atIndex_(span, 4, 4)
+        encoder.dispatchThreads_threadsPerThreadgroup_(_size(width), _size(256))
+
+    def _gdn_gates(self, prefix: str) -> tuple[np.ndarray, np.ndarray]:
+        self._linear_from((self.extra, 0), prefix + "linear_attn.in_proj_a.weight")
+        self._flush()
+        raw_a = np.frombuffer(weights.load(self.wide, 0, 64), dtype=np.float16).astype(np.float32)
+        self._begin()
+        self._linear_from((self.extra, 0), prefix + "linear_attn.in_proj_b.weight")
+        self._flush()
+        raw_b = np.frombuffer(weights.load(self.wide, 0, 64), dtype=np.float16).astype(np.float32)
+        self._begin()
+        log_a = self._vector(prefix + "linear_attn.A_log")
+        bias = self._vector(prefix + "linear_attn.dt_bias")
+        soft = np.log1p(np.exp(np.clip(raw_a + bias, -20, 20)))
+        alpha = np.exp(-np.exp(np.clip(log_a, -20, 20)) * soft).astype(np.float32)
+        beta = (1.0 / (1.0 + np.exp(np.clip(-raw_b, -40, 40)))).astype(np.float32)
+        return alpha, beta
+
+    def _vector(self, name: str) -> np.ndarray:
+        handle, offset, shape = self.weight(name)
+        count = int(np.prod(shape))
+        raw = weights.load(handle, offset, count * 2)
+        return np.frombuffer(raw, dtype=np.float16).astype(np.float32)
+
+    def _gdn_heads(self, slot: int) -> None:
+        encoder = self.encoder
+        encoder.setComputePipelineState_(self.lib.pipelines["gdn_token"])
+        bind(encoder, 0, self.gdn)
+        bind(encoder, 1, self.query)
+        bind(encoder, 2, self.keyr)
+        bind(encoder, 3, self.qkv, 4096 * 2)
+        bind(encoder, 4, self.alpha)
+        bind(encoder, 5, self.beta)
+        bind(encoder, 6, self.half)
+        self.lib._uints(encoder, 7, (slot,), self.held)
+        encoder.dispatchThreadgroups_threadsPerThreadgroup_(_size(128, 32), _size(32))
+
+    def _store_kv(self, source, slot: int, kind: int) -> None:
+        origin = source if isinstance(source, tuple) else (source, 0)
+        for head in range(2):
+            dest = (((slot * 2 + kind) * 2 + head) * _CTX + self.kv_len) * _HEAD * 2
+            self._copy((origin[0], origin[1] + head * _HEAD * 2), (self.kv, dest), _HEAD)
+
+    def _gqa(self, slot: int) -> None:
+        encoder = self.encoder
+        encoder.setComputePipelineState_(self.lib.pipelines["attend_rows"])
+        bind(encoder, 0, self.query)
+        bind(encoder, 1, self.kv)
+        bind(encoder, 2, self.half)
+        self.lib._uints(encoder, 3, (1, self.kv_len, slot, _CTX), self.held)
+        encoder.dispatchThreadgroups_threadsPerThreadgroup_(_size(1, 16), _size(32))
+
+    def _copy(self, src, dest, count: int) -> None:
+        self._threads("copy_f16", (src, dest), count)
+
+    def _rope(self, data, heads: int, stride: int) -> None:
+        encoder = self.encoder
+        encoder.setComputePipelineState_(self.lib.pipelines["rope_neo"])
+        bind(encoder, 0, data)
+        values = (
+            ctypes.c_uint32(stride),
+            ctypes.c_uint32(64),
+            ctypes.c_uint32(self.kv_len),
+            ctypes.c_float(1e7),
+        )
+        self.held.extend(values)
+        for index, value in enumerate(values):
+            encoder.setBytes_length_atIndex_(value, 4, 1 + index)
+        encoder.dispatchThreads_threadsPerThreadgroup_(_size(heads * 32), _size(64))
+
+    def _mean(self, count: int) -> None:
+        encoder = self.encoder
+        encoder.setComputePipelineState_(self.lib.pipelines["mean_gated"])
+        bind(encoder, 0, self.extra)
+        bind(encoder, 1, self.half)
+        bind(encoder, 2, self.wide)
+        span = ctypes.c_uint32(_HIDDEN)
+        self.held.append(span)
+        encoder.setBytes_length_atIndex_(span, 4, 3)
+        encoder.dispatchThreads_threadsPerThreadgroup_(_size(count), _size(256))
+
+    def _silu_div(self, count: int) -> None:
+        encoder = self.encoder
+        encoder.setComputePipelineState_(self.lib.pipelines["silu_div"])
+        bind(encoder, 0, self.wide)
+        bind(encoder, 1, self.half)
+        denom = ctypes.c_float(4.0)
+        self.held.append(denom)
+        encoder.setBytes_length_atIndex_(denom, 4, 2)
+        encoder.dispatchThreads_threadsPerThreadgroup_(_size(count), _size(256))
+
+    def _roll(self, current, slot: int, width: int) -> None:
+        encoder = self.encoder
+        encoder.setComputePipelineState_(self.lib.pipelines["conv_roll"])
+        bind(encoder, 0, current)
+        bind(encoder, 1, self.conv, slot * 3 * width * 2)
+        span = ctypes.c_uint32(width)
+        self.held.append(span)
+        encoder.setBytes_length_atIndex_(span, 4, 2)
+        encoder.dispatchThreads_threadsPerThreadgroup_(_size(width), _size(256))
+
+    def _gates(self, prefix: str) -> None:
+        log_a, log_at, _shape = self.weight(prefix + "linear_attn.A_log")
+        bias, bias_at, _shape = self.weight(prefix + "linear_attn.dt_bias")
+        encoder = self.encoder
+        encoder.setComputePipelineState_(self.lib.pipelines["gdn_gates"])
+        bind(encoder, 0, self.proj_a)
+        bind(encoder, 1, self.proj_b)
+        bind(encoder, 2, log_a, log_at)
+        bind(encoder, 3, bias, bias_at)
+        bind(encoder, 4, self.alpha)
+        bind(encoder, 5, self.beta)
+        encoder.dispatchThreads_threadsPerThreadgroup_(_size(32), _size(32))
+
+    def _l2(self, data, heads: int, dim: int, extra: float) -> None:
+        encoder = self.encoder
+        encoder.setComputePipelineState_(self.lib.pipelines["l2_heads"])
+        if isinstance(data, tuple):
+            bind(encoder, 0, data[0], data[1])
+        else:
+            bind(encoder, 0, data)
+        values = (ctypes.c_uint32(dim), ctypes.c_float(extra), ctypes.c_float(1e-6))
+        self.held.extend(values)
+        for index, value in enumerate(values):
+            encoder.setBytes_length_atIndex_(value, 4, 1 + index)
+        encoder.dispatchThreadgroups_threadsPerThreadgroup_(_size(heads), _size(128))
+
+    def _repeat(self, src, dest, dim: int, copies: int, heads: int) -> None:
+        encoder = self.encoder
+        encoder.setComputePipelineState_(self.lib.pipelines["repeat_heads"])
+        if isinstance(src, tuple):
+            bind(encoder, 0, src[0], src[1])
+        else:
+            bind(encoder, 0, src)
+        bind(encoder, 1, dest)
+        values = (ctypes.c_uint32(dim), ctypes.c_uint32(copies))
+        self.held.extend(values)
+        encoder.setBytes_length_atIndex_(values[0], 4, 2)
+        encoder.setBytes_length_atIndex_(values[1], 4, 3)
+        encoder.dispatchThreads_threadsPerThreadgroup_(_size(heads * dim), _size(256))
+
+    def _split_q(self) -> None:
+        encoder = self.encoder
+        encoder.setComputePipelineState_(self.lib.pipelines["split_q_gate"])
+        bind(encoder, 0, self.qkv)
+        bind(encoder, 1, self.query)
+        bind(encoder, 2, self.gate)
+        heads = ctypes.c_uint32(16)
+        self.held.append(heads)
+        encoder.setBytes_length_atIndex_(heads, 4, 3)
+        encoder.dispatchThreads_threadsPerThreadgroup_(_size(16 * 256), _size(256))
+
+    def _norm_heads(self, data, gain, gain_at: int, heads: int, dim: int) -> None:
+        for head in range(heads):
+            at = head * dim * 2
+            self._norm(data, at, gain, gain_at, dim)
+            self._copy(self.half, (data, at), dim)
+
+    def _norm_mul(self, data, gain, gain_at: int, heads: int, dim: int) -> None:
+        encoder = self.encoder
+        encoder.setComputePipelineState_(self.lib.pipelines["rmsnorm_mul"])
+        bind(encoder, 0, data)
+        bind(encoder, 1, gain, gain_at)
+        bind(encoder, 2, data)
+        width = ctypes.c_uint32(dim)
+        eps = ctypes.c_float(1e-6)
+        self.held.extend((width, eps))
+        encoder.setBytes_length_atIndex_(width, 4, 3)
+        encoder.setBytes_length_atIndex_(eps, 4, 4)
+        encoder.dispatchThreadgroups_threadsPerThreadgroup_(_size(heads), _size(128))
+
+    def _add_count(self, dest, src, count: int, scale: float) -> None:
+        encoder = self.encoder
+        encoder.setComputePipelineState_(self.lib.pipelines["add_scalar"])
+        bind(encoder, 0, dest)
+        if isinstance(src, tuple):
+            bind(encoder, 1, src[0], src[1])
+        else:
+            bind(encoder, 1, src)
+        factor = ctypes.c_float(scale)
+        span = ctypes.c_uint32(count)
+        self.held.extend((factor, span))
+        encoder.setBytes_length_atIndex_(factor, 4, 2)
+        encoder.setBytes_length_atIndex_(span, 4, 3)
+        encoder.dispatchThreads_threadsPerThreadgroup_(_size(count), _size(256))
+
+    def _sample(self, sampler: dict) -> int:
+        logits = np.frombuffer(weights.load(self.floats, 0, _VOCAB * 4), dtype=np.float32).copy()
+        presence = float(sampler.get("presence") or 0.0)
+        if presence:
+            counts = np.frombuffer(weights.load(self.counts, 0, _VOCAB * 4), dtype=np.uint32)
+            logits[counts > 0] -= presence
+        temperature = float(sampler.get("temperature") or 0.0)
+        if temperature <= 0.0:
+            return int(np.argmax(logits))
+        top_k = max(int(sampler.get("top_k") or 20), 1)
+        top_p = float(sampler.get("top_p") or 1.0)
+        pick = np.argpartition(logits, -top_k)[-top_k:]
+        scores = logits[pick] / temperature
+        scores -= np.max(scores)
+        probs = np.exp(scores)
+        probs /= np.sum(probs)
+        order = np.argsort(probs)[::-1]
+        kept: list[int] = []
+        total = 0.0
+        for index in order:
+            kept.append(int(index))
+            total += float(probs[index])
+            if total >= top_p:
+                break
+        chosen = np.asarray(kept, dtype=np.int32)
+        weights_p = probs[chosen]
+        weights_p /= np.sum(weights_p)
+        seed = int(sampler.get("seed") or 1) + self.kv_len
+        draw = np.random.default_rng(seed).choice(len(chosen), p=weights_p)
+        return int(pick[int(chosen[int(draw)])])
+
+    def _count(self, token: int) -> None:
+        if not 0 <= token < _VOCAB:
+            return
+        raw = np.frombuffer(weights.load(self.counts, token * 4, 4), dtype=np.uint32).copy()
+        raw[0] += 1
+        weights.store(self.counts, token * 4, raw.tobytes())

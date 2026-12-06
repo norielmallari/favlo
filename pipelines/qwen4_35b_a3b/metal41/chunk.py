@@ -1,0 +1,609 @@
+"""Chunked prefill. Decode stays on the one-token GEMV path.
+
+A chunk is 2048 tokens so a routed expert's group fills a 64-row matmul tile.
+Each layer's projections are one ``matmul2d``. Gated DeltaNet keeps one state row
+in a simdgroup and applies the chunk in order. The n-gram rows are read in 1 MiB spans and restored on device.
+"""
+
+from __future__ import annotations
+
+import array
+import ctypes
+from collections import defaultdict
+
+import Metal
+
+from favlo.memory import bind
+from favlo.memory import memory as weights
+from qwen4_35b_a3b.portable.layout import pread_indexed
+
+CHUNK = 2048
+_HIDDEN = 2048
+# Each group writes a 32-row tile, so 256 experts can add up to 31 empty rows each.
+_STAGED = CHUNK * 8 + 31 * 256
+_STREAM = 8192
+_CTX = 16384
+_EOS = 248044
+
+
+class _Work:
+    def __init__(self, alloc) -> None:
+        rows = CHUNK
+        self.ids = alloc(rows * 4)
+        self.hidden = alloc(rows * _HIDDEN * 2)
+        self.streams = alloc(rows * _STREAM * 2)
+        self.norm = alloc(rows * _STREAM * 2)
+        self.f32 = alloc(rows * _STREAM * 4)
+        self.qkv = alloc(rows * _STREAM * 2)
+        self.z = alloc(rows * 4096 * 2)
+        self.a = alloc(rows * 32 * 2)
+        self.b = alloc(rows * 32 * 2)
+        self.y = alloc(rows * 4096 * 2)
+        self.query = alloc(rows * 4096 * 2)
+        self.agate = alloc(rows * 4096 * 2)
+        self.mixgate = alloc(rows * _STREAM * 2)
+        self.small = alloc(rows * 256 * 2)
+        self.route = alloc(rows * 64)
+        self.acc = alloc(rows * _HIDDEN * 2)
+        self.logits = alloc(rows * 256 * 2)
+        self.gate512 = alloc(rows * 512 * 2)
+        self.up512 = alloc(rows * 512 * 2)
+        # Gather is packed, plus one tile the last group may read. Outputs keep the tile padding.
+        self.gather = alloc((rows * 8 + 32) * _HIDDEN * 2)
+        self.expert = alloc(_STAGED * _HIDDEN * 4)
+        self.mid = alloc(_STAGED * 512 * 2)
+        self.index = alloc(_STAGED * 4)
+        self.scale = alloc(_STAGED * 4)
+        self.alpha = alloc(rows * 32 * 4)
+        self.beta = alloc(rows * 32 * 4)
+        self.embed = alloc(rows * _HIDDEN * 2)
+        self.ngram = alloc(rows * 16 * 132)
+
+
+def prefill_ids(engine, ids: list[int], progress) -> None:
+    """Run ``ids`` through every layer. Logits are projected for the last token."""
+    if not ids:
+        return
+    _workspace(engine)
+    total = len(ids)
+    cursor = 0
+    while cursor < total:
+        count = min(CHUNK, total - cursor)
+        _chunk(engine, ids[cursor : cursor + count], cursor, total, progress)
+        cursor += count
+    engine.kv_len = total
+
+
+def _workspace(engine) -> None:
+    if getattr(engine, "chunk", None) is not None:
+        return
+    engine.chunk = _Work(lambda nbytes: engine._buf(nbytes))
+
+
+def _chunk(engine, ids: list[int], pos0: int, total: int, progress) -> None:
+    count = len(ids)
+    work = engine.chunk
+    _embed(engine, work, ids, pos0)
+    for layer in range(40):
+        if layer == 1:
+            _ngram(engine, work, ids)
+        engine._begin()
+        prefix = f"model.language_model.layers.{layer}."
+        _mix(engine, work, prefix + "attn_hyper_connection.", count)
+        if layer % 4 == 3:
+            _attention(engine, work, prefix, layer // 4, count, pos0)
+        else:
+            _deltanet(engine, work, prefix, layer - layer // 4, count)
+        _inject(engine, work, prefix + "attn_hyper_connection.", count)
+        _mix(engine, work, prefix + "mlp_hyper_connection.", count)
+        _route(engine, work, prefix, count)
+        _commit(engine)
+        _experts(engine, work, prefix, layer, count)
+        if progress is not None:
+            progress(pos0 + count * (layer + 1) // 40)
+    if pos0 + count == total:
+        engine._begin()
+        engine._copy((work.streams, (count - 1) * _STREAM * 2), engine.streams, _STREAM)
+        engine._head()
+        _commit(engine)
+    if progress is not None:
+        progress(pos0 + count)
+
+
+def ngram_rows(table: dict, token: int, previous: int, older: int) -> list[int]:
+    """Sixteen n-gram row ids. An EOS previous token clears the older one."""
+    if previous == _EOS:
+        older = _EOS
+    multipliers = [int(item) for item in table["layer_multipliers"]]
+    offsets = [int(item) for item in table["ngram_heads_offsets"]]
+    vocabs = [int(item) for item in table["ngram_heads_vocab_sizes"]]
+    mixed2 = (int(token) * multipliers[0]) ^ (int(previous) * multipliers[1])
+    mixed3 = mixed2 ^ (int(older) * multipliers[2])
+    rows = [offsets[head] + mixed2 % vocabs[head] for head in range(8)]
+    rows.extend(offsets[head] + mixed3 % vocabs[head] for head in range(8, 16))
+    return rows
+
+
+def _embed(engine, work: _Work, ids: list[int], pos0: int) -> None:
+    weights.store(work.ids, 0, array.array("I", ids).tobytes())
+    table, offset, shape = engine.weight("model.language_model.embed_tokens.weight")
+    width = int(shape[1])
+    engine._begin()
+    _dispatch(
+        engine,
+        "embed_rows",
+        ((table, offset), work.ids, work.hidden),
+        (width, len(ids)),
+        width,
+        len(ids),
+        1,
+    )
+    _dispatch(
+        engine,
+        "expand_streams",
+        (work.hidden, work.streams),
+        (len(ids),),
+        _HIDDEN,
+        len(ids),
+        1,
+    )
+    _commit(engine)
+    for index, token_at in enumerate(range(pos0, pos0 + len(ids))):
+        row = engine.vision_rows.get(token_at)
+        if row is None:
+            continue
+        weights.store(work.hidden, index * _HIDDEN * 2, row)
+        for branch in range(4):
+            at = (index * _STREAM + branch * _HIDDEN) * 2
+            weights.store(work.streams, at, row)
+
+
+def _ngram(engine, work: _Work, ids: list[int]) -> None:
+    count = len(ids)
+    prior = int(engine.past[-1])
+    aged = int(engine.past[-2])
+    rows: list[int] = []
+    for token in ids:
+        rows.extend(ngram_rows(engine.hash, int(token), prior, aged))
+        aged = prior
+        prior = int(token)
+    raw = bytearray(count * 16 * 132)
+    pread_indexed(engine.record.ngram_fd, rows, memoryview(raw), window=1024 * 1024)
+    weights.store(work.ngram, 0, raw)
+    engine.tokens.extend(int(token) for token in ids)
+    engine.past = [aged, prior]
+    prefix = "model.language_model.layers.1.ple."
+    engine._begin()
+    engine._ngram_restore(work.ngram, work.embed, count)
+    _dense(engine, work.embed, prefix + "value_proj.weight", count, work.z)
+    _dense(engine, work.embed, prefix + "key_proj.weight", count, work.qkv)
+    engine._streams_norm(work.qkv, prefix + "norm_key.weight", work.mixgate, count)
+    engine._streams_norm(work.streams, prefix + "norm_query.weight", work.norm, count)
+    engine._ple_gate(work.z, work.mixgate, work.norm, work.qkv, count, _HIDDEN)
+    engine._add_count(work.streams, work.qkv, count * _STREAM, 1.0)
+    engine._streams_norm(work.qkv, prefix + "norm_conv.weight", work.mixgate, count)
+    engine._ple_conv_span(work.mixgate, prefix + "conv1d.weight", work.qkv, count)
+    engine._add_count(work.streams, work.qkv, count * _STREAM, 1.0)
+    _commit(engine)
+
+
+def _mix(engine, work: _Work, prefix: str, count: int) -> None:
+    gain, gain_at, _shape = engine.weight(prefix + "hc_norm.weight")
+    _groups(
+        engine,
+        "rmsnorm_streams",
+        (work.streams, (gain, gain_at), work.norm),
+        (count,),
+        count,
+        256,
+    )
+    _dense(engine, work.norm, prefix + "input_mix_weight_down.weight", count, work.small)
+    _element(engine, "silu_div", (work.small, work.small), count * 256, 4.0)
+    _dense(engine, work.small, prefix + "input_mix_weight_up.weight", count, work.mixgate)
+    _element(engine, "sigmoid_f16", (work.mixgate, work.mixgate), count * _STREAM, None)
+    _dispatch(
+        engine,
+        "mean_gated_rows",
+        (work.norm, work.mixgate, work.hidden),
+        (count,),
+        count * _HIDDEN,
+    )
+
+
+def _deltanet(engine, work: _Work, prefix: str, slot: int, count: int) -> None:
+    base = prefix + "linear_attn."
+    _dense(engine, work.hidden, base + "in_proj_qkv.weight", count, work.qkv)
+    _dense(engine, work.hidden, base + "in_proj_z.weight", count, work.z)
+    _dense(engine, work.hidden, base + "in_proj_a.weight", count, work.a)
+    _dense(engine, work.hidden, base + "in_proj_b.weight", count, work.b)
+    weight, weight_at, _shape = engine.weight(base + "conv1d.weight")
+    _dispatch(
+        engine,
+        "conv_span",
+        (work.qkv, (engine.conv, slot * 3 * _STREAM * 2), (weight, weight_at)),
+        (count, _STREAM),
+        _STREAM,
+    )
+    _l2_rows(engine, work.qkv, 0, 16, count, 0.0883883476)
+    _l2_rows(engine, work.qkv, 2048 * 2, 16, count, 1.0)
+    log_a, log_at, _shape = engine.weight(base + "A_log")
+    bias, bias_at, _shape = engine.weight(base + "dt_bias")
+    _dispatch(
+        engine,
+        "gdn_gates_rows",
+        (work.a, work.b, (log_a, log_at), (bias, bias_at), work.alpha, work.beta),
+        (count,),
+        count * 32,
+        32,
+    )
+    _groups(
+        engine,
+        "gdn_span",
+        (engine.gdn, work.qkv, work.alpha, work.beta, work.y),
+        (slot, count),
+        128,
+        32,
+        32,
+    )
+    gain, gain_at, _shape = engine.weight(base + "norm.weight")
+    _norm_rows(engine, work.y, gain, gain_at, count * 32)
+    engine._threads("sigmoid_mul", (work.y, work.z), count * 4096)
+    _dense(engine, work.y, base + "out_proj.weight", count, work.acc)
+
+
+def _l2_rows(engine, data, byte_at: int, heads: int, count: int, extra: float) -> None:
+    encoder = engine.encoder
+    encoder.setComputePipelineState_(engine.lib.pipelines["l2_rows"])
+    bind(encoder, 0, data, byte_at)
+    values = (
+        ctypes.c_uint32(128),
+        ctypes.c_float(extra),
+        ctypes.c_float(1e-6),
+        ctypes.c_uint32(_STREAM),
+        ctypes.c_uint32(heads),
+    )
+    engine.held.extend(values)
+    for index, value in enumerate(values):
+        encoder.setBytes_length_atIndex_(value, 4, 1 + index)
+    encoder.dispatchThreadgroups_threadsPerThreadgroup_(_size(count * heads), _size(128))
+
+
+def _rms_rows(engine, data, gain, gain_at: int, heads: int) -> None:
+    encoder = engine.encoder
+    encoder.setComputePipelineState_(engine.lib.pipelines["rmsnorm_f16"])
+    bind(encoder, 0, data)
+    bind(encoder, 1, gain, gain_at)
+    bind(encoder, 2, data)
+    width = ctypes.c_uint32(256)
+    eps = ctypes.c_float(1e-6)
+    engine.held.extend((width, eps))
+    encoder.setBytes_length_atIndex_(width, 4, 3)
+    encoder.setBytes_length_atIndex_(eps, 4, 4)
+    encoder.dispatchThreadgroups_threadsPerThreadgroup_(_size(heads), _size(256))
+
+
+def _rope_rows(engine, data, pos0: int, count: int, heads: int) -> None:
+    encoder = engine.encoder
+    encoder.setComputePipelineState_(engine.lib.pipelines["rope_rows"])
+    bind(encoder, 0, data)
+    values = (ctypes.c_uint32(heads), ctypes.c_uint32(pos0), ctypes.c_uint32(count))
+    engine.held.extend(values)
+    for index, value in enumerate(values):
+        encoder.setBytes_length_atIndex_(value, 4, 1 + index)
+    encoder.dispatchThreads_threadsPerThreadgroup_(_size(count * heads * 32), _size(256))
+
+
+def _store_rows(engine, src, slot: int, kind: int, pos0: int, count: int) -> None:
+    _dispatch(
+        engine,
+        "store_kv_rows",
+        (src, engine.kv),
+        (slot, kind, pos0, count, _CTX),
+        count * 512,
+    )
+
+
+def _norm_rows(engine, data, gain, gain_at: int, heads: int) -> None:
+    encoder = engine.encoder
+    encoder.setComputePipelineState_(engine.lib.pipelines["rmsnorm_mul"])
+    bind(encoder, 0, data)
+    bind(encoder, 1, gain, gain_at)
+    bind(encoder, 2, data)
+    width = ctypes.c_uint32(128)
+    eps = ctypes.c_float(1e-6)
+    engine.held.extend((width, eps))
+    encoder.setBytes_length_atIndex_(width, 4, 3)
+    encoder.setBytes_length_atIndex_(eps, 4, 4)
+    encoder.dispatchThreadgroups_threadsPerThreadgroup_(_size(heads), _size(128))
+
+
+def _attention(engine, work: _Work, prefix: str, slot: int, count: int, pos0: int) -> None:
+    base = prefix + "self_attn."
+    _dense(engine, work.hidden, base + "q_proj.weight", count, work.qkv)
+    _dense(engine, work.hidden, base + "k_proj.weight", count, work.z)
+    _dense(engine, work.hidden, base + "v_proj.weight", count, work.y)
+    _dispatch(
+        engine,
+        "split_rows",
+        (work.qkv, work.query, work.agate),
+        (count,),
+        count * 4096,
+    )
+    q_gain, q_at, _shape = engine.weight(base + "q_norm.weight")
+    k_gain, k_at, _shape = engine.weight(base + "k_norm.weight")
+    _rms_rows(engine, work.query, q_gain, q_at, count * 16)
+    _rope_rows(engine, work.query, pos0, count, 16)
+    _rms_rows(engine, work.z, k_gain, k_at, count * 2)
+    _rope_rows(engine, work.z, pos0, count, 2)
+    _store_rows(engine, work.z, slot, 0, pos0, count)
+    _store_rows(engine, work.y, slot, 1, pos0, count)
+    _groups(
+        engine,
+        "attend_rows",
+        (work.query, engine.kv, work.y),
+        (count, pos0, slot, _CTX),
+        count,
+        32,
+        16,
+    )
+    engine._threads("sigmoid_mul", (work.y, work.agate), count * 4096)
+    _dense(engine, work.y, base + "o_proj.weight", count, work.acc)
+
+
+def _route(engine, work: _Work, prefix: str, count: int) -> None:
+    _dense(engine, work.hidden, prefix + "mlp.gate.weight", count, work.logits)
+    _groups(engine, "router8_rows", (work.logits, work.route), (), count, 256)
+
+
+def _experts(engine, work: _Work, prefix: str, layer: int, count: int) -> None:
+    view = memoryview(weights.load(work.route, 0, count * 64))
+    groups: dict[int, list[tuple[int, float]]] = defaultdict(list)
+    for token in range(count):
+        base = token * 64
+        ident = array.array("I")
+        ident.frombytes(view[base : base + 32])
+        scale = array.array("f")
+        scale.frombytes(view[base + 32 : base + 64])
+        for slot in range(8):
+            expert = ident[slot]
+            if expert < 256:
+                groups[expert].append((token, float(scale[slot])))
+    staged: list[tuple[int, int, int, int]] = []
+    gather_row = 0
+    slot_row = 0
+    for expert, rows in groups.items():
+        nrows = len(rows)
+        index = array.array("I", (token for token, _scale in rows))
+        picked = array.array("f", (value for _token, value in rows))
+        weights.store(work.index, slot_row * 4, index.tobytes())
+        weights.store(work.scale, slot_row * 4, picked.tobytes())
+        padded = (nrows + 31) // 32 * 32
+        if slot_row + padded > _STAGED:
+            message = f"expert stage {slot_row + padded} exceeds {_STAGED}"
+            raise RuntimeError(message)
+        staged.append((expert, gather_row, slot_row, nrows))
+        gather_row += nrows
+        slot_row += padded
+    engine._begin()
+    engine._threads("zero_f32", (work.f32,), count * _HIDDEN)
+    for expert, src_row, out_row, nrows in staged:
+        _groups(
+            engine,
+            "gather_f16",
+            (
+                work.hidden,
+                (work.index, out_row * 4),
+                (work.gather, src_row * _HIDDEN * 2),
+            ),
+            (_HIDDEN,),
+            nrows,
+            256,
+        )
+        _expert(engine, work, layer, expert, src_row, out_row, nrows)
+    engine._threads("cast_f32_f16", (work.f32, work.acc), count * _HIDDEN)
+    _shared(engine, work, prefix + "mlp.", count)
+    _inject(engine, work, prefix + "mlp_hyper_connection.", count)
+    _commit(engine)
+
+
+def _expert(
+    engine,
+    work: _Work,
+    layer: int,
+    expert: int,
+    src_row: int,
+    out_row: int,
+    nrows: int,
+) -> None:
+    slot = layer * 256 + expert
+    bits = int(engine.widths[slot])
+    kind = "matmul_fp8" if bits == 8 else "matmul_fp4"
+    gate_data = 2_097_152 if bits == 8 else 1_048_576
+    down_data = 1_048_576 if bits == 8 else 524_288
+    base = int(engine.offsets[slot])
+    image = engine.record.experts
+    gate_out = out_row * 1024 * 4
+    down_out = out_row * _HIDDEN * 4
+    mid_at = out_row * 512 * 2
+    _quant(
+        engine,
+        kind,
+        (work.gather, src_row * _HIDDEN * 2),
+        (image, base),
+        (image, base + gate_data),
+        nrows,
+        1024,
+        _HIDDEN,
+        (work.expert, gate_out),
+    )
+    _dispatch(
+        engine,
+        "swiglu_rows",
+        ((work.expert, gate_out), (work.mid, mid_at)),
+        (nrows,),
+        nrows * 512,
+    )
+    down_at = base + gate_data + 65_536
+    _quant(
+        engine,
+        kind,
+        (work.mid, mid_at),
+        (image, down_at),
+        (image, down_at + down_data),
+        nrows,
+        _HIDDEN,
+        512,
+        (work.expert, down_out),
+    )
+    _dispatch(
+        engine,
+        "scatter_f32",
+        (
+            work.f32,
+            (work.expert, down_out),
+            (work.index, out_row * 4),
+            (work.scale, out_row * 4),
+        ),
+        (nrows, _HIDDEN),
+        _HIDDEN,
+        nrows,
+    )
+
+
+def _shared(engine, work: _Work, prefix: str, count: int) -> None:
+    _dense(engine, work.hidden, prefix + "shared_expert.gate_proj.weight", count, work.gate512)
+    _dense(engine, work.hidden, prefix + "shared_expert.up_proj.weight", count, work.up512)
+    _element(engine, "silu_f16", (work.gate512, work.mid), count * 512, None)
+    _element(engine, "mul_f16", (work.mid, work.up512), count * 512, None)
+    _dense(engine, work.mid, prefix + "shared_expert.down_proj.weight", count, work.y)
+    handle, offset, _shape = engine.weight(prefix + "shared_expert_gate.weight")
+    _groups(
+        engine,
+        "shared_scale_rows",
+        (work.hidden, (handle, offset), work.y, work.acc),
+        (),
+        count,
+        32,
+    )
+
+
+def _inject(engine, work: _Work, prefix: str, count: int) -> None:
+    gain, gain_at, _shape = engine.weight(prefix + "hc_norm.weight")
+    _groups(
+        engine,
+        "rmsnorm_streams",
+        (work.streams, (gain, gain_at), work.norm),
+        (count,),
+        count,
+        256,
+    )
+    _dense(engine, work.norm, prefix + "block_inject_weight.weight", count, work.small)
+    _dispatch(
+        engine,
+        "inject_rows",
+        (work.streams, work.small, work.acc),
+        (count, 4),
+        count * 4 * _HIDDEN,
+    )
+
+
+def _dense(engine, src, name: str, rows: int, dst) -> None:
+    handle, offset, shape = engine.weight(name)
+    cols, inner = int(shape[0]), int(shape[1])
+    stride = ((cols + 63) // 64) * 64
+    engine.lib.matmul(
+        engine.encoder,
+        "matmul_f16",
+        src,
+        (handle, offset),
+        engine.chunk.f32,
+        rows,
+        cols,
+        inner,
+        out_stride=stride,
+        held=engine.held,
+    )
+    _dispatch(
+        engine,
+        "cast_strided",
+        (engine.chunk.f32, dst),
+        (cols, stride, rows),
+        rows * cols,
+    )
+
+
+def _quant(engine, kind: str, src, weight, scale, rows: int, cols: int, inner: int, dst) -> None:
+    stride = ((cols + 127) // 128) * 128
+    engine.lib.matmul(
+        engine.encoder,
+        kind,
+        src,
+        weight,
+        dst,
+        rows,
+        cols,
+        inner,
+        scale=scale,
+        out_stride=stride,
+        held=engine.held,
+    )
+    if stride != cols:
+        message = f"{kind} stride {stride} does not match {cols}"
+        raise RuntimeError(message)
+
+
+def _element(engine, name: str, buffers, count: int, extra: float | None) -> None:
+    encoder = engine.encoder
+    encoder.setComputePipelineState_(engine.lib.pipelines[name])
+    for index, item in enumerate(buffers):
+        bind(encoder, index, item)
+    if extra is not None:
+        value = ctypes.c_float(extra)
+        engine.held.append(value)
+        encoder.setBytes_length_atIndex_(value, 4, len(buffers))
+    encoder.dispatchThreads_threadsPerThreadgroup_(_size(count), _size(256))
+
+
+def _dispatch(
+    engine,
+    name: str,
+    buffers,
+    uniforms,
+    width: int,
+    height: int = 1,
+    threads: int = 256,
+) -> None:
+    _bind(engine, name, buffers, uniforms)
+    engine.encoder.dispatchThreads_threadsPerThreadgroup_(_size(width, height), _size(threads))
+
+
+def _groups(engine, name: str, buffers, uniforms, groups: int, threads: int, rows: int = 1) -> None:
+    _bind(engine, name, buffers, uniforms)
+    engine.encoder.dispatchThreadgroups_threadsPerThreadgroup_(_size(groups, rows), _size(threads))
+
+
+def _bind(engine, name: str, buffers, uniforms) -> None:
+    encoder = engine.encoder
+    encoder.setComputePipelineState_(engine.lib.pipelines[name])
+    for index, item in enumerate(buffers):
+        if isinstance(item, tuple):
+            bind(encoder, index, item[0], int(item[1]))
+        else:
+            bind(encoder, index, item)
+    for offset, value in enumerate(uniforms):
+        raw = ctypes.c_uint32(int(value))
+        engine.held.append(raw)
+        encoder.setBytes_length_atIndex_(raw, 4, len(buffers) + offset)
+
+
+def _commit(engine) -> None:
+    engine.encoder.endEncoding()
+    engine.command.commit()
+    engine.command.waitUntilCompleted()
+    engine.held.clear()
+    engine.encoder = None
+    engine.command = None
+
+
+def _size(width: int, height: int = 1):
+    return Metal.MTLSizeMake(width, height, 1)

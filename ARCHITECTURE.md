@@ -78,6 +78,7 @@ Each runtime is a separate write set, and an agent developing one runtime edits 
 
 | Pipeline | Package | As-built note |
 |---|---|---|
+| `qwen4_35b_a3b` | `pipelines/qwen4_35b_a3b/metal41/` | [docs/qwen4_35b_a3b/README.md](docs/qwen4_35b_a3b/README.md) |
 | `qwen38_27b` | `pipelines/qwen38_27b/metal41/` | [docs/qwen38_27b/README.md](docs/qwen38_27b/README.md) |
 | `qwen36_35b_a3b` | `pipelines/qwen36_35b_a3b/metal41/` | [docs/qwen36_35b_a3b/README.md](docs/qwen36_35b_a3b/README.md) |
 | `inkling_2_mini` | `pipelines/inkling_2_mini/metal41/` | [docs/inkling_2_mini/README.md](docs/inkling_2_mini/README.md) |
@@ -131,6 +132,7 @@ src/favlo/              process entry; the pipeline manager loads the pipeline a
   web_host.py           starts the web API and the Expo app; it does not start the listener. It does not start when the registry has no language model. The first run stores that registry model as the application default
   registry.py           folders, aliases, pipelines, and sampling variants
   listener.py           the socket; a terminal runs this process
+  device_client.py      device code, device token, worker heartbeat and job pull
   http_app.py           ASGI routes for chat and MCP; writes the reply the pipeline manager returns
   schedule.py           embeddings, chats, interactive media, and bulk; the pipeline manager admits through them
   pipeline.py           daemon call every served seam extends
