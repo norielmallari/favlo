@@ -49,6 +49,12 @@ class Record:
             self._vision = self._pread(self.root / "vision.bin", nbytes)
         return self._vision
 
+    def drop_vision(self) -> None:
+        if self._vision is None:
+            return
+        self._vision.release()
+        self._vision = None
+
     def mtp(self):
         if self._mtp is None:
             self._mtp = self._pread(self.root / "mtp.bin", int(self.manifest["mtp"]["bytes"]))

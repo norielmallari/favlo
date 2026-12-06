@@ -2021,6 +2021,66 @@ kernel void gemv_fp8_half(
     }
 }
 
+// One K slice of four fp8 rows. The grid is (cols / 4, parts).
+kernel void gemv_fp8_part(
+    device const half* activation [[buffer(0)]],
+    device const uchar* codes [[buffer(1)]],
+    device const uchar* scales [[buffer(2)]],
+    device float* partial [[buffer(3)]],
+    constant uint2& plan [[buffer(4)]],
+    uint lane [[thread_index_in_simdgroup]],
+    uint2 tgid [[threadgroup_position_in_grid]])
+{
+    uint inner = plan.x;
+    uint parts = plan.y;
+    uint row0 = tgid.x * 4u;
+    uint part = tgid.y;
+    uint slice = inner / parts;
+    uint k0 = part * slice;
+    uint blocks = inner >> 5u;
+    device const uchar* rows = codes + (ulong)row0 * inner + k0;
+    device const uchar* row_scales = scales + (ulong)row0 * blocks;
+    float4 acc = float4(0.0f);
+    uint words = slice >> 2u;
+    for (uint i = lane; i < words; i += 32u) {
+        uint k = k0 + (i << 2u);
+        uint block = k >> 5u;
+        float a0 = float(activation[k]);
+        float a1 = float(activation[k + 1u]);
+        float a2 = float(activation[k + 2u]);
+        float a3 = float(activation[k + 3u]);
+        uint w0 = *(device const uint*)(rows + (i << 2u));
+        uint w1 = *(device const uint*)(rows + inner + (i << 2u));
+        uint w2 = *(device const uint*)(rows + inner * 2u + (i << 2u));
+        uint w3 = *(device const uint*)(rows + inner * 3u + (i << 2u));
+        acc.x = fma(qwen4_fp8_dot4(w0, QWEN4_E8M0_LUT[row_scales[block]], a0, a1, a2, a3), 1.0f, acc.x);
+        acc.y = fma(qwen4_fp8_dot4(w1, QWEN4_E8M0_LUT[row_scales[blocks + block]], a0, a1, a2, a3), 1.0f, acc.y);
+        acc.z = fma(qwen4_fp8_dot4(w2, QWEN4_E8M0_LUT[row_scales[blocks * 2u + block]], a0, a1, a2, a3), 1.0f, acc.z);
+        acc.w = fma(qwen4_fp8_dot4(w3, QWEN4_E8M0_LUT[row_scales[blocks * 3u + block]], a0, a1, a2, a3), 1.0f, acc.w);
+    }
+    acc.x = simd_sum(acc.x);
+    acc.y = simd_sum(acc.y);
+    acc.z = simd_sum(acc.z);
+    acc.w = simd_sum(acc.w);
+    if (lane < 4u) {
+        partial[((ulong)row0 + lane) * parts + part] = acc[lane];
+    }
+}
+
+kernel void gemv_fp8_reduce(
+    device const float* partial [[buffer(0)]],
+    device half* destination [[buffer(1)]],
+    constant uint& parts [[buffer(2)]],
+    uint gid [[thread_position_in_grid]])
+{
+    float acc = 0.0f;
+    uint count = parts;
+    for (uint part = 0u; part < count; ++part) {
+        acc += partial[(ulong)gid * count + part];
+    }
+    destination[gid] = half(acc);
+}
+
 kernel void gemv_fp8_f32(
     device const half* activation [[buffer(0)]],
     device const uchar* codes [[buffer(1)]],
@@ -2058,6 +2118,666 @@ kernel void gemv_fp8_f32(
     acc.w = simd_sum(acc.w);
     if (lane < 4u) {
         destination[row0 + lane] = acc[lane];
+    }
+}
+
+// One key/value head, eight query heads, a slice of the cache. The key is loaded once.
+kernel void attend_split(
+    device const half* query [[buffer(0)]],
+    device const half* cache [[buffer(1)]],
+    device float* partial [[buffer(2)]],
+    constant uint& tokens [[buffer(3)]],
+    constant uint& slot [[buffer(4)]],
+    constant uint& ctx [[buffer(5)]],
+    constant uint& span [[buffer(6)]],
+    uint lane [[thread_index_in_simdgroup]],
+    uint sim [[simdgroup_index_in_threadgroup]],
+    uint2 tgid [[threadgroup_position_in_grid]])
+{
+    uint split = tgid.x;
+    uint kv = tgid.y;
+    uint head = kv * 8u + sim;
+    uint begin = split * span;
+    threadgroup half shared_k[256];
+    threadgroup half shared_v[256];
+    if (begin >= tokens) {
+        if (lane == 0u) {
+            device float* row = partial + (split * 16u + head) * 258u;
+            row[0] = -INFINITY;
+            row[1] = 0.0f;
+        }
+        return;
+    }
+    device const half* q = query + head * 256u;
+    float qreg[8];
+    for (uint i = 0u; i < 8u; ++i) {
+        qreg[i] = float(q[lane * 8u + i]);
+    }
+    float running_max = -INFINITY;
+    float running_sum = 0.0f;
+    float outv[8] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+    uint key_slot = (slot * 4u + kv) * ctx;
+    uint value_slot = (slot * 4u + 2u + kv) * ctx;
+    uint end = min(tokens, begin + span);
+    for (uint step = begin; step < end; ++step) {
+        if (sim == 0u) {
+            device const half* ks = cache + (key_slot + step) * 256u;
+            device const half* vs = cache + (value_slot + step) * 256u;
+            for (uint i = 0u; i < 8u; ++i) {
+                shared_k[lane * 8u + i] = ks[lane * 8u + i];
+                shared_v[lane * 8u + i] = vs[lane * 8u + i];
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        float partial_dot = 0.0f;
+        for (uint i = 0u; i < 8u; ++i) {
+            partial_dot += qreg[i] * float(shared_k[lane * 8u + i]);
+        }
+        float score = simd_sum(partial_dot) * 0.0625f;
+        float next = max(running_max, score);
+        float rescale = exp(running_max - next);
+        float prob = exp(score - next);
+        running_sum = running_sum * rescale + prob;
+        for (uint i = 0u; i < 8u; ++i) {
+            outv[i] = outv[i] * rescale + prob * float(shared_v[lane * 8u + i]);
+        }
+        running_max = next;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    device float* row = partial + (split * 16u + head) * 258u;
+    if (lane == 0u) {
+        row[0] = running_max;
+        row[1] = running_sum;
+    }
+    for (uint i = 0u; i < 8u; ++i) {
+        row[2u + lane * 8u + i] = outv[i];
+    }
+}
+
+// Subtract the presence penalty where the token has already been drawn.
+kernel void presence_f32(
+    device float* logits [[buffer(0)]],
+    device const uint* counts [[buffer(1)]],
+    constant float& presence [[buffer(2)]],
+    constant uint& count [[buffer(3)]],
+    uint gid [[thread_position_in_grid]])
+{
+    if (gid >= count || counts[gid] == 0u) {
+        return;
+    }
+    logits[gid] -= presence;
+}
+
+// One pass over the vocabulary. Ties keep the smaller index.
+kernel void argmax_partial(
+    device const float* logits [[buffer(0)]],
+    device float* best_v [[buffer(1)]],
+    device uint* best_i [[buffer(2)]],
+    constant uint& count [[buffer(3)]],
+    uint lane [[thread_index_in_threadgroup]],
+    uint lanes [[threads_per_threadgroup]],
+    uint group [[threadgroup_position_in_grid]],
+    uint groups [[threadgroups_per_grid]])
+{
+    float best = -INFINITY;
+    uint index = 0xffffffffu;
+    uint step = lanes * groups;
+    for (uint i = group * lanes + lane; i < count; i += step) {
+        float value = logits[i];
+        if (value > best || (value == best && i < index)) {
+            best = value;
+            index = i;
+        }
+    }
+    threadgroup float values[256];
+    threadgroup uint ids[256];
+    values[lane] = best;
+    ids[lane] = index;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint span = lanes >> 1u; span > 0u; span >>= 1u) {
+        if (lane < span) {
+            uint other = lane + span;
+            bool better = values[other] > values[lane]
+                || (values[other] == values[lane] && ids[other] < ids[lane]);
+            if (better) {
+                values[lane] = values[other];
+                ids[lane] = ids[other];
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    if (lane == 0u) {
+        best_v[group] = values[0];
+        best_i[group] = ids[0];
+    }
+}
+
+kernel void argmax_final(
+    device const float* best_v [[buffer(0)]],
+    device const uint* best_i [[buffer(1)]],
+    device uint* chosen [[buffer(2)]],
+    constant uint& groups [[buffer(3)]],
+    uint lane [[thread_index_in_threadgroup]],
+    uint lanes [[threads_per_threadgroup]])
+{
+    float best = -INFINITY;
+    uint index = 0xffffffffu;
+    for (uint i = lane; i < groups; i += lanes) {
+        float value = best_v[i];
+        uint ident = best_i[i];
+        if (value > best || (value == best && ident < index)) {
+            best = value;
+            index = ident;
+        }
+    }
+    threadgroup float values[256];
+    threadgroup uint ids[256];
+    values[lane] = best;
+    ids[lane] = index;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint span = lanes >> 1u; span > 0u; span >>= 1u) {
+        if (lane < span) {
+            uint other = lane + span;
+            bool better = values[other] > values[lane]
+                || (values[other] == values[lane] && ids[other] < ids[lane]);
+            if (better) {
+                values[lane] = values[other];
+                ids[lane] = ids[other];
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    if (lane == 0u) {
+        chosen[0] = ids[0];
+    }
+}
+
+// Top-k, then nucleus, then one weighted draw. The vocabulary row is consumed.
+kernel void sample_nucleus(
+    device float* logits [[buffer(0)]],
+    device uint* chosen [[buffer(1)]],
+    constant uint& count [[buffer(2)]],
+    constant uint& k [[buffer(3)]],
+    constant float& temperature [[buffer(4)]],
+    constant float& top_p [[buffer(5)]],
+    constant uint& seed [[buffer(6)]],
+    uint lane [[thread_index_in_threadgroup]],
+    uint lanes [[threads_per_threadgroup]])
+{
+    uint keep = k < 32u ? k : 32u;
+    threadgroup float values[256];
+    threadgroup uint found[256];
+    threadgroup float vals[32];
+    threadgroup uint ids[32];
+    for (uint pick = 0u; pick < keep; ++pick) {
+        float best = -INFINITY;
+        uint index = 0xffffffffu;
+        for (uint i = lane; i < count; i += lanes) {
+            float value = logits[i];
+            if (value > best || (value == best && i < index)) {
+                best = value;
+                index = i;
+            }
+        }
+        values[lane] = best;
+        found[lane] = index;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        for (uint span = lanes >> 1u; span > 0u; span >>= 1u) {
+            if (lane < span) {
+                uint other = lane + span;
+                bool better = values[other] > values[lane]
+                    || (values[other] == values[lane] && found[other] < found[lane]);
+                if (better) {
+                    values[lane] = values[other];
+                    found[lane] = found[other];
+                }
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+        }
+        if (lane == 0u) {
+            vals[pick] = values[0];
+            ids[pick] = found[0];
+            if (found[0] < count) {
+                logits[found[0]] = -INFINITY;
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    if (lane != 0u) {
+        return;
+    }
+    float peak = vals[0];
+    for (uint i = 1u; i < keep; ++i) {
+        peak = max(peak, vals[i]);
+    }
+    float probs[32];
+    float sum = 0.0f;
+    float inv = 1.0f / temperature;
+    for (uint i = 0u; i < keep; ++i) {
+        float prob = exp((vals[i] - peak) * inv);
+        probs[i] = prob;
+        sum += prob;
+    }
+    uint order[32];
+    for (uint i = 0u; i < keep; ++i) {
+        order[i] = i;
+    }
+    for (uint i = 1u; i < keep; ++i) {
+        uint key = order[i];
+        uint slot = i;
+        while (slot > 0u) {
+            uint prev = order[slot - 1u];
+            bool higher = probs[key] > probs[prev]
+                || (probs[key] == probs[prev] && ids[key] < ids[prev]);
+            if (!higher) {
+                break;
+            }
+            order[slot] = prev;
+            slot -= 1u;
+        }
+        order[slot] = key;
+    }
+    float mass = 0.0f;
+    float kept_p[32];
+    uint kept_i[32];
+    uint kept = 0u;
+    for (uint i = 0u; i < keep; ++i) {
+        uint at = order[i];
+        float share = sum > 0.0f ? probs[at] / sum : 0.0f;
+        kept_p[kept] = share;
+        kept_i[kept] = ids[at];
+        mass += share;
+        kept += 1u;
+        if (mass >= top_p) {
+            break;
+        }
+    }
+    uint state = seed == 0u ? 1u : seed;
+    state ^= state << 13u;
+    state ^= state >> 17u;
+    state ^= state << 5u;
+    float unit = float(state >> 8u) * (1.0f / 16777216.0f);
+    float cursor = 0.0f;
+    uint pick = kept_i[kept - 1u];
+    for (uint i = 0u; i < kept; ++i) {
+        cursor += mass > 0.0f ? kept_p[i] / mass : 0.0f;
+        if (unit < cursor) {
+            pick = kept_i[i];
+            break;
+        }
+    }
+    chosen[0] = pick;
+}
+
+kernel void zero_u32(
+    device uint* dst [[buffer(0)]],
+    uint gid [[thread_position_in_grid]])
+{
+    dst[gid] = 0u;
+}
+
+// Each expert counts the tokens that selected it. The route record is 8 ids then 8 floats.
+kernel void route_count(
+    device const uchar* route [[buffer(0)]],
+    device uint* counts [[buffer(1)]],
+    constant uint& tokens [[buffer(2)]],
+    uint expert [[threadgroup_position_in_grid]],
+    uint lane [[thread_index_in_threadgroup]])
+{
+    if (lane != 0u || expert >= 256u) {
+        return;
+    }
+    uint found = 0u;
+    for (uint token = 0u; token < tokens; ++token) {
+        device const uint* ids = (device const uint*)(route + token * 64u);
+        for (uint slot = 0u; slot < 8u; ++slot) {
+            found += ids[slot] == expert ? 1u : 0u;
+        }
+    }
+    counts[expert] = found;
+}
+
+// Exclusive padded bases, packed gather rows, and first-seen expert order.
+kernel void route_bases(
+    device const uchar* route [[buffer(0)]],
+    device const uint* counts [[buffer(1)]],
+    device uint* packed [[buffer(2)]],
+    constant uint& tokens [[buffer(3)]],
+    uint tid [[thread_position_in_grid]])
+{
+    if (tid != 0u) {
+        return;
+    }
+    uint cursor = 0u;
+    uint gather = 0u;
+    device uint* bases = packed;
+    device uint* rows = packed + 256u;
+    device uint* order = packed + 512u;
+    for (uint expert = 0u; expert < 256u; ++expert) {
+        uint n = counts[expert];
+        bases[expert] = cursor;
+        rows[expert] = gather;
+        if (n > 0u) {
+            cursor += (n + 31u) & ~31u;
+            gather += n;
+        }
+    }
+    uchar seen[256];
+    for (uint expert = 0u; expert < 256u; ++expert) {
+        seen[expert] = 0u;
+    }
+    uint nused = 0u;
+    for (uint token = 0u; token < tokens; ++token) {
+        device const uint* ids = (device const uint*)(route + token * 64u);
+        for (uint slot = 0u; slot < 8u; ++slot) {
+            uint expert = ids[slot];
+            if (expert < 256u && seen[expert] == 0u) {
+                seen[expert] = 1u;
+                order[nused] = expert;
+                nused += 1u;
+            }
+        }
+    }
+    packed[768] = nused;
+}
+
+// Token order inside an expert matches a forward scan, so the float sum stays stable.
+kernel void route_fill(
+    device const uchar* route [[buffer(0)]],
+    device const uint* counts [[buffer(1)]],
+    device const uint* bases [[buffer(2)]],
+    device uint* index [[buffer(3)]],
+    device float* scale [[buffer(4)]],
+    constant uint& tokens [[buffer(5)]],
+    uint expert [[threadgroup_position_in_grid]],
+    uint lane [[thread_index_in_threadgroup]])
+{
+    if (lane != 0u || expert >= 256u || counts[expert] == 0u) {
+        return;
+    }
+    uint dest = bases[expert];
+    uint found = 0u;
+    for (uint token = 0u; token < tokens; ++token) {
+        device const uint* ids = (device const uint*)(route + token * 64u);
+        device const float* weights = (device const float*)(route + token * 64u + 32u);
+        for (uint slot = 0u; slot < 8u; ++slot) {
+            if (ids[slot] != expert) {
+                continue;
+            }
+            index[dest + found] = token;
+            scale[dest + found] = weights[slot];
+            found += 1u;
+        }
+    }
+}
+
+kernel void attend_combine(
+    device const float* partial [[buffer(0)]],
+    device half* destination [[buffer(1)]],
+    constant uint& splits [[buffer(2)]],
+    uint lane [[thread_index_in_simdgroup]],
+    uint head [[threadgroup_position_in_grid]])
+{
+    float outv[8] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+    float running_max = -INFINITY;
+    float running_sum = 0.0f;
+    for (uint split = 0u; split < splits; ++split) {
+        device const float* row = partial + (split * 16u + head) * 258u;
+        float part_sum = row[1];
+        if (!(part_sum > 0.0f)) {
+            continue;
+        }
+        float part_max = row[0];
+        float next = max(running_max, part_max);
+        float rescale = exp(running_max - next);
+        float bring = exp(part_max - next);
+        running_sum = running_sum * rescale + part_sum * bring;
+        for (uint i = 0u; i < 8u; ++i) {
+            outv[i] = outv[i] * rescale + row[2u + lane * 8u + i] * bring;
+        }
+        running_max = next;
+    }
+    float inv = running_sum == 0.0f ? 0.0f : 1.0f / running_sum;
+    device half* dest = destination + head * 256u;
+    for (uint i = 0u; i < 8u; ++i) {
+        dest[lane * 8u + i] = half(outv[i] * inv);
+    }
+}
+
+// One row of the vision tower. Width is 1152.
+kernel void vision_layernorm(
+    device const float* rows [[buffer(0)]],
+    device const half* gain [[buffer(1)]],
+    device const half* shift [[buffer(2)]],
+    device float* dest [[buffer(3)]],
+    constant uint& width [[buffer(4)]],
+    constant float& eps [[buffer(5)]],
+    uint lane [[thread_index_in_threadgroup]],
+    uint token [[threadgroup_position_in_grid]])
+{
+    float sum = 0.0f;
+    float sumsq = 0.0f;
+    for (uint i = lane; i < width; i += 256u) {
+        float value = rows[token * width + i];
+        sum += value;
+        sumsq += value * value;
+    }
+    threadgroup float sums[256];
+    threadgroup float squares[256];
+    sums[lane] = sum;
+    squares[lane] = sumsq;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint span = 128u; span > 0u; span >>= 1u) {
+        if (lane < span) {
+            sums[lane] += sums[lane + span];
+            squares[lane] += squares[lane + span];
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    float mean = sums[0] / float(width);
+    float var = squares[0] / float(width) - mean * mean;
+    float inv = rsqrt(var + eps);
+    for (uint i = lane; i < width; i += 256u) {
+        float value = (rows[token * width + i] - mean) * inv;
+        dest[token * width + i] = value * float(gain[i]) + float(shift[i]);
+    }
+}
+
+kernel void vision_residual(
+    device float* left [[buffer(0)]],
+    device const float* right [[buffer(1)]],
+    uint gid [[thread_position_in_grid]])
+{
+    left[gid] += right[gid];
+}
+
+// Abramowitz and Stegun 7.1.26. This Metal dialect has no erf builtin.
+static float vision_erf(float x) {
+    float sign = x < 0.0f ? -1.0f : 1.0f;
+    float ax = fabs(x);
+    float t = 1.0f / (1.0f + 0.3275911f * ax);
+    float poly = 1.061405429f;
+    poly = poly * t - 1.453152027f;
+    poly = poly * t + 1.421413741f;
+    poly = poly * t - 0.284496736f;
+    poly = poly * t + 0.254829592f;
+    poly = poly * t;
+    return sign * (1.0f - poly * exp(-ax * ax));
+}
+
+kernel void vision_gelu_erf(
+    device float* values [[buffer(0)]],
+    uint gid [[thread_position_in_grid]])
+{
+    float value = values[gid];
+    values[gid] = 0.5f * value * (1.0f + vision_erf(value * 0.7071067811865476f));
+}
+
+kernel void vision_gelu_tanh(
+    device float* values [[buffer(0)]],
+    uint gid [[thread_position_in_grid]])
+{
+    float value = values[gid];
+    float cube = value + 0.044715f * value * value * value;
+    float inner = tanh(0.7978845608028654f * cube);
+    values[gid] = 0.5f * value * (1.0f + inner);
+}
+
+// Pack real rows into a 64-row-padded half matrix. The pad rows stay zero.
+kernel void vision_cast_half(
+    device const float* src [[buffer(0)]],
+    device half* dst [[buffer(1)]],
+    constant uint& rows [[buffer(2)]],
+    constant uint& pad_rows [[buffer(3)]],
+    constant uint& inner [[buffer(4)]],
+    uint gid [[thread_position_in_grid]])
+{
+    uint span = pad_rows * inner;
+    if (gid >= span) {
+        return;
+    }
+    uint row = gid / inner;
+    uint col = gid - row * inner;
+    dst[gid] = row < rows ? half(src[row * inner + col]) : half(0.0);
+}
+
+kernel void vision_add_bias(
+    device const float* src [[buffer(0)]],
+    device const half* bias [[buffer(1)]],
+    device float* dest [[buffer(2)]],
+    constant uint& rows [[buffer(3)]],
+    constant uint& cols [[buffer(4)]],
+    constant uint& src_stride [[buffer(5)]],
+    constant uint& copy_cols [[buffer(6)]],
+    uint2 gid [[thread_position_in_grid]])
+{
+    if (gid.y >= rows || gid.x >= copy_cols) {
+        return;
+    }
+    float value = src[gid.y * src_stride + gid.x] + float(bias[gid.x]);
+    dest[gid.y * cols + gid.x] = value;
+}
+
+// Columns past the 64-wide matmul tile. One thread owns one output.
+kernel void vision_tail_f16(
+    device const half* activation [[buffer(0)]],
+    device const half* weight [[buffer(1)]],
+    device const half* bias [[buffer(2)]],
+    device float* dest [[buffer(3)]],
+    constant uint& rows [[buffer(4)]],
+    constant uint& tail [[buffer(5)]],
+    constant uint& inner [[buffer(6)]],
+    constant uint& aligned [[buffer(7)]],
+    constant uint& cols [[buffer(8)]],
+    uint2 gid [[thread_position_in_grid]])
+{
+    if (gid.y >= rows || gid.x >= tail) {
+        return;
+    }
+    device const half* act = activation + gid.y * inner;
+    device const half* row = weight + gid.x * inner;
+    float sum = float(bias[aligned + gid.x]);
+    for (uint k = 0u; k < inner; ++k) {
+        sum = fma(float(act[k]), float(row[k]), sum);
+    }
+    dest[gid.y * cols + aligned + gid.x] = sum;
+}
+
+kernel void vision_split_qkv(
+    device const float* qkv [[buffer(0)]],
+    device float* q [[buffer(1)]],
+    device float* k [[buffer(2)]],
+    device float* v [[buffer(3)]],
+    constant uint& tokens [[buffer(4)]],
+    uint2 gid [[thread_position_in_grid]])
+{
+    uint channel = gid.x;
+    uint token = gid.y;
+    if (token >= tokens || channel >= 1152u) {
+        return;
+    }
+    uint base = token * 3456u + channel;
+    uint out = token * 1152u + channel;
+    q[out] = qkv[base];
+    k[out] = qkv[base + 1152u];
+    v[out] = qkv[base + 2304u];
+}
+
+kernel void vision_rope72(
+    device float* values [[buffer(0)]],
+    device const float* cosv [[buffer(1)]],
+    device const float* sinv [[buffer(2)]],
+    constant uint& tokens [[buffer(3)]],
+    uint tid [[thread_index_in_threadgroup]],
+    uint token [[threadgroup_position_in_grid]])
+{
+    if (token >= tokens) {
+        return;
+    }
+    for (uint index = tid; index < 576u; index += 256u) {
+        uint head = index / 36u;
+        uint pair = index - head * 36u;
+        device float* row = values + (token * 16u + head) * 72u;
+        float c = cosv[token * 72u + pair];
+        float s = sinv[token * 72u + pair];
+        float x0 = row[pair];
+        float x1 = row[36u + pair];
+        row[pair] = x0 * c - x1 * s;
+        row[36u + pair] = x1 * c + x0 * s;
+    }
+}
+
+// One query head. The grid is heads by tokens, 96 threads.
+kernel void vision_attend72(
+    device const float* query [[buffer(0)]],
+    device const float* key [[buffer(1)]],
+    device const float* value [[buffer(2)]],
+    device float* destination [[buffer(3)]],
+    constant uint& tokens [[buffer(4)]],
+    uint tid [[thread_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]],
+    uint simd [[simdgroup_index_in_threadgroup]],
+    uint2 tgid [[threadgroup_position_in_grid]])
+{
+    uint head = tgid.x;
+    uint qindex = tgid.y;
+    device const float* qrow = query + (qindex * 16u + head) * 72u;
+    threadgroup float red[3];
+    float running_max = -INFINITY;
+    float running_sum = 0.0f;
+    for (uint token = 0u; token < tokens; ++token) {
+        device const float* krow = key + (token * 16u + head) * 72u;
+        float mine = tid < 72u ? qrow[tid] * krow[tid] : 0.0f;
+        float part = simd_sum(mine);
+        if (lane == 0u) {
+            red[simd] = part;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        float score = (red[0] + red[1] + red[2]) * 0.11785113019775793f;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        float next = max(running_max, score);
+        running_sum = running_sum * exp(running_max - next) + exp(score - next);
+        running_max = next;
+    }
+    float acc = 0.0f;
+    for (uint token = 0u; token < tokens; ++token) {
+        device const float* krow = key + (token * 16u + head) * 72u;
+        device const float* vrow = value + (token * 16u + head) * 72u;
+        float mine = tid < 72u ? qrow[tid] * krow[tid] : 0.0f;
+        float part = simd_sum(mine);
+        if (lane == 0u) {
+            red[simd] = part;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        float score = (red[0] + red[1] + red[2]) * 0.11785113019775793f;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        float weight = exp(score - running_max) / running_sum;
+        if (tid < 72u) {
+            acc += weight * vrow[tid];
+        }
+    }
+    if (tid < 72u) {
+        destination[(qindex * 16u + head) * 72u + tid] = acc;
     }
 }
 

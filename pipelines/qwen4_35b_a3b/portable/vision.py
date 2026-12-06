@@ -2,20 +2,22 @@
 
 The patch embed is the flattened Conv3d. Position rows are a bilinear sample of
 the 48 by 48 table, then reordered into 2 by 2 merge blocks. Each block is
-LayerNorm, full attention, and a tanh GELU MLP. The merger LayerNorms each
-patch, concatenates the block, and applies erf GELU. A repeat of those bytes
-is read from ``~/.favlo/vision-cache/qwen4_35b_a3b/``.
+LayerNorm, full attention, and a tanh GELU MLP on device. The merger
+LayerNorms each patch, concatenates the block, and applies erf GELU. The
+vision file is loaded for that tower and released after the merged rows are
+stored. A repeat of those bytes is read from ``~/.favlo/vision-cache/qwen4_35b_a3b/``.
 """
 
 from __future__ import annotations
 
 import base64
+import ctypes
 import hashlib
-import math
 from typing import Any
 
 import numpy as np
 
+from favlo.memory import bind
 from favlo.memory import memory as weights
 
 PATCH = 16
@@ -34,9 +36,8 @@ PATCH_DIM = CHANNELS * TEMPORAL * PATCH * PATCH
 MERGE_DIM = HIDDEN * MERGE * MERGE
 MIN_PIXELS = 65536
 MAX_PIXELS = 16777216
-EPS = np.float32(1e-6)
+EPS = 1e-6
 THETA = 10000.0
-_SCALE = np.float32(1.0 / np.sqrt(HEAD))
 
 
 def install(
@@ -68,17 +69,14 @@ def _embed(engine: Any, blob: bytes, console: Any) -> np.ndarray:
     rgb = _decode(blob)
     pixels, grid_h, grid_w = _pack(rgb)
     _note(console, "patches", int(pixels.shape[0]))
-    hidden = _project(engine, pixels, "model.visual.patch_embed.proj")
-    table = _weight(engine, "model.visual.pos_embed.weight")
-    hidden = hidden + _positions(table, grid_h, grid_w)
-    cos, sin = _rotary(grid_h, grid_w)
-    for layer in range(DEPTH):
-        hidden = _block(engine, hidden, layer, cos, sin)
-    normed = _layernorm(hidden, *_norm(engine, "model.visual.merger.norm"))
-    merged = normed.reshape(-1, MERGE_DIM)
-    packed = _linear(engine, merged, "model.visual.merger.linear_fc1")
-    packed = _gelu(packed, erf=True)
-    embedded = _linear(engine, packed, "model.visual.merger.linear_fc2")
+    engine.record.vision()
+    try:
+        table = _weight(engine, "model.visual.pos_embed.weight")
+        pos = _positions(table, grid_h, grid_w)
+        cos, sin = _rotary(grid_h, grid_w)
+        embedded = _tower(engine, pixels, pos, cos, sin)
+    finally:
+        engine.record.drop_vision()
     if not np.isfinite(embedded).all():
         message = "vision embedding is not finite"
         raise RuntimeError(message)
@@ -87,48 +85,216 @@ def _embed(engine: Any, blob: bytes, console: Any) -> np.ndarray:
     return embedded
 
 
-def _block(
+def _tower(
     engine: Any,
-    hidden: np.ndarray,
-    layer: int,
+    pixels: np.ndarray,
+    pos: np.ndarray,
     cos: np.ndarray,
     sin: np.ndarray,
 ) -> np.ndarray:
+    """Merged rows. The vision weights are already resident."""
+    patches = int(pixels.shape[0])
+    merged = patches // (MERGE * MERGE)
+    pad = (patches + 63) // 64 * 64
+    buffers = _VisionBuffers(engine, patches, pad)
+    try:
+        _store(buffers.pixels, pixels)
+        _store(buffers.pos, pos)
+        _store(buffers.cos, cos)
+        _store(buffers.sin, sin)
+        command, encoder = engine.lib.encode()
+        held: list[Any] = []
+        _linear(
+            engine, encoder, held, buffers.pixels, patches, PATCH_DIM,
+            "model.visual.patch_embed.proj", buffers.hidden, HIDDEN, buffers,
+        )
+        _residual(encoder, held, engine, buffers.hidden, buffers.pos, patches * HIDDEN)
+        for layer in range(DEPTH):
+            _block(engine, encoder, held, buffers, layer, patches)
+        _layernorm(
+            encoder, held, engine, buffers.hidden, "model.visual.merger.norm",
+            buffers.normed, patches,
+        )
+        _linear(
+            engine, encoder, held, buffers.normed, merged, MERGE_DIM,
+            "model.visual.merger.linear_fc1", buffers.packed, MERGE_DIM, buffers,
+        )
+        _gelu(encoder, held, engine, buffers.packed, merged * MERGE_DIM, erf=True)
+        _linear(
+            engine, encoder, held, buffers.packed, merged, MERGE_DIM,
+            "model.visual.merger.linear_fc2", buffers.out, OUT, buffers,
+        )
+        encoder.endEncoding()
+        command.commit()
+        command.waitUntilCompleted()
+        raw = weights.load(buffers.out, 0, merged * OUT * 4)
+    finally:
+        buffers.release()
+    return np.frombuffer(raw, dtype=np.float32).reshape(merged, OUT).copy()
+
+
+class _VisionBuffers:
+    def __init__(self, engine: Any, patches: int, pad: int) -> None:
+        self._held: list[Any] = []
+        wide = pad * MERGE_DIM
+        self.hidden = self._alloc(engine, patches * HIDDEN * 4)
+        self.normed = self._alloc(engine, patches * HIDDEN * 4)
+        self.packed = self._alloc(engine, patches * HIDDEN * 3 * 4)
+        self.wide = self._alloc(engine, wide * 4)
+        self.half = self._alloc(engine, wide * 2)
+        self.q = self._alloc(engine, patches * HIDDEN * 4)
+        self.k = self._alloc(engine, patches * HIDDEN * 4)
+        self.v = self._alloc(engine, patches * HIDDEN * 4)
+        self.y = self._alloc(engine, patches * HIDDEN * 4)
+        self.cos = self._alloc(engine, patches * HEAD * 4)
+        self.sin = self._alloc(engine, patches * HEAD * 4)
+        self.pos = self._alloc(engine, patches * HIDDEN * 4)
+        self.pixels = self._alloc(engine, patches * PATCH_DIM * 4)
+        self.out = self._alloc(engine, (patches // (MERGE * MERGE)) * OUT * 4)
+
+    def _alloc(self, engine: Any, nbytes: int):
+        handle = weights.allocate(max(nbytes, 16), owner=engine.owner, storage="shared")
+        self._held.append(handle)
+        return handle
+
+    def release(self) -> None:
+        for handle in self._held:
+            handle.release()
+        self._held.clear()
+
+
+def _block(engine, encoder, held, buffers: _VisionBuffers, layer: int, patches: int) -> None:
     base = f"model.visual.blocks.{layer}."
-    normed = _layernorm(hidden, *_norm(engine, base + "norm1"))
-    qkv = _linear(engine, normed, base + "attn.qkv")
-    query, key, value = np.split(qkv, 3, axis=1)
-    query = _rope(query.reshape(-1, HEADS, HEAD), cos, sin)
-    key = _rope(key.reshape(-1, HEADS, HEAD), cos, sin)
-    mixed = _attend(query, key, value.reshape(-1, HEADS, HEAD))
-    hidden = hidden + _linear(engine, mixed, base + "attn.proj")
-    normed = _layernorm(hidden, *_norm(engine, base + "norm2"))
-    mixed = _gelu(_linear(engine, normed, base + "mlp.linear_fc1"), erf=False)
-    return hidden + _linear(engine, mixed, base + "mlp.linear_fc2")
-
-
-def _attend(query: np.ndarray, key: np.ndarray, value: np.ndarray) -> np.ndarray:
-    qh = np.swapaxes(query, 0, 1)
-    kh = np.swapaxes(key, 0, 1)
-    vh = np.swapaxes(value, 0, 1)
-    scores = np.matmul(qh, np.swapaxes(kh, 1, 2)) * _SCALE
-    scores -= np.max(scores, axis=-1, keepdims=True)
-    weights = np.exp(scores)
-    weights /= np.sum(weights, axis=-1, keepdims=True)
-    out = np.matmul(weights, vh)
-    return np.ascontiguousarray(np.swapaxes(out, 0, 1).reshape(query.shape[0], HIDDEN))
-
-
-def _rope(values: np.ndarray, cos: np.ndarray, sin: np.ndarray) -> np.ndarray:
-    left = values[:, :, : HEAD // 2]
-    right = values[:, :, HEAD // 2 :]
-    table_c = cos[:, None, : HEAD // 2]
-    table_s = sin[:, None, : HEAD // 2]
-    spun = np.concatenate(
-        (left * table_c - right * table_s, right * table_c + left * table_s),
-        axis=2,
+    _layernorm(encoder, held, engine, buffers.hidden, base + "norm1", buffers.normed, patches)
+    _linear(
+        engine, encoder, held, buffers.normed, patches, HIDDEN,
+        base + "attn.qkv", buffers.packed, HIDDEN * 3, buffers,
     )
-    return spun
+    _kernel(
+        encoder, held, engine, "vision_split_qkv",
+        (buffers.packed, buffers.q, buffers.k, buffers.v),
+        (patches,), (1152, patches), 32,
+    )
+    _groups(
+        encoder, held, engine, "vision_rope72",
+        (buffers.q, buffers.cos, buffers.sin), (patches,), patches, 1, 256,
+    )
+    _groups(
+        encoder, held, engine, "vision_rope72",
+        (buffers.k, buffers.cos, buffers.sin), (patches,), patches, 1, 256,
+    )
+    _groups(
+        encoder, held, engine, "vision_attend72",
+        (buffers.q, buffers.k, buffers.v, buffers.y),
+        (patches,), HEADS, patches, 96,
+    )
+    _linear(
+        engine, encoder, held, buffers.y, patches, HIDDEN,
+        base + "attn.proj", buffers.normed, HIDDEN, buffers,
+    )
+    _residual(encoder, held, engine, buffers.hidden, buffers.normed, patches * HIDDEN)
+    _layernorm(encoder, held, engine, buffers.hidden, base + "norm2", buffers.normed, patches)
+    _linear(
+        engine, encoder, held, buffers.normed, patches, HIDDEN,
+        base + "mlp.linear_fc1", buffers.packed, INTER, buffers,
+    )
+    _gelu(encoder, held, engine, buffers.packed, patches * INTER, erf=False)
+    _linear(
+        engine, encoder, held, buffers.packed, patches, INTER,
+        base + "mlp.linear_fc2", buffers.normed, HIDDEN, buffers,
+    )
+    _residual(encoder, held, engine, buffers.hidden, buffers.normed, patches * HIDDEN)
+
+
+def _linear(
+    engine, encoder, held, source, rows: int, inner: int, name: str, dest, cols: int, buffers,
+) -> None:
+    handle, offset, _shape = engine.weight(name + ".weight")
+    bias, bias_at, _bias_shape = engine.weight(name + ".bias")
+    pad = (rows + 63) // 64 * 64
+    _kernel(
+        encoder, held, engine, "vision_cast_half",
+        (source, buffers.half), (rows, pad, inner), (pad * inner,), 256,
+    )
+    aligned = cols // 64 * 64
+    if aligned:
+        engine.lib.matmul(
+            encoder, "matmul_f16", buffers.half, (handle, offset), buffers.wide,
+            rows, aligned, inner, out_stride=aligned, held=held,
+        )
+    _kernel(
+        encoder, held, engine, "vision_add_bias",
+        (buffers.wide, (bias, bias_at), dest),
+        (rows, cols, aligned, aligned), (cols, rows), 32,
+    )
+    tail = cols - aligned
+    if tail:
+        _kernel(
+            encoder, held, engine, "vision_tail_f16",
+            (buffers.half, (handle, offset + aligned * inner * 2), (bias, bias_at), dest),
+            (rows, tail, inner, aligned, cols), (tail, rows), 32,
+        )
+
+
+def _layernorm(encoder, held, engine, source, name: str, dest, rows: int) -> None:
+    gain, gain_at, _shape = engine.weight(name + ".weight")
+    shift, shift_at, _bias = engine.weight(name + ".bias")
+    _groups(
+        encoder, held, engine, "vision_layernorm",
+        (source, (gain, gain_at), (shift, shift_at), dest),
+        (HIDDEN, float(EPS)), rows, 1, 256,
+    )
+
+
+def _residual(encoder, held, engine, left, right, count: int) -> None:
+    _kernel(encoder, held, engine, "vision_residual", (left, right), (), (count,), 256)
+
+
+def _gelu(encoder, held, engine, values, count: int, *, erf: bool) -> None:
+    name = "vision_gelu_erf" if erf else "vision_gelu_tanh"
+    _kernel(encoder, held, engine, name, (values,), (), (count,), 256)
+
+
+def _kernel(encoder, held, engine, name: str, buffers, uniforms, grid, threads: int) -> None:
+    width = grid[0]
+    height = grid[1] if len(grid) > 1 else 1
+    _bind(encoder, held, engine, name, buffers, uniforms)
+    encoder.dispatchThreads_threadsPerThreadgroup_(
+        _mtl(width, height), _mtl(threads),
+    )
+
+
+def _groups(
+    encoder, held, engine, name, buffers, uniforms, groups: int, rows: int, threads: int,
+) -> None:
+    _bind(encoder, held, engine, name, buffers, uniforms)
+    encoder.dispatchThreadgroups_threadsPerThreadgroup_(_mtl(groups, rows), _mtl(threads))
+
+
+def _bind(encoder, held, engine, name: str, buffers, uniforms) -> None:
+    encoder.setComputePipelineState_(engine.lib.pipelines[name])
+    for index, item in enumerate(buffers):
+        if isinstance(item, tuple):
+            bind(encoder, index, item[0], int(item[1]))
+        else:
+            bind(encoder, index, item)
+    for offset, value in enumerate(uniforms):
+        if isinstance(value, float):
+            raw = ctypes.c_float(value)
+        else:
+            raw = ctypes.c_uint32(int(value))
+        held.append(raw)
+        encoder.setBytes_length_atIndex_(raw, 4, len(buffers) + offset)
+
+
+def _store(handle, values: np.ndarray) -> None:
+    weights.store(handle, 0, np.ascontiguousarray(values, dtype=np.float32).tobytes())
+
+
+def _mtl(width: int, height: int = 1):
+    import Metal
+
+    return Metal.MTLSizeMake(width, height, 1)
 
 
 def _rotary(grid_h: int, grid_w: int) -> tuple[np.ndarray, np.ndarray]:
@@ -137,38 +303,6 @@ def _rotary(grid_h: int, grid_w: int) -> tuple[np.ndarray, np.ndarray]:
     freq = np.concatenate((height[:, None] * inv, width[:, None] * inv), axis=1)
     emb = np.concatenate((freq, freq), axis=1)
     return np.cos(emb).astype(np.float32), np.sin(emb).astype(np.float32)
-
-
-def _layernorm(rows: np.ndarray, weight: np.ndarray, bias: np.ndarray) -> np.ndarray:
-    mean = rows.mean(axis=1, keepdims=True)
-    var = np.mean((rows - mean) ** 2, axis=1, keepdims=True)
-    normed = (rows - mean) * np.reciprocal(np.sqrt(var + EPS))
-    return normed * weight + bias
-
-
-def _gelu(values: np.ndarray, *, erf: bool) -> np.ndarray:
-    if erf:
-        scaled = values * np.float32(0.7071067811865476)
-        inner = np.vectorize(math.erf, otypes=[np.float64])(scaled)
-    else:
-        cube = values + np.float32(0.044715) * values**3
-        inner = np.tanh(np.float32(0.7978845608028654) * cube)
-    return (0.5 * values * (1.0 + inner)).astype(np.float32)
-
-
-def _linear(engine: Any, rows: np.ndarray, name: str) -> np.ndarray:
-    weight = _weight(engine, name + ".weight")
-    bias = _weight(engine, name + ".bias")
-    flat = weight.reshape(weight.shape[0], -1)
-    return rows @ flat.T + bias
-
-
-def _project(engine: Any, pixels: np.ndarray, name: str) -> np.ndarray:
-    return _linear(engine, pixels, name)
-
-
-def _norm(engine: Any, name: str) -> tuple[np.ndarray, np.ndarray]:
-    return _weight(engine, name + ".weight"), _weight(engine, name + ".bias")
 
 
 def _weight(engine: Any, name: str) -> np.ndarray:

@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import array
 import ctypes
-from collections import defaultdict
 
 import Metal
 
@@ -55,6 +54,8 @@ class _Work:
         self.mid = alloc(_STAGED * 512 * 2)
         self.index = alloc(_STAGED * 4)
         self.scale = alloc(_STAGED * 4)
+        self.bins = alloc(769 * 4)
+        self.route_counts = alloc(256 * 4)
         self.alpha = alloc(rows * 32 * 4)
         self.beta = alloc(rows * 32 * 4)
         self.embed = alloc(rows * _HIDDEN * 2)
@@ -354,40 +355,47 @@ def _attention(engine, work: _Work, prefix: str, slot: int, count: int, pos0: in
 def _route(engine, work: _Work, prefix: str, count: int) -> None:
     _dense(engine, work.hidden, prefix + "mlp.gate.weight", count, work.logits)
     _groups(engine, "router8_rows", (work.logits, work.route), (), count, 256)
+    _bin_routes(engine, work, count)
+
+
+def _bin_routes(engine, work: _Work, count: int) -> None:
+    _dispatch(engine, "zero_u32", (work.route_counts,), (), 256)
+    _groups(engine, "route_count", (work.route, work.route_counts), (count,), 256, 32)
+    _dispatch(
+        engine,
+        "route_bases",
+        (work.route, work.route_counts, work.bins),
+        (count,),
+        1,
+        threads=1,
+    )
+    _groups(
+        engine,
+        "route_fill",
+        (work.route, work.route_counts, work.bins, work.index, work.scale),
+        (count,),
+        256,
+        32,
+    )
 
 
 def _experts(engine, work: _Work, prefix: str, layer: int, count: int) -> None:
-    view = memoryview(weights.load(work.route, 0, count * 64))
-    groups: dict[int, list[tuple[int, float]]] = defaultdict(list)
-    for token in range(count):
-        base = token * 64
-        ident = array.array("I")
-        ident.frombytes(view[base : base + 32])
-        scale = array.array("f")
-        scale.frombytes(view[base + 32 : base + 64])
-        for slot in range(8):
-            expert = ident[slot]
-            if expert < 256:
-                groups[expert].append((token, float(scale[slot])))
-    staged: list[tuple[int, int, int, int]] = []
-    gather_row = 0
-    slot_row = 0
-    for expert, rows in groups.items():
-        nrows = len(rows)
-        index = array.array("I", (token for token, _scale in rows))
-        picked = array.array("f", (value for _token, value in rows))
-        weights.store(work.index, slot_row * 4, index.tobytes())
-        weights.store(work.scale, slot_row * 4, picked.tobytes())
-        padded = (nrows + 31) // 32 * 32
-        if slot_row + padded > _STAGED:
-            message = f"expert stage {slot_row + padded} exceeds {_STAGED}"
-            raise RuntimeError(message)
-        staged.append((expert, gather_row, slot_row, nrows))
-        gather_row += nrows
-        slot_row += padded
+    counts = array.array("I")
+    bases = array.array("I")
+    gather = array.array("I")
+    order = array.array("I")
+    counts.frombytes(weights.load(work.route_counts, 0, 256 * 4))
+    raw = weights.load(work.bins, 0, 769 * 4)
+    bases.frombytes(raw[: 256 * 4])
+    gather.frombytes(raw[256 * 4 : 512 * 4])
+    nused = int.from_bytes(raw[768 * 4 : 769 * 4], "little")
+    order.frombytes(raw[512 * 4 : 512 * 4 + nused * 4])
     engine._begin()
     engine._threads("zero_f32", (work.f32,), count * _HIDDEN)
-    for expert, src_row, out_row, nrows in staged:
+    for expert in order:
+        nrows = counts[expert]
+        src_row = gather[expert]
+        out_row = bases[expert]
         _groups(
             engine,
             "gather_f16",

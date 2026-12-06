@@ -5,6 +5,7 @@ The vocabulary projection is that GEMV.
 
 from __future__ import annotations
 
+import array
 import ctypes
 import os
 
@@ -63,6 +64,7 @@ class Engine:
         self.alpha = self._buf(32 * 4)
         self.beta = self._buf(32 * 4)
         self.scales4 = self._buf(16)
+        self.kpart = self._buf(256 * 32 * 4)
         self.pack = self._buf(512)
         self.table = self._buf(self._widths_at + int(self.widths.nbytes))
         weights.store(self.table, 0, np.ascontiguousarray(self.offsets).tobytes())
@@ -79,6 +81,9 @@ class Engine:
         self.past = [_EOS, _EOS]
         self.rows: dict[int, int] = {}
         self.counts = self._buf(_VOCAB * 4, zero=True)
+        self.picked = self._buf(4)
+        self.sample_v = self._buf(256 * 4)
+        self.sample_i = self._buf(256 * 4)
         self.command = None
         self.encoder = None
         self.hash = record.manifest.get("hash") or {}
@@ -118,11 +123,14 @@ class Engine:
 
     def decode(self, token: int, sampler: dict) -> int:
         self._count(token)
-        self._forward(token)
-        return self._sample(sampler)
+        self._forward(token, sampler)
+        return self._picked()
 
     def first(self, sampler: dict) -> int:
-        return self._sample(sampler)
+        self._begin()
+        self._encode_sample(sampler)
+        self._finish()
+        return self._picked()
 
     def _begin(self) -> None:
         self.command, self.encoder = self.lib.encode()
@@ -135,11 +143,11 @@ class Engine:
         self.encoder = self.command.computeCommandEncoder()
         self.encoder.waitForFence_(fence)
 
-    def _flush(self) -> None:
+    def _finish(self) -> None:
         self.encoder.endEncoding()
         self.command.commit()
         self.command.waitUntilCompleted()
-        self._begin()
+        self.held.clear()
 
     def _kick(self) -> None:
         fence = self.lib.device.newFence()
@@ -150,11 +158,11 @@ class Engine:
         self.command, self.encoder = self.lib.encode()
         self.encoder.waitForFence_(fence)
 
-    def _forward(self, token: int) -> None:
+    def _forward(self, token: int, sampler: dict) -> None:
         with objc.autorelease_pool():
-            self._forward_token(token)
+            self._forward_token(token, sampler)
 
-    def _forward_token(self, token: int) -> None:
+    def _forward_token(self, token: int, sampler: dict) -> None:
         self.tokens.append(int(token))
         self._begin()
         row = self.vision_rows.get(self.kv_len)
@@ -172,16 +180,14 @@ class Engine:
         for layer in range(_LAYERS):
             self._layer(layer)
         self._head()
-        self.encoder.endEncoding()
-        self.command.commit()
-        self.command.waitUntilCompleted()
-        self.held.clear()
+        self._encode_sample(sampler)
+        self._finish()
         self.past = [self.past[-1], int(token)]
         self.kv_len += 1
 
     def _embed(self, token: int) -> None:
         table, offset, shape = self.weight("model.language_model.embed_tokens.weight")
-        weights.store(self.token_id, 0, np.int32(token).tobytes())
+        weights.store(self.token_id, 0, int(token).to_bytes(4, "little", signed=True))
         encoder = self.encoder
         encoder.setComputePipelineState_(self.lib.pipelines["embed_f16"])
         bind(encoder, 0, table, offset)
@@ -352,7 +358,7 @@ class Engine:
         down_data = 1_048_576 if bits == 8 else 524_288
         gate_scale = 65_536
         slots = [slot for slot, _scale in group]
-        scales = np.array([scale for _slot, scale in group], np.float32)
+        scales = array.array("f", (scale for _slot, scale in group))
         act = region * _GROUP_ACT
         out = region * _GROUP_OUT
         pack = region * 192
@@ -375,7 +381,7 @@ class Engine:
     def _gemm_experts(
         self, slots, kind, codes_at, scale_bytes, cols, inner, act_stride, pack_at, act, out
     ) -> None:
-        offsets = np.array([int(self.offsets[slot]) + codes_at for slot in slots], np.uint64)
+        offsets = array.array("Q", (int(self.offsets[slot]) + codes_at for slot in slots))
         weights.store(self.pack, pack_at, offsets.tobytes())
         encoder = self.encoder
         gemv = "gemv_fp8_x4_experts" if "fp8" in kind else "gemv_fp4_x4_experts"
@@ -398,9 +404,9 @@ class Engine:
         self.lib._uints(encoder, 2, (512, count), self.held)
         encoder.dispatchThreads_threadsPerThreadgroup_(_size(count * 512), _size(256))
 
-    def _accumulate(self, count: int, scales: np.ndarray | None, pack_at: int, out: int) -> None:
+    def _accumulate(self, count: int, scales: array.array | None, pack_at: int, out: int) -> None:
         if scales is not None:
-            weights.store(self.pack, pack_at, np.ascontiguousarray(scales, np.float32).tobytes())
+            weights.store(self.pack, pack_at, scales.tobytes())
         encoder = self.encoder
         encoder.setComputePipelineState_(self.lib.pipelines["accumulate_experts"])
         bind(encoder, 0, self.extra)
@@ -474,20 +480,6 @@ class Engine:
         bind(encoder, 2, self.query)
         bind(encoder, 3, self.extra)
         encoder.dispatchThreadgroups_threadsPerThreadgroup_(_size(1), _size(32))
-
-    def _shared(self, prefix: str, hidden, acc) -> None:
-        self._span_linear(hidden, prefix + "mlp.shared_expert.gate_proj.weight")
-        self._threads("copy_f16", (self.wide, self.gate), 512)
-        self._span_linear(hidden, prefix + "mlp.shared_expert.up_proj.weight")
-        self._threads("silu_f16", (self.gate, self.half), 512)
-        self._threads("mul_f16", (self.half, self.wide), 512)
-        self._span_linear(self.half, prefix + "mlp.shared_expert.down_proj.weight")
-        self._copy(self.wide, self.query, _HIDDEN)
-        self._span_linear(hidden, prefix + "mlp.shared_expert_gate.weight")
-        self._flush()
-        gate = float(np.frombuffer(weights.load(self.wide, 0, 2), dtype=np.float16)[0])
-        scale = 1.0 / (1.0 + np.exp(-np.clip(gate, -40, 40)))
-        self._add(acc, self.query, float(scale))
 
     def _ngram(self) -> None:
         from qwen4_35b_a3b.metal41.chunk import ngram_rows
@@ -590,6 +582,14 @@ class Engine:
         handle, offset, shape = self.weight(name)
         cols, inner = int(shape[0]), int(shape[1])
         if self._fp8(name) and cols % 4 == 0:
+            parts = 0
+            if inner >= 8192 and inner % 32 == 0 and cols <= 32:
+                parts = 32
+            elif inner >= 8192 and inner % 16 == 0 and cols <= 256:
+                parts = 16
+            if parts:
+                self._gemv_split(source, handle, offset, cols, inner, parts)
+                return cols
             encoder = self.encoder
             encoder.setComputePipelineState_(self.lib.pipelines["gemv_fp8_half"])
             if isinstance(source, tuple):
@@ -629,6 +629,29 @@ class Engine:
         )
         self._cast(cols, self.wide)
         return cols
+
+    def _gemv_split(self, source, handle, offset: int, cols: int, inner: int, parts: int) -> None:
+        plan = (ctypes.c_uint32 * 2)(inner, parts)
+        count = ctypes.c_uint32(parts)
+        self.held.extend((plan, count))
+        encoder = self.encoder
+        encoder.setComputePipelineState_(self.lib.pipelines["gemv_fp8_part"])
+        if isinstance(source, tuple):
+            bind(encoder, 0, source[0], int(source[1]))
+        else:
+            bind(encoder, 0, source)
+        bind(encoder, 1, handle, offset)
+        bind(encoder, 2, handle, offset + cols * inner)
+        bind(encoder, 3, self.kpart)
+        encoder.setBytes_length_atIndex_(plan, 8, 4)
+        encoder.dispatchThreadgroups_threadsPerThreadgroup_(_size(cols // 4, parts), _size(32))
+        self._handoff()
+        encoder = self.encoder
+        encoder.setComputePipelineState_(self.lib.pipelines["gemv_fp8_reduce"])
+        bind(encoder, 0, self.kpart)
+        bind(encoder, 1, self.wide)
+        encoder.setBytes_length_atIndex_(count, 4, 2)
+        encoder.dispatchThreads_threadsPerThreadgroup_(_size(cols), _size(min(cols, 256)))
 
     def _cast(self, count: int, dest) -> None:
         self.encoder.setComputePipelineState_(self.lib.pipelines["cast_f32_f16"])
@@ -702,28 +725,6 @@ class Engine:
         encoder.setBytes_length_atIndex_(span, 4, 4)
         encoder.dispatchThreads_threadsPerThreadgroup_(_size(width), _size(256))
 
-    def _gdn_gates(self, prefix: str) -> tuple[np.ndarray, np.ndarray]:
-        self._linear_from((self.extra, 0), prefix + "linear_attn.in_proj_a.weight")
-        self._flush()
-        raw_a = np.frombuffer(weights.load(self.wide, 0, 64), dtype=np.float16).astype(np.float32)
-        self._begin()
-        self._linear_from((self.extra, 0), prefix + "linear_attn.in_proj_b.weight")
-        self._flush()
-        raw_b = np.frombuffer(weights.load(self.wide, 0, 64), dtype=np.float16).astype(np.float32)
-        self._begin()
-        log_a = self._vector(prefix + "linear_attn.A_log")
-        bias = self._vector(prefix + "linear_attn.dt_bias")
-        soft = np.log1p(np.exp(np.clip(raw_a + bias, -20, 20)))
-        alpha = np.exp(-np.exp(np.clip(log_a, -20, 20)) * soft).astype(np.float32)
-        beta = (1.0 / (1.0 + np.exp(np.clip(-raw_b, -40, 40)))).astype(np.float32)
-        return alpha, beta
-
-    def _vector(self, name: str) -> np.ndarray:
-        handle, offset, shape = self.weight(name)
-        count = int(np.prod(shape))
-        raw = weights.load(handle, offset, count * 2)
-        return np.frombuffer(raw, dtype=np.float16).astype(np.float32)
-
     def _gdn_heads(self, slot: int) -> None:
         encoder = self.encoder
         encoder.setComputePipelineState_(self.lib.pipelines["gdn_token"])
@@ -744,13 +745,23 @@ class Engine:
             self._copy((origin[0], origin[1] + head * _HEAD * 2), (self.kv, dest), _HEAD)
 
     def _gqa(self, slot: int) -> None:
+        tokens = self.kv_len + 1
+        span = 256
+        splits = (tokens + span - 1) // span
         encoder = self.encoder
-        encoder.setComputePipelineState_(self.lib.pipelines["attend_rows"])
+        encoder.setComputePipelineState_(self.lib.pipelines["attend_split"])
         bind(encoder, 0, self.query)
         bind(encoder, 1, self.kv)
-        bind(encoder, 2, self.half)
-        self.lib._uints(encoder, 3, (1, self.kv_len, slot, _CTX), self.held)
-        encoder.dispatchThreadgroups_threadsPerThreadgroup_(_size(1, 16), _size(32))
+        bind(encoder, 2, self.floats)
+        self.lib._uints(encoder, 3, (tokens, slot, _CTX, span), self.held)
+        encoder.dispatchThreadgroups_threadsPerThreadgroup_(_size(splits, 2), _size(256))
+        self._handoff()
+        encoder = self.encoder
+        encoder.setComputePipelineState_(self.lib.pipelines["attend_combine"])
+        bind(encoder, 0, self.floats)
+        bind(encoder, 1, self.half)
+        self.lib._uints(encoder, 2, (splits,), self.held)
+        encoder.dispatchThreadgroups_threadsPerThreadgroup_(_size(16), _size(32))
 
     def _copy(self, src, dest, count: int) -> None:
         self._threads("copy_f16", (src, dest), count)
@@ -886,40 +897,74 @@ class Engine:
         encoder.setBytes_length_atIndex_(span, 4, 3)
         encoder.dispatchThreads_threadsPerThreadgroup_(_size(count), _size(256))
 
-    def _sample(self, sampler: dict) -> int:
-        logits = np.frombuffer(weights.load(self.floats, 0, _VOCAB * 4), dtype=np.float32).copy()
+    def _encode_sample(self, sampler: dict) -> None:
         presence = float(sampler.get("presence") or 0.0)
         if presence:
-            counts = np.frombuffer(weights.load(self.counts, 0, _VOCAB * 4), dtype=np.uint32)
-            logits[counts > 0] -= presence
+            self._presence(presence)
         temperature = float(sampler.get("temperature") or 0.0)
         if temperature <= 0.0:
-            return int(np.argmax(logits))
-        top_k = max(int(sampler.get("top_k") or 20), 1)
+            self._argmax()
+            return
+        top_k = min(max(int(sampler.get("top_k") or 20), 1), 32)
         top_p = float(sampler.get("top_p") or 1.0)
-        pick = np.argpartition(logits, -top_k)[-top_k:]
-        scores = logits[pick] / temperature
-        scores -= np.max(scores)
-        probs = np.exp(scores)
-        probs /= np.sum(probs)
-        order = np.argsort(probs)[::-1]
-        kept: list[int] = []
-        total = 0.0
-        for index in order:
-            kept.append(int(index))
-            total += float(probs[index])
-            if total >= top_p:
-                break
-        chosen = np.asarray(kept, dtype=np.int32)
-        weights_p = probs[chosen]
-        weights_p /= np.sum(weights_p)
-        seed = int(sampler.get("seed") or 1) + self.kv_len
-        draw = np.random.default_rng(seed).choice(len(chosen), p=weights_p)
-        return int(pick[int(chosen[int(draw)])])
+        seed = (int(sampler.get("seed") or 1) + self.kv_len) & 0xFFFFFFFF
+        self._nucleus(top_k, temperature, top_p, seed)
+
+    def _presence(self, presence: float) -> None:
+        encoder = self.encoder
+        encoder.setComputePipelineState_(self.lib.pipelines["presence_f32"])
+        bind(encoder, 0, self.floats)
+        bind(encoder, 1, self.counts)
+        penalty = ctypes.c_float(presence)
+        count = ctypes.c_uint32(_VOCAB)
+        self.held.extend((penalty, count))
+        encoder.setBytes_length_atIndex_(penalty, 4, 2)
+        encoder.setBytes_length_atIndex_(count, 4, 3)
+        encoder.dispatchThreads_threadsPerThreadgroup_(_size(_VOCAB), _size(256))
+
+    def _argmax(self) -> None:
+        encoder = self.encoder
+        encoder.setComputePipelineState_(self.lib.pipelines["argmax_partial"])
+        bind(encoder, 0, self.floats)
+        bind(encoder, 1, self.sample_v)
+        bind(encoder, 2, self.sample_i)
+        count = ctypes.c_uint32(_VOCAB)
+        self.held.append(count)
+        encoder.setBytes_length_atIndex_(count, 4, 3)
+        encoder.dispatchThreadgroups_threadsPerThreadgroup_(_size(256), _size(256))
+        encoder.setComputePipelineState_(self.lib.pipelines["argmax_final"])
+        bind(encoder, 0, self.sample_v)
+        bind(encoder, 1, self.sample_i)
+        bind(encoder, 2, self.picked)
+        groups = ctypes.c_uint32(256)
+        self.held.append(groups)
+        encoder.setBytes_length_atIndex_(groups, 4, 3)
+        encoder.dispatchThreadgroups_threadsPerThreadgroup_(_size(1), _size(256))
+
+    def _nucleus(self, top_k: int, temperature: float, top_p: float, seed: int) -> None:
+        encoder = self.encoder
+        encoder.setComputePipelineState_(self.lib.pipelines["sample_nucleus"])
+        bind(encoder, 0, self.floats)
+        bind(encoder, 1, self.picked)
+        values = (
+            ctypes.c_uint32(_VOCAB),
+            ctypes.c_uint32(top_k),
+            ctypes.c_float(temperature),
+            ctypes.c_float(top_p),
+            ctypes.c_uint32(seed),
+        )
+        self.held.extend(values)
+        for index, value in enumerate(values):
+            encoder.setBytes_length_atIndex_(value, 4, 2 + index)
+        encoder.dispatchThreadgroups_threadsPerThreadgroup_(_size(1), _size(256))
+
+    def _picked(self) -> int:
+        raw = weights.load(self.picked, 0, 4)
+        return int.from_bytes(raw, "little")
 
     def _count(self, token: int) -> None:
         if not 0 <= token < _VOCAB:
             return
-        raw = np.frombuffer(weights.load(self.counts, token * 4, 4), dtype=np.uint32).copy()
-        raw[0] += 1
-        weights.store(self.counts, token * 4, raw.tobytes())
+        at = token * 4
+        value = int.from_bytes(weights.load(self.counts, at, 4), "little") + 1
+        weights.store(self.counts, at, value.to_bytes(4, "little"))

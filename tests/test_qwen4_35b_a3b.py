@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import os
 
 import numpy as np
 
+from favlo.reply import MemoryReply
 from qwen4_35b_a3b.portable.codec import (
     NGRAM_STRIDE,
     quantize_rows,
@@ -14,6 +16,7 @@ from qwen4_35b_a3b.portable.codec import (
 )
 from qwen4_35b_a3b.portable.layout import coalesce_rows, pread_into, pread_rows
 from qwen4_35b_a3b.portable.quantize import fp8_expert_count
+from qwen4_35b_a3b.portable.stream import Live
 
 
 def test_fp4_roundtrip_exact_magnitudes() -> None:
@@ -74,3 +77,57 @@ def test_pread_into_matches_file(tmp_path) -> None:
     finally:
         os.close(fd)
     assert bytes(found) == payload
+
+
+def test_stream_sends_text_then_tool_fragments() -> None:
+    reply = MemoryReply("qwen4_35b_a3b")
+    live = Live(
+        reply,
+        model="qwen4_35b_a3b",
+        body={"stream": True},
+        search=None,
+        thinking=False,
+        tools=True,
+    )
+    live.open()
+    live.push("Count")
+    text_at = next(
+        index
+        for index, event in enumerate(reply.events)
+        if event["type"] == "response.output_text.delta"
+    )
+    live.push(
+        "\n<tool_call>\n<function=locker>\n<parameter=code>\npebble-7\n</parameter>\n"
+        "</function>\n</tool_call>"
+    )
+    deltas = [
+        event["delta"]
+        for event in reply.events
+        if event["type"] == "response.function_call_arguments.delta"
+    ]
+    assert deltas
+    assert json.loads("".join(deltas)) == {"code": "pebble-7"}
+    try:
+        json.loads(deltas[0])
+    except json.JSONDecodeError:
+        opened = None
+    else:
+        opened = json.loads(deltas[0])
+    assert not isinstance(opened, dict)
+    call_at = next(
+        index
+        for index, event in enumerate(reply.events)
+        if event["type"] == "response.function_call_arguments.delta"
+    )
+    assert text_at < call_at
+    live.finish(
+        prompt_tokens=4,
+        completion_tokens=8,
+        prefill_seconds=0.2,
+        decode_seconds=0.1,
+        sampled_tokens=8,
+        capped=False,
+    )
+    done = reply.events[-1]
+    assert done["type"] == "response.completed"
+    assert reply.sent == [b"data: [DONE]\n\n"]

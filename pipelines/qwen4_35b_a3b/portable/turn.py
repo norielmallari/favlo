@@ -19,6 +19,7 @@ from favlo.responses import (
 from qwen4_35b_a3b.metal41.engine import Engine
 from qwen4_35b_a3b.portable.chat import Chat
 from qwen4_35b_a3b.portable.sampling import VARIANTS
+from qwen4_35b_a3b.portable.stream import Live, held_suffix
 from qwen4_35b_a3b.portable.vision import image_bytes, install
 
 _STOP = {248044, 248046}
@@ -65,13 +66,37 @@ def run_turn(reply, runtime, body: dict, selection, args) -> None:
         console.end(progress, format_rate("prefill", fresh, prefill_seconds))
     limit = _limit(body)
     stops = _stops(body)
+    model = str(getattr(selection, "requested_id", "") or "qwen4_35b_a3b")
+    live = None
+    if body.get("stream") and hasattr(reply, "begin_events"):
+        live = Live(
+            reply,
+            model=model,
+            body=body,
+            search=search,
+            thinking=effort != "off",
+            tools=_tools_enabled(body),
+        )
+        live.open()
     started = time.perf_counter()
     token = engine.first(sampler)
     produced: list[int] = []
     capped = False
+    shown = ""
     while token not in _STOP and len(produced) < limit:
         produced.append(token)
-        if _hit_stop(chat.decode(produced), stops):
+        decoded = chat.decode(produced)
+        if decoded.endswith("\ufffd"):
+            decoded = decoded[:-1]
+        safe = _visible(decoded, stops)
+        if live is not None and safe.startswith(shown) and len(safe) > len(shown):
+            try:
+                live.push(safe[len(shown) :])
+            except OSError:
+                return
+        if safe.startswith(shown):
+            shown = safe
+        if _hit_stop(decoded, stops):
             break
         if len(produced) >= limit:
             capped = True
@@ -91,12 +116,25 @@ def run_turn(reply, runtime, body: dict, selection, args) -> None:
     reasoning, answer, calls = _split(text)
     if not _tools_enabled(body):
         calls = []
+    if live is not None:
+        try:
+            live.finish(
+                prompt_tokens=len(prompt),
+                completion_tokens=max(len(tokens), 1),
+                prefill_seconds=prefill_seconds,
+                decode_seconds=decode_seconds,
+                sampled_tokens=len(tokens),
+                capped=capped,
+            )
+        except OSError:
+            return
+        return
     _write(
         reply,
         answer,
         reasoning,
         calls,
-        str(getattr(selection, "requested_id", "") or "qwen4_35b_a3b"),
+        model,
         body,
         prompt_tokens=len(prompt),
         completion_tokens=max(len(tokens), 1),
@@ -232,6 +270,18 @@ def _pieces(text: str) -> list[str]:
         return [text] if text else []
     cut = len(text) // 2
     return [text[:cut], text[cut:]]
+
+
+def _visible(text: str, stops: list[str]) -> str:
+    """Reply text that can be sent. A partial stop word stays held back."""
+    trimmed = _trim_stops(text, stops)
+    if trimmed != text:
+        return trimmed
+    hold = 0
+    for word in stops:
+        if len(word) > 1:
+            hold = max(hold, held_suffix(trimmed, word))
+    return trimmed[:-hold] if hold else trimmed
 
 
 def _trim_stops(text: str, stops: list[str]) -> str:

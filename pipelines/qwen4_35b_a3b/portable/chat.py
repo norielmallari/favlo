@@ -18,6 +18,8 @@ _SPECIALS = (
     "<|vision_end|>",
     "<|image_pad|>",
     "<|video_pad|>",
+    "<tool_response>",
+    "</tool_response>",
 )
 _IM_START = "<|im_start|>"
 _IM_END = "<|im_end|>"
@@ -72,17 +74,21 @@ class Chat:
         ids: list[int] = []
         for message in rendered:
             role = message.get("role") or "user"
-            ids.extend(self.piece(f"{_IM_START}{role}\n", True))
+            header = "user" if role == "tool" else role
+            ids.extend(self.piece(f"{_IM_START}{header}\n", True))
             if role == "assistant":
                 trace = message.get("reasoning") or message.get("reasoning_content") or ""
                 ids.extend(self.piece(_THINK_O, True))
                 ids.extend(self.piece(str(trace), False))
                 ids.extend(self.piece(_THINK_C, True))
+            if role == "tool":
+                ids.extend(self.piece("<tool_response>\n", True))
             ids.extend(_content_ids_from(self, message.get("content")))
             for call in message.get("tool_calls") or []:
                 ids.extend(self.piece(_call_text(call), True))
-            closing = f"\n{_IM_END}\n" if role == "tool" else f"{_IM_END}\n"
-            ids.extend(self.piece(closing, True))
+            if role == "tool":
+                ids.extend(self.piece("\n</tool_response>", True))
+            ids.extend(self.piece(f"{_IM_END}\n", True))
         ids.extend(self.piece(f"{_IM_START}assistant\n", True))
         ids.extend(self.piece(_THINK_O, True))
         if name == "off":

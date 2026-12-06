@@ -6,7 +6,7 @@ Summary for the `qwen4_35b_a3b` language pipeline. The packed record and the `pr
 - `quantize --src <snapshot> --expert-fp8 20` writes `~/.favlo/models/<snapshot>-fp8-e20` and registers the alias `qwen4_35b_a3b`.
 - Routed experts are fp4 except that share, which is the highest fp4 restoration error and is stored as fp8. The n-gram table is fp8. Language projections are fp8, one E8M0 scale per 32 values along K. The token embedding, the shared-expert gate, the indexer, and the remaining vectors stay fp16.
 - `resident.bin` and `experts/images.bin` are opened with one forward `pread` of 8 MiB chunks into shared memory. `ngram.bin` stays on SSD and a request reads the rows its token ids name. `vision.bin` and `mtp.bin` are read when the request needs them.
-- The served context window is 131072 tokens. A bare id uses the thinking card.
+- The served context window is 131072 tokens. A bare id uses the thinking card. Bandwidths and isolated kernel times are in [ceilings.md](ceilings.md).
 
 ```bash
 uv run favlo --qwen4_35b_a3b quantize --src <snapshot> --expert-fp8 20
