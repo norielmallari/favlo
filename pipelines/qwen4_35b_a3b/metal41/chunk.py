@@ -2,7 +2,8 @@
 
 A chunk is 2048 tokens so a routed expert's group fills a 64-row matmul tile.
 Each layer's projections are one ``matmul2d``. Gated DeltaNet keeps one state row
-in a simdgroup and applies the chunk in order. The n-gram rows are read in 1 MiB spans and restored on device.
+in a simdgroup and applies the chunk in order. The n-gram rows are read at their
+own offsets and restored on device.
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ import Metal
 
 from favlo.memory import bind
 from favlo.memory import memory as weights
-from qwen4_35b_a3b.portable.layout import pread_indexed
+from qwen4_35b_a3b.portable.layout import pread_exact
 
 CHUNK = 2048
 _HIDDEN = 2048
@@ -168,7 +169,7 @@ def _ngram(engine, work: _Work, ids: list[int]) -> None:
         aged = prior
         prior = int(token)
     raw = bytearray(count * 16 * 132)
-    pread_indexed(engine.record.ngram_fd, rows, memoryview(raw), window=1024 * 1024)
+    pread_exact(engine.record.ngram_fd, rows, memoryview(raw))
     weights.store(work.ngram, 0, raw)
     engine.tokens.extend(int(token) for token in ids)
     engine.past = [aged, prior]
@@ -510,16 +511,18 @@ def _inject(engine, work: _Work, prefix: str, count: int) -> None:
 def _dense(engine, src, name: str, rows: int, dst) -> None:
     handle, offset, shape = engine.weight(name)
     cols, inner = int(shape[0]), int(shape[1])
-    stride = ((cols + 63) // 64) * 64
+    fp8 = engine.tensors[name].get("dtype") == "fp8"
+    stride = ((cols + 127) // 128) * 128 if fp8 else ((cols + 63) // 64) * 64
     engine.lib.matmul(
         engine.encoder,
-        "matmul_f16",
+        "matmul_fp8" if fp8 else "matmul_f16",
         src,
         (handle, offset),
         engine.chunk.f32,
         rows,
         cols,
         inner,
+        scale=(handle, offset + cols * inner) if fp8 else None,
         out_stride=stride,
         held=engine.held,
     )

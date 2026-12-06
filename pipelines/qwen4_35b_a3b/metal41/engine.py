@@ -15,7 +15,7 @@ import objc
 from favlo.memory import bind
 from favlo.memory import memory as weights
 from qwen4_35b_a3b.metal41.device import Library
-from qwen4_35b_a3b.portable.layout import pread_indexed
+from qwen4_35b_a3b.portable.layout import pread_exact
 from qwen4_35b_a3b.portable.record import Record
 
 _HIDDEN = 2048
@@ -86,6 +86,9 @@ class Engine:
 
     def _buf(self, nbytes: int, *, zero: bool = False):
         return weights.allocate(max(nbytes, 16), owner=self.owner, storage="shared", zero=zero)
+
+    def _fp8(self, name: str) -> bool:
+        return self.tensors[name].get("dtype") == "fp8"
 
     def weight(self, name: str):
         item = self.tensors[name]
@@ -227,13 +230,7 @@ class Engine:
 
     def _read(self, prefix: str):
         gain, gain_at, _shape = self.weight(prefix + "hc_norm.weight")
-        for branch in range(4):
-            self._norm(self.streams, branch * _HIDDEN * 2, gain, gain_at + branch * _HIDDEN * 2)
-            self._threads(
-                "copy_f16",
-                ((self.half, 0), (self.extra, branch * _HIDDEN * 2)),
-                _HIDDEN,
-            )
+        self._norm4(self.streams, gain, gain_at, self.extra)
         down = self._span_linear((self.extra, 0), prefix + "input_mix_weight_down.weight")
         self._silu_div(down)
         up = self._span_linear(self.half, prefix + "input_mix_weight_up.weight")
@@ -245,9 +242,7 @@ class Engine:
         source = update if isinstance(update, tuple) else (update, 0)
         self._copy(source, self.keyr, _HIDDEN)
         gain, gain_at, _shape = self.weight(prefix + "hc_norm.weight")
-        for branch in range(4):
-            self._norm(self.streams, branch * _HIDDEN * 2, gain, gain_at + branch * _HIDDEN * 2)
-            self._copy(self.half, (self.extra, branch * _HIDDEN * 2), _HIDDEN)
+        self._norm4(self.streams, gain, gain_at, self.extra)
         self._linear_from(self.extra, prefix + "block_inject_weight.weight")
         self._copy(self.keyr, self.half, _HIDDEN)
         encoder = self.encoder
@@ -502,7 +497,7 @@ class Engine:
         older = int(self.past[-2])
         rows = ngram_rows(self.hash, token, previous, older)
         raw = bytearray(16 * 132)
-        pread_indexed(self.record.ngram_fd, rows, memoryview(raw), window=132)
+        pread_exact(self.record.ngram_fd, rows, memoryview(raw), workers=1)
         weights.store(self.ngram_raw, 0, raw)
         prefix = "model.language_model.layers.1.ple."
         self._ngram_restore(self.ngram_raw, self.query, 1)
@@ -571,13 +566,22 @@ class Engine:
         self._read("model.language_model.hyper_connection_mixer.")
         self._copy(self.wide, self.pad, _HIDDEN)
         head, offset, shape = self.weight("lm_head.weight")
+        cols, inner = int(shape[0]), int(shape[1])
         encoder = self.encoder
-        encoder.setComputePipelineState_(self.lib.pipelines["gemv_f32"])
         bind(encoder, 0, self.pad)
+        if self._fp8("lm_head.weight"):
+            encoder.setComputePipelineState_(self.lib.pipelines["gemv_fp8_f32"])
+            bind(encoder, 1, head, offset)
+            bind(encoder, 2, head, offset + cols * inner)
+            bind(encoder, 3, self.floats)
+            self.lib._uints(encoder, 4, (inner,), self.held)
+            encoder.dispatchThreadgroups_threadsPerThreadgroup_(_size(cols // 4), _size(32))
+            return
+        encoder.setComputePipelineState_(self.lib.pipelines["gemv_f32"])
         bind(encoder, 1, head, offset)
         bind(encoder, 2, self.floats)
-        self.lib._uints(encoder, 3, (int(shape[1]),), self.held)
-        encoder.dispatchThreadgroups_threadsPerThreadgroup_(_size(int(shape[0])), _size(32))
+        self.lib._uints(encoder, 3, (inner,), self.held)
+        encoder.dispatchThreadgroups_threadsPerThreadgroup_(_size(cols), _size(32))
 
     def _span_linear(self, source, name: str) -> int:
         return self._linear_from(source, name)
@@ -585,6 +589,19 @@ class Engine:
     def _linear_from(self, source, name: str) -> int:
         handle, offset, shape = self.weight(name)
         cols, inner = int(shape[0]), int(shape[1])
+        if self._fp8(name) and cols % 4 == 0:
+            encoder = self.encoder
+            encoder.setComputePipelineState_(self.lib.pipelines["gemv_fp8_half"])
+            if isinstance(source, tuple):
+                bind(encoder, 0, source[0], int(source[1]))
+            else:
+                bind(encoder, 0, source)
+            bind(encoder, 1, handle, offset)
+            bind(encoder, 2, handle, offset + cols * inner)
+            bind(encoder, 3, self.wide)
+            self.lib._uints(encoder, 4, (inner,), self.held)
+            encoder.dispatchThreadgroups_threadsPerThreadgroup_(_size(cols // 4), _size(32))
+            return cols
         if cols <= 8192 and inner % 4 == 0:
             encoder = self.encoder
             encoder.setComputePipelineState_(self.lib.pipelines["gemv_f16"])
@@ -621,6 +638,19 @@ class Engine:
         else:
             bind(self.encoder, 1, dest)
         self.encoder.dispatchThreads_threadsPerThreadgroup_(_size(count), _size(256))
+
+    def _norm4(self, source, gain, gain_at: int, dest) -> None:
+        encoder = self.encoder
+        encoder.setComputePipelineState_(self.lib.pipelines["rmsnorm4"])
+        bind(encoder, 0, source)
+        bind(encoder, 1, gain, gain_at)
+        bind(encoder, 2, dest)
+        span = ctypes.c_uint32(_HIDDEN)
+        eps = ctypes.c_float(1e-6)
+        self.held.extend((span, eps))
+        encoder.setBytes_length_atIndex_(span, 4, 3)
+        encoder.setBytes_length_atIndex_(eps, 4, 4)
+        encoder.dispatchThreadgroups_threadsPerThreadgroup_(_size(4), _size(256))
 
     def _norm(self, source, source_at: int, gain, gain_at: int, width: int = _HIDDEN) -> None:
         encoder = self.encoder

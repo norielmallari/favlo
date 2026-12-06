@@ -10,6 +10,7 @@ from __future__ import annotations
 import ctypes
 import fcntl
 import os
+import threading
 from pathlib import Path
 
 from qwen4_35b_a3b.portable.codec import NGRAM_STRIDE, PREAD_CHUNK
@@ -79,6 +80,52 @@ def coalesce_rows(row_ids: list[int]) -> list[tuple[int, int]]:
         start = previous = row
     runs.append((start, previous - start + 1))
     return runs
+
+
+def pread_exact(
+    fd: int,
+    row_ids: list[int],
+    destination: memoryview,
+    *,
+    stride: int = NGRAM_STRIDE,
+    workers: int = 4,
+) -> None:
+    """Copy each named row to its list index. A long list uses several readers."""
+    count = len(row_ids)
+    if count == 0:
+        return
+    if len(destination) < count * stride:
+        message = "row destination is shorter than the requested rows"
+        raise ValueError(message)
+    holder = ctypes.c_char.from_buffer(destination)
+    base = ctypes.addressof(holder)
+    width = 1 if count < 128 else max(1, workers)
+    step = (count + width - 1) // width
+    errors: list[BaseException] = []
+
+    def copy(start: int, stop: int) -> None:
+        try:
+            for index in range(start, stop):
+                got = _LIBC.pread(fd, base + index * stride, stride, row_ids[index] * stride)
+                if got != stride:
+                    message = "pread ended before the requested row"
+                    raise OSError(message)
+        except BaseException as exc:
+            errors.append(exc)
+
+    if width == 1:
+        copy(0, count)
+    else:
+        threads = [
+            threading.Thread(target=copy, args=(start, min(count, start + step)))
+            for start in range(0, count, step)
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+    if errors:
+        raise errors[0]
 
 
 def pread_indexed(

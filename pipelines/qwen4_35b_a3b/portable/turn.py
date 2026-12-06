@@ -60,9 +60,9 @@ def run_turn(reply, runtime, body: dict, selection, args) -> None:
         vision,
         progress=None if progress is None else lambda done: console.count(progress, done),
     )
-    elapsed = max(time.perf_counter() - started, 1e-3)
+    prefill_seconds = max(time.perf_counter() - started, 1e-3)
     if progress is not None:
-        console.end(progress, format_rate("prefill", fresh, elapsed))
+        console.end(progress, format_rate("prefill", fresh, prefill_seconds))
     limit = _limit(body)
     stops = _stops(body)
     started = time.perf_counter()
@@ -77,10 +77,10 @@ def run_turn(reply, runtime, body: dict, selection, args) -> None:
             capped = True
             break
         token = engine.decode(token, sampler)
-    elapsed = max(time.perf_counter() - started, 1e-3)
+    decode_seconds = max(time.perf_counter() - started, 1e-3)
     if console is not None:
         progress = console.begin("decode", total=len(produced))
-        console.end(progress, format_rate("decode", len(produced), elapsed))
+        console.end(progress, format_rate("decode", len(produced), decode_seconds))
     tokens = produced
     session.note(prompt + tokens)
     try:
@@ -100,6 +100,9 @@ def run_turn(reply, runtime, body: dict, selection, args) -> None:
         body,
         prompt_tokens=len(prompt),
         completion_tokens=max(len(tokens), 1),
+        prefill_seconds=prefill_seconds,
+        decode_seconds=decode_seconds,
+        sampled_tokens=len(tokens),
         capped=capped,
         stream=bool(body.get("stream")),
         search=search,
@@ -290,6 +293,9 @@ def _write(
     *,
     prompt_tokens: int,
     completion_tokens: int,
+    prefill_seconds: float,
+    decode_seconds: float,
+    sampled_tokens: int,
     capped: bool,
     stream: bool,
     search: dict | None = None,
@@ -334,6 +340,14 @@ def _write(
         "prompt_tokens": prompt_tokens,
         "completion_tokens": completion_tokens,
         "total_tokens": prompt_tokens + completion_tokens,
+        "timings": {
+            "prompt_n": prompt_tokens,
+            "prompt_per_second": prompt_tokens / prefill_seconds if prefill_seconds > 0 else 0.0,
+            "predicted_n": sampled_tokens,
+            "predicted_per_second": (
+                sampled_tokens / decode_seconds if decode_seconds > 0 and sampled_tokens else 0.0
+            ),
+        },
     }
     if stream and hasattr(reply, "begin_events"):
         reply.begin_events()

@@ -192,3 +192,26 @@ def _call_text(call: dict) -> str:
     body.append("</function>\n")
     body.append(_TOOL_C)
     return "".join(body)
+
+
+_CHATS: dict[Path, Chat] = {}
+
+
+def encode_chat(
+    root: Path,
+    messages: list[dict],
+    tools,
+    enable_thinking: bool,
+    reasoning_effort: str | None = None,
+    *,
+    preserve_thinking: bool = False,
+) -> list[int]:
+    """Token ids for one chat. The tokenizer is loaded once per checkpoint."""
+    chat = _CHATS.get(root)
+    if chat is None:
+        chat = Chat(root)
+        _CHATS[root] = chat
+    if reasoning_effort is None:
+        reasoning_effort = "high" if enable_thinking else "none"
+    effort = reasoning_effort
+    return chat.encode(messages, tools, effort=effort, preserve_thinking=preserve_thinking)

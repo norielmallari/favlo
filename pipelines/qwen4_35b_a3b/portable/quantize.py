@@ -2,8 +2,10 @@
 
 Routed experts are fp4, except the ``--expert-fp8`` share with the worst
 fp4 restoration, which is stored as fp8. The n-gram table is fp8 with the
-scale bytes beside each row. Every other tensor is fp16. ``pread`` opens
-``resident.bin`` and ``experts.bin`` as one forward scan.
+scale bytes beside each row. Language projections are fp8, one E8M0 scale
+per 32 values along K. The embedding, the shared-expert gate, the indexer,
+and the remaining vectors stay fp16. ``pread`` opens ``resident.bin`` and
+``experts.bin`` as one forward scan.
 """
 
 from __future__ import annotations
@@ -217,7 +219,7 @@ def _estimate_bytes(
         if role == "ngram":
             ngram_rows += int(shape[0])
         elif role in {"resident", "vision", "mtp"} and dtype != "I64":
-            dense += count * 2
+            dense += count + count // 32 if _fp8_projection(name, shape) else count * 2
     fp4 = experts - promote
     expert_bytes = promote * 3_244_032 + fp4 * 1_671_168
     table_bytes = ngram_rows * NGRAM_STRIDE
@@ -264,8 +266,15 @@ def _write_dense(catalog: dict[str, Path], output: Path) -> tuple[dict, dict, di
                 hashes[name.rsplit(".", 1)[-1]] = values
                 continue
             values = shard.read_fp32(name)
-            payload = fp32_to_fp16_bytes(values)
-            groups[role].append((name, [int(part) for part in values.shape], payload))
+            shape = [int(part) for part in values.shape]
+            if _fp8_projection(name, shape):
+                codes, scales = quantize_rows(values, 8)
+                payload = codes.tobytes() + scales.tobytes()
+                stored = "fp8"
+            else:
+                payload = fp32_to_fp16_bytes(values)
+                stored = "f16"
+            groups[role].append((name, shape, payload, stored))
             print(f"dense {name}", flush=True)
     finally:
         for shard in open_shards.values():
@@ -276,19 +285,29 @@ def _write_dense(catalog: dict[str, Path], output: Path) -> tuple[dict, dict, di
     return written["resident"], written["vision"], written["mtp"], hashes
 
 
+def _fp8_projection(name: str, shape: list[int]) -> bool:
+    """Language matrices other than the embedding, the gate, and the indexer."""
+    if name.startswith(("model.visual.", "visual.", "mtp.")):
+        return False
+    if len(shape) != 2 or shape[0] % 4 or shape[1] % 128:
+        return False
+    skip = ("embed_tokens.weight", "shared_expert_gate.weight", "index_qk_proj.weight")
+    return not any(part in name for part in skip)
+
+
 def _write_tensor_file(
-    path: Path, tensors: list[tuple[str, list[int], bytes]]
+    path: Path, tensors: list[tuple[str, list[int], bytes, str]]
 ) -> dict[str, object]:
     records = []
     with path.open("wb") as handle:
-        for name, shape, payload in tensors:
+        for name, shape, payload, dtype in tensors:
             offset = handle.tell()
             nbytes = _write_aligned(handle, payload)
             records.append(
                 {
                     "name": name,
                     "shape": shape,
-                    "dtype": "f16",
+                    "dtype": dtype,
                     "offset": offset,
                     "bytes": nbytes,
                 }
