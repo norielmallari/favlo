@@ -22,6 +22,7 @@ CHUNK = 2048
 _HIDDEN = 2048
 # Each group writes a 32-row tile, so 256 experts can add up to 31 empty rows each.
 _STAGED = CHUNK * 8 + 31 * 256
+_TILES = _STAGED // 32
 _STREAM = 8192
 _EOS = 248044
 
@@ -55,6 +56,7 @@ class _Work:
         self.index = alloc(_STAGED * 4)
         self.scale = alloc(_STAGED * 4)
         self.bins = alloc(769 * 4)
+        self.tiles = alloc((1 + _TILES * 4) * 4)
         self.route_counts = alloc(256 * 4)
         self.alpha = alloc(rows * 32 * 4)
         self.beta = alloc(rows * 32 * 4)
@@ -395,6 +397,14 @@ def _bin_routes(engine, work: _Work, count: int) -> None:
         1,
         threads=1,
     )
+    _dispatch(
+        engine,
+        "route_tiles",
+        (work.route_counts, work.bins, work.tiles),
+        (),
+        1,
+        threads=1,
+    )
     _groups(
         engine,
         "route_fill",
@@ -422,15 +432,21 @@ def _experts(engine, work: _Work, prefix: str, layer: int, count: int) -> None:
             engine.record.experts,
             engine.table,
             (engine.table, engine._widths_at),
-            work.bins,
             work.route_counts,
+            work.tiles,
             work.expert,
-            work.mid,
         ),
         (layer,),
-        4,
+        8,
         128,
-        512,
+        _TILES,
+    )
+    _dispatch(
+        engine,
+        "swiglu_rows",
+        (work.expert, work.mid),
+        (_STAGED,),
+        _STAGED * 512,
     )
     _groups(
         engine,
@@ -439,15 +455,15 @@ def _experts(engine, work: _Work, prefix: str, layer: int, count: int) -> None:
             engine.record.experts,
             engine.table,
             (engine.table, engine._widths_at),
-            work.bins,
             work.route_counts,
+            work.tiles,
             work.expert,
             work.mid,
         ),
         (layer,),
         16,
         128,
-        512,
+        _TILES,
     )
     engine._threads("zero_f32", (work.f32,), count * _HIDDEN)
     _groups(

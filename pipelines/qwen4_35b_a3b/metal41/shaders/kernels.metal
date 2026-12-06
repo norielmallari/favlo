@@ -2481,6 +2481,36 @@ kernel void route_bases(
     packed[768] = nused;
 }
 
+// One record per 32-row tile: expert, tile, padded base, gather row.
+kernel void route_tiles(
+    device const uint* counts [[buffer(0)]],
+    device const uint* packed [[buffer(1)]],
+    device uint* jobs [[buffer(2)]],
+    uint tid [[thread_position_in_grid]])
+{
+    if (tid != 0u) {
+        return;
+    }
+    uint nused = packed[768];
+    uint written = 0u;
+    for (uint step = 0u; step < nused && written < 760u; ++step) {
+        uint expert = packed[512u + step];
+        uint count = counts[expert];
+        uint tiles = ((count + 31u) & ~31u) >> 5u;
+        uint base = packed[expert];
+        uint gather = packed[256u + expert];
+        for (uint tile = 0u; tile < tiles && written < 760u; ++tile) {
+            uint at = 1u + written * 4u;
+            jobs[at] = expert;
+            jobs[at + 1u] = tile;
+            jobs[at + 2u] = base;
+            jobs[at + 3u] = gather;
+            written += 1u;
+        }
+    }
+    jobs[0] = written;
+}
+
 // Token order inside an expert matches a forward scan, so the float sum stays stable.
 kernel void route_fill(
     device const uchar* route [[buffer(0)]],
@@ -2593,96 +2623,79 @@ kernel void gather_routed(
     }
 }
 
-// Column tile in x, row tile in y. A group writes both halves of its swiglu slice.
+// One threadgroup is one 32 by 128 tile. Column groups cover the 1024-wide gate.
 kernel void routed_gate(
     device const half* gather [[buffer(0)]],
     device uchar* images [[buffer(1)]],
     device const ulong* bases [[buffer(2)]],
     device const uchar* bits [[buffer(3)]],
-    device const uint* packed [[buffer(4)]],
-    device const uint* counts [[buffer(5)]],
+    device const uint* counts [[buffer(4)]],
+    device const uint* jobs [[buffer(5)]],
     device float* expert_out [[buffer(6)]],
-    device half* mid [[buffer(7)]],
-    constant uint& layer [[buffer(8)]],
-    uint lid [[thread_index_in_threadgroup]],
+    constant uint& layer [[buffer(7)]],
     uint2 tgid [[threadgroup_position_in_grid]])
 {
-    uint nused = packed[768];
-    uint row_tile = tgid.y;
-    uint gate_col = tgid.x * 128u;
-    uint up_col = 512u + gate_col;
-    for (uint step = 0u; step < nused; ++step) {
-        uint expert = packed[512u + step];
-        uint count = counts[expert];
-        uint rows = (count + 31u) & ~31u;
-        bool live = row_tile < (rows >> 5u);
-        if (live) {
-            uint src = packed[256u + expert];
-            uint out_row = packed[expert];
-            ulong image = bases[layer * 256u + expert];
-            bool fp8 = bits[layer * 256u + expert] == 8u;
-            uint gate_span = fp8 ? 2097152u : 1048576u;
-            device uchar* gate = images + image;
-            device half* act = (device half*)(gather + src * 2048u);
-            device float* gated = expert_out + out_row * 1024u;
-            if (fp8) {
-                routed_fp8(
-                    act, gate, gate + gate_span, gated, rows, 1024u, 2048u, gate_col, row_tile);
-                routed_fp8(
-                    act, gate, gate + gate_span, gated, rows, 1024u, 2048u, up_col, row_tile);
-            } else {
-                routed_fp4(
-                    act, gate, gate + gate_span, gated, rows, 1024u, 2048u, gate_col, row_tile);
-                routed_fp4(
-                    act, gate, gate + gate_span, gated, rows, 1024u, 2048u, up_col, row_tile);
-            }
-            threadgroup_barrier(mem_flags::mem_device);
-            uint last = min((row_tile + 1u) * 32u, count);
-            for (uint row = row_tile * 32u; row < last; ++row) {
-                uint at = row * 1024u + gate_col + lid;
-                float left = gated[at];
-                float right = gated[row * 1024u + up_col + lid];
-                mid[(out_row + row) * 512u + gate_col + lid] =
-                    half((left / (1.0f + exp(-left))) * right);
-            }
-        }
+    uint ntiles = jobs[0];
+    uint job = tgid.y;
+    if (job >= ntiles) {
+        return;
+    }
+    uint at = 1u + job * 4u;
+    uint expert = jobs[at];
+    uint row_tile = jobs[at + 1u];
+    uint out_row = jobs[at + 2u];
+    uint src = jobs[at + 3u];
+    uint count = counts[expert];
+    uint rows = (count + 31u) & ~31u;
+    uint col = tgid.x * 128u;
+    ulong image = bases[layer * 256u + expert];
+    bool fp8 = bits[layer * 256u + expert] == 8u;
+    uint gate_span = fp8 ? 2097152u : 1048576u;
+    device uchar* gate = images + image;
+    device half* act = (device half*)(gather + src * 2048u);
+    device float* gated = expert_out + out_row * 1024u;
+    if (fp8) {
+        routed_fp8(act, gate, gate + gate_span, gated, rows, 1024u, 2048u, col, row_tile);
+    } else {
+        routed_fp4(act, gate, gate + gate_span, gated, rows, 1024u, 2048u, col, row_tile);
     }
 }
 
+// One threadgroup is one 32 by 128 tile of the down projection.
 kernel void routed_down(
     device uchar* images [[buffer(0)]],
     device const ulong* bases [[buffer(1)]],
     device const uchar* bits [[buffer(2)]],
-    device const uint* packed [[buffer(3)]],
-    device const uint* counts [[buffer(4)]],
+    device const uint* counts [[buffer(3)]],
+    device const uint* jobs [[buffer(4)]],
     device float* expert_out [[buffer(5)]],
     device const half* mid [[buffer(6)]],
     constant uint& layer [[buffer(7)]],
     uint2 tgid [[threadgroup_position_in_grid]])
 {
-    uint nused = packed[768];
-    uint row_tile = tgid.y;
+    uint ntiles = jobs[0];
+    uint job = tgid.y;
+    if (job >= ntiles) {
+        return;
+    }
+    uint at = 1u + job * 4u;
+    uint expert = jobs[at];
+    uint row_tile = jobs[at + 1u];
+    uint out_row = jobs[at + 2u];
+    uint count = counts[expert];
+    uint rows = (count + 31u) & ~31u;
     uint col = tgid.x * 128u;
-    for (uint step = 0u; step < nused; ++step) {
-        uint expert = packed[512u + step];
-        uint count = counts[expert];
-        uint rows = (count + 31u) & ~31u;
-        if (row_tile >= (rows >> 5u)) {
-            continue;
-        }
-        uint out_row = packed[expert];
-        ulong image = bases[layer * 256u + expert];
-        bool fp8 = bits[layer * 256u + expert] == 8u;
-        uint gate_span = fp8 ? 2097152u : 1048576u;
-        uint down_span = fp8 ? 1048576u : 524288u;
-        device uchar* down = images + image + gate_span + 65536u;
-        device half* mid_rows = (device half*)(mid + out_row * 512u);
-        device float* down_rows = expert_out + out_row * 2048u;
-        if (fp8) {
-            routed_fp8(mid_rows, down, down + down_span, down_rows, rows, 2048u, 512u, col, row_tile);
-        } else {
-            routed_fp4(mid_rows, down, down + down_span, down_rows, rows, 2048u, 512u, col, row_tile);
-        }
+    ulong image = bases[layer * 256u + expert];
+    bool fp8 = bits[layer * 256u + expert] == 8u;
+    uint gate_span = fp8 ? 2097152u : 1048576u;
+    uint down_span = fp8 ? 1048576u : 524288u;
+    device uchar* down = images + image + gate_span + 65536u;
+    device half* mid_rows = (device half*)(mid + out_row * 512u);
+    device float* down_rows = expert_out + out_row * 2048u;
+    if (fp8) {
+        routed_fp8(mid_rows, down, down + down_span, down_rows, rows, 2048u, 512u, col, row_tile);
+    } else {
+        routed_fp4(mid_rows, down, down + down_span, down_rows, rows, 2048u, 512u, col, row_tile);
     }
 }
 

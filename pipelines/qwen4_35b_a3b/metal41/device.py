@@ -94,6 +94,7 @@ _NAMES = (
     "route_count",
     "route_bases",
     "route_fill",
+    "route_tiles",
     "gather_routed",
     "routed_gate",
     "routed_down",
