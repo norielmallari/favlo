@@ -2854,31 +2854,90 @@ kernel void routed_down(
     }
 }
 
-// One column group walks the experts in first-seen order, so each sum stays stable.
+// One token adds its eight experts in first-seen order. That is the same sum as
+// walking experts serially, and the columns of one token stay coalesced.
 kernel void routed_scatter(
     device const float* expert_out [[buffer(0)]],
     device float* acc [[buffer(1)]],
-    device const uint* index [[buffer(2)]],
-    device const float* route_scale [[buffer(3)]],
-    device const uint* packed [[buffer(4)]],
-    device const uint* counts [[buffer(5)]],
-    uint lid [[thread_index_in_threadgroup]],
-    uint tg [[threadgroup_position_in_grid]])
+    device const uchar* route [[buffer(2)]],
+    device const uint* index [[buffer(3)]],
+    device const float* route_scale [[buffer(4)]],
+    device const uint* packed [[buffer(5)]],
+    device const uint* counts [[buffer(6)]],
+    constant uint& tokens [[buffer(7)]],
+    uint lane [[thread_index_in_threadgroup]],
+    uint lanes [[threads_per_threadgroup]],
+    uint token [[threadgroup_position_in_grid]])
 {
-    uint nused = packed[768];
-    for (uint step = 0u; step < nused; ++step) {
-        uint expert = packed[512u + step];
-        uint count = counts[expert];
-        uint out_row = packed[expert];
-        for (uint row = 0u; row < count; ++row) {
-            uint token = index[out_row + row];
-            float weight = route_scale[out_row + row];
-            for (uint col = lid; col < 256u; col += 128u) {
-                uint out_col = tg * 256u + col;
-                float value = acc[token * 2048u + out_col];
-                value += weight * expert_out[(out_row + row) * 2048u + out_col];
-                acc[token * 2048u + out_col] = value;
+    threadgroup uint rows[8];
+    threadgroup float weights[8];
+    if (token >= tokens) {
+        return;
+    }
+    if (lane == 0u) {
+        uint nused = packed[768];
+        device const uint* order = packed + 512u;
+        device const uint* ids = (device const uint*)(route + token * 64u);
+        uint ranked[8];
+        uint found_rows[8];
+        float found_w[8];
+        for (uint slot = 0u; slot < 8u; ++slot) {
+            uint expert = ids[slot];
+            uint rank = nused;
+            for (uint step = 0u; step < nused; ++step) {
+                if (order[step] == expert) {
+                    rank = step;
+                    break;
+                }
             }
+            uint base = packed[expert];
+            uint n = counts[expert];
+            uint lo = 0u;
+            uint hi = n;
+            while (lo < hi) {
+                uint mid = (lo + hi) >> 1u;
+                if (index[base + mid] < token) {
+                    lo = mid + 1u;
+                } else {
+                    hi = mid;
+                }
+            }
+            ranked[slot] = rank;
+            found_rows[slot] = base + lo;
+            found_w[slot] = 0.0f;
+            if (lo < n && index[base + lo] == token) {
+                found_w[slot] = route_scale[base + lo];
+            }
+        }
+        for (uint i = 1u; i < 8u; ++i) {
+            uint rank = ranked[i];
+            uint row = found_rows[i];
+            float weight = found_w[i];
+            uint j = i;
+            while (j > 0u && ranked[j - 1u] > rank) {
+                ranked[j] = ranked[j - 1u];
+                found_rows[j] = found_rows[j - 1u];
+                found_w[j] = found_w[j - 1u];
+                j -= 1u;
+            }
+            ranked[j] = rank;
+            found_rows[j] = row;
+            found_w[j] = weight;
+        }
+        for (uint slot = 0u; slot < 8u; ++slot) {
+            rows[slot] = found_rows[slot];
+            weights[slot] = found_w[slot];
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    device float* dst = acc + token * 2048u;
+    for (uint slot = 0u; slot < 8u; ++slot) {
+        device const float* src = expert_out + (ulong)rows[slot] * 2048u;
+        float weight = weights[slot];
+        for (uint col = lane * 4u; col < 2048u; col += lanes * 4u) {
+            float4 got = *(device const float4*)(src + col);
+            device float4* out4 = (device float4*)(dst + col);
+            *out4 = *out4 + weight * got;
         }
     }
 }

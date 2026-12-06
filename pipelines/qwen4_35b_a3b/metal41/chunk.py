@@ -1,10 +1,10 @@
 """Chunked prefill. Decode stays on the one-token GEMV path.
 
-A chunk is 2048 tokens so a routed expert's group fills a 64-row matmul tile.
-Each layer's projections are one ``matmul2d``. A later chunk scores the stored
-keys with ``matmul2d`` too. Gated DeltaNet keeps one state row in a simdgroup
+A chunk is 2048 tokens. Each layer's projections are one ``matmul2d``.
+Every chunk scores its stored keys, when it has them, and its own causal
+keys with ``matmul2d``. Gated DeltaNet keeps one state row in a simdgroup
 and applies the chunk in order. The n-gram rows are read at their own offsets
-and restored on device.
+and restored on device. Each token adds its routed experts in first-seen order.
 """
 
 from __future__ import annotations
@@ -379,18 +379,7 @@ def _attention(engine, work: _Work, prefix: str, slot: int, count: int, pos0: in
     _rope_rows(engine, work.z, pos0, count, 2)
     _store_rows(engine, work.z, slot, 0, pos0, count)
     _store_rows(engine, work.y, slot, 1, pos0, count)
-    if pos0 <= 0:
-        _groups(
-            engine,
-            "attend_rows",
-            (work.query, engine.kv, work.y),
-            (count, pos0, slot, engine.ctx),
-            count,
-            32,
-            16,
-        )
-    else:
-        _attend_prefix(engine, work, slot, count, pos0)
+    _attend_prefix(engine, work, slot, count, pos0)
     engine._threads("sigmoid_mul", (work.y, work.agate), count * 4096)
     _dense(engine, work.y, base + "o_proj.weight", count, work.acc)
 
@@ -598,10 +587,18 @@ def _experts(engine, work: _Work, prefix: str, layer: int, count: int) -> None:
     _groups(
         engine,
         "routed_scatter",
-        (work.expert, work.f32, work.index, work.scale, work.bins, work.route_counts),
-        (),
-        8,
-        128,
+        (
+            work.expert,
+            work.f32,
+            work.route,
+            work.index,
+            work.scale,
+            work.bins,
+            work.route_counts,
+        ),
+        (count,),
+        count,
+        256,
     )
     engine._threads("cast_f32_f16", (work.f32, work.acc), count * _HIDDEN)
     _shared(engine, work, prefix + "mlp.", count)
