@@ -23,7 +23,7 @@
 
 - The 90 percent test for a redesigned kernel uses these bandwidth ceilings. The row is the prompt length.
 - The n-gram file stays on SSD. Sixteen rows are 2,112 bytes. The first touch of 512 tokens took 0.165 s, of 1024 tokens 0.343 s, of 4096 tokens 1.264 s, and of 10000 tokens 2.976 s. With those pages resident, 512 tokens took 0.032 s and 10000 tokens took 0.649 s, about 33 MB/s. One resident token took 23 µs on one thread.
-- Those SSD seconds sit on the prefill critical path today, in front of layer 1. A resident 10000-token read is 0.65 s against a 4.81 s byte floor, so the GPU bytes still set the prefill ceiling. A decode token's resident read is inside the 23 µs figure.
+- Those SSD seconds sit on the first touch of a row, in front of layer 1. Rows that still fit after the full key cache is reserved stay in a host cache, and a later request does not read them again. A resident 10000-token read is 0.65 s against a 4.81 s byte floor, so the GPU bytes still set the prefill ceiling. A decode token's resident read is inside the 23 µs figure.
 
 ## Decode kernels
 

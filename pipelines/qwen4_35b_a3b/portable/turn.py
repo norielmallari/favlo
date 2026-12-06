@@ -24,6 +24,7 @@ from favlo.responses import (
 )
 from qwen4_35b_a3b.metal41.engine import Engine
 from qwen4_35b_a3b.portable.chat import Chat
+from qwen4_35b_a3b.portable.context import CONTEXT_CAP
 from qwen4_35b_a3b.portable.prefix import Adapter
 from qwen4_35b_a3b.portable.sampling import VARIANTS
 from qwen4_35b_a3b.portable.stream import Live, growth, held_suffix
@@ -80,8 +81,9 @@ def run_turn(reply, runtime, body: dict, selection, args) -> None:
         console.end(progress, format_rate("prefill", fresh, prefill_seconds))
     session.note(prompt)
     _flush_prefix(session, console)
-    limit = _limit(body)
+    limit = min(_limit(body), max(0, CONTEXT_CAP - int(engine.kv_len)))
     stops = _stops(body)
+    fill = bool(body.get("favlo:fill_decode"))
     model = str(getattr(selection, "requested_id", "") or "qwen4_35b_a3b")
     live = None
     if body.get("stream") and hasattr(reply, "begin_events"):
@@ -97,11 +99,11 @@ def run_turn(reply, runtime, body: dict, selection, args) -> None:
         live.loaded = loaded
         live.open()
     started = time.perf_counter()
-    token = engine.first(sampler)
+    token = next(iter(_STOP)) if limit < 1 else engine.first(sampler)
     produced: list[int] = []
     capped = False
     shown = ""
-    while token not in _STOP and len(produced) < limit:
+    while (fill or token not in _STOP) and len(produced) < limit:
         produced.append(token)
         decoded = chat.decode(produced)
         if decoded.endswith("\ufffd"):
@@ -114,7 +116,7 @@ def run_turn(reply, runtime, body: dict, selection, args) -> None:
             except OSError:
                 return
         shown = safe
-        if _hit_stop(decoded, stops):
+        if not fill and _hit_stop(decoded, stops):
             break
         if len(produced) >= limit:
             capped = True

@@ -2,7 +2,8 @@
 
 ``resident.bin``, ``experts.bin``, ``vision.bin``, and ``mtp.bin`` are one
 forward scan of 8 MiB reads. ``ngram.bin`` stays on SSD. A request reads the
-rows its token ids name, coalescing adjacent rows into one ``pread``.
+rows its token ids name. Rows that still fit in the host cache are not read
+again.
 """
 
 from __future__ import annotations
@@ -11,6 +12,7 @@ import ctypes
 import fcntl
 import os
 import threading
+from collections import OrderedDict
 from pathlib import Path
 
 from qwen4_35b_a3b.portable.codec import NGRAM_STRIDE, PREAD_CHUNK
@@ -52,6 +54,14 @@ def advise_sequential(fd: int) -> None:
         return
 
 
+def advise_random(fd: int) -> None:
+    """Turn read-ahead off. N-gram rows are not a sequential scan."""
+    try:
+        fcntl.fcntl(fd, _F_RDAHEAD, 0)
+    except OSError:
+        return
+
+
 def pread_file(path: Path, view: memoryview, *, chunk: int = PREAD_CHUNK) -> None:
     """Read a whole sequential file into ``view`` with read-ahead enabled."""
     fd = os.open(path, os.O_RDONLY)
@@ -63,6 +73,83 @@ def pread_file(path: Path, view: memoryview, *, chunk: int = PREAD_CHUNK) -> Non
         pread_into(fd, view, 0, chunk=chunk)
     finally:
         os.close(fd)
+
+
+class RowCache:
+    """Least-recently-used n-gram rows. The cap is host bytes, not row count."""
+
+    def __init__(self, cap: int, stride: int = NGRAM_STRIDE) -> None:
+        self.cap = max(int(cap), 0)
+        self.stride = int(stride)
+        self._rows: OrderedDict[int, bytes] = OrderedDict()
+        self._bytes = 0
+
+    def get(self, row: int) -> bytes | None:
+        found = self._rows.get(int(row))
+        if found is None:
+            return None
+        self._rows.move_to_end(int(row))
+        return found
+
+    def put(self, row: int, blob: bytes) -> None:
+        cost = len(blob) + 256
+        if cost > self.cap:
+            return
+        key = int(row)
+        old = self._rows.pop(key, None)
+        if old is not None:
+            self._bytes -= len(old) + 256
+        while self._rows and self._bytes + cost > self.cap:
+            _dropped, previous = self._rows.popitem(last=False)
+            self._bytes -= len(previous) + 256
+        self._rows[key] = blob
+        self._bytes += cost
+
+    def __len__(self) -> int:
+        return len(self._rows)
+
+
+def read_rows(
+    fd: int,
+    row_ids: list[int],
+    destination: memoryview,
+    cache: RowCache | None = None,
+    *,
+    stride: int = NGRAM_STRIDE,
+    workers: int = 16,
+) -> None:
+    """Copy each named row to its list index. A cached row is not read again."""
+    count = len(row_ids)
+    if count == 0:
+        return
+    if len(destination) < count * stride:
+        message = "row destination is shorter than the requested rows"
+        raise ValueError(message)
+    missing: list[int] = []
+    places: list[list[int]] = []
+    index_of: dict[int, int] = {}
+    for index, row in enumerate(row_ids):
+        found = None if cache is None else cache.get(row)
+        if found is not None:
+            destination[index * stride : (index + 1) * stride] = found
+            continue
+        slot = index_of.get(row)
+        if slot is None:
+            index_of[row] = len(missing)
+            missing.append(row)
+            places.append([index])
+        else:
+            places[slot].append(index)
+    if not missing:
+        return
+    raw = bytearray(len(missing) * stride)
+    pread_exact(fd, missing, memoryview(raw), stride=stride, workers=workers)
+    for slot, row in enumerate(missing):
+        blob = bytes(raw[slot * stride : (slot + 1) * stride])
+        if cache is not None:
+            cache.put(row, blob)
+        for index in places[slot]:
+            destination[index * stride : (index + 1) * stride] = blob
 
 
 def coalesce_rows(row_ids: list[int]) -> list[tuple[int, int]]:

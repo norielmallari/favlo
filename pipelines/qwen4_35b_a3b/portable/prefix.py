@@ -10,32 +10,37 @@ from __future__ import annotations
 
 _EOS = 248044
 _PLANES = 40
-_CTX = 16384
 _POSITION = 512
 _NAMES = ("gdn", "conv", "ple")
 
 
-def plane_offset(plane: int) -> int:
-    """Byte offset of one key or value plane in the strided cache."""
-    return plane * _CTX * _POSITION
+def plane_offset(plane: int, ctx: int) -> int:
+    """Byte offset of one key or value plane in a cache of ``ctx`` positions."""
+    return plane * int(ctx) * _POSITION
 
 
-def pack_planes(raw: bytes, count: int) -> bytes:
+def pack_planes(raw: bytes, count: int, ctx: int) -> bytes:
     """The first ``count`` positions of each plane, in plane order."""
+    if count > ctx:
+        message = f"prompt length {count} is past the {ctx} key cache"
+        raise RuntimeError(message)
     width = count * _POSITION
     out = bytearray(_PLANES * width)
     for plane in range(_PLANES):
-        start = plane_offset(plane)
+        start = plane_offset(plane, ctx)
         out[plane * width : (plane + 1) * width] = raw[start : start + width]
     return bytes(out)
 
 
-def unpack_planes(packed: bytes, count: int) -> bytes:
+def unpack_planes(packed: bytes, count: int, ctx: int) -> bytes:
     """Scatter a packed prefix back into a zeroed strided cache."""
+    if count > ctx:
+        message = f"prompt length {count} is past the {ctx} key cache"
+        raise RuntimeError(message)
     width = count * _POSITION
-    out = bytearray(_PLANES * _CTX * _POSITION)
+    out = bytearray(_PLANES * int(ctx) * _POSITION)
     for plane in range(_PLANES):
-        start = plane_offset(plane)
+        start = plane_offset(plane, ctx)
         out[start : start + width] = packed[plane * width : (plane + 1) * width]
     return bytes(out)
 
@@ -51,10 +56,14 @@ class Adapter:
         from favlo.prefix import Region
 
         count = int(self.engine.kv_len)
+        ctx = int(self.engine.ctx)
+        if count > ctx:
+            message = f"prompt length {count} is past the {ctx} key cache"
+            raise RuntimeError(message)
         width = count * _POSITION
         planes = bytearray(_PLANES * width)
         for plane in range(_PLANES):
-            blob = weights.load(self.engine.kv, plane_offset(plane), width)
+            blob = weights.load(self.engine.kv, plane_offset(plane, ctx), width)
             planes[plane * width : (plane + 1) * width] = blob
         regions = [Region("kv", bytes(planes))]
         for name, handle in self._handles():
@@ -66,16 +75,18 @@ class Adapter:
         from favlo.prefix import read_regions
 
         count = len(header.tokens)
+        self.engine.ensure(count)
+        ctx = int(self.engine.ctx)
         found = read_regions(header, ("kv", *_NAMES))
         if found is None:
             return False
         packed = found["kv"]
         width = count * _POSITION
-        if len(packed) != _PLANES * width:
+        if count > ctx or len(packed) != _PLANES * width:
             return False
         for plane in range(_PLANES):
             blob = packed[plane * width : (plane + 1) * width]
-            weights.store(self.engine.kv, plane_offset(plane), blob)
+            weights.store(self.engine.kv, plane_offset(plane, ctx), blob)
         for name, handle in self._handles():
             weights.store(handle, 0, found[name])
         tokens = [int(token) for token in header.tokens]

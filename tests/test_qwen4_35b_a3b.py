@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 
 import numpy as np
+import pytest
 
 from favlo.reply import MemoryReply
 from qwen4_35b_a3b.portable.codec import (
@@ -14,7 +16,14 @@ from qwen4_35b_a3b.portable.codec import (
     relative_rms,
     restore_rows,
 )
-from qwen4_35b_a3b.portable.layout import coalesce_rows, pread_into, pread_rows
+from qwen4_35b_a3b.portable.context import (
+    CONTEXT_CAP,
+    CONTEXT_STEP,
+    context_target,
+    kv_bytes,
+    ngram_cache_budget,
+)
+from qwen4_35b_a3b.portable.layout import RowCache, coalesce_rows, pread_into, pread_rows, read_rows
 from qwen4_35b_a3b.portable.prefix import pack_planes, unpack_planes
 from qwen4_35b_a3b.portable.quantize import fp8_expert_count
 from qwen4_35b_a3b.portable.stream import Live, growth
@@ -176,14 +185,57 @@ def test_stream_sends_reasoning_before_the_reply() -> None:
 
 def test_prefix_planes_keep_the_filled_positions() -> None:
     count = 3
-    raw = bytearray(40 * 16384 * 512)
+    ctx = 8
+    raw = bytearray(40 * ctx * 512)
     for plane in range(40):
-        start = plane * 16384 * 512
+        start = plane * ctx * 512
         raw[start : start + count * 512] = bytes([plane + 1]) * (count * 512)
         raw[start + count * 512] = 9
-    packed = pack_planes(bytes(raw), count)
-    restored = unpack_planes(packed, count)
+    packed = pack_planes(bytes(raw), count, ctx)
+    restored = unpack_planes(packed, count, ctx)
     for plane in range(40):
-        start = plane * 16384 * 512
+        start = plane * ctx * 512
         assert restored[start : start + count * 512] == bytes([plane + 1]) * (count * 512)
         assert restored[start + count * 512] == 0
+
+
+def test_context_grows_by_a_step_until_the_window() -> None:
+    assert context_target(24956, CONTEXT_STEP) == 28672
+    assert context_target(CONTEXT_STEP, CONTEXT_STEP) == CONTEXT_STEP
+    assert context_target(CONTEXT_CAP, CONTEXT_STEP) == CONTEXT_CAP
+    with pytest.raises(RuntimeError, match="context window"):
+        context_target(CONTEXT_CAP + 1, CONTEXT_STEP)
+    with pytest.raises(RuntimeError, match="key cache"):
+        pack_planes(bytes(40 * 8 * 512), 9, 8)
+
+
+def test_ngram_cache_leaves_room_for_the_full_key_cache() -> None:
+    assert ngram_cache_budget(0, CONTEXT_STEP) == 0
+    room = kv_bytes(CONTEXT_CAP) + kv_bytes(CONTEXT_CAP - CONTEXT_STEP)
+    room += 512 * 1024 * 1024 + 100
+    assert ngram_cache_budget(room, CONTEXT_STEP) == 100
+
+
+def test_cached_rows_are_not_read_again() -> None:
+    stride = 16
+    fd, path = tempfile.mkstemp()
+    os.write(fd, b"".join(bytes([row]) * stride for row in range(8)))
+    os.close(fd)
+    cache = RowCache(8 * (stride + 256), stride=stride)
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        first = bytearray(3 * stride)
+        read_rows(fd, [2, 0, 2], memoryview(first), cache, stride=stride)
+        assert len(cache) == 2
+        assert first[:stride] == bytes([2]) * stride
+        assert first[stride : 2 * stride] == bytes([0]) * stride
+        assert first[2 * stride :] == bytes([2]) * stride
+        os.close(fd)
+        fd = -1
+        second = bytearray(stride)
+        read_rows(fd, [0], memoryview(second), cache, stride=stride)
+        assert second == bytes([0]) * stride
+    finally:
+        if fd >= 0:
+            os.close(fd)
+        os.unlink(path)

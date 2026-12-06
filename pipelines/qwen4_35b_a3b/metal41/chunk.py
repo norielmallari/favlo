@@ -16,14 +16,13 @@ import Metal
 
 from favlo.memory import bind
 from favlo.memory import memory as weights
-from qwen4_35b_a3b.portable.layout import pread_exact
+from qwen4_35b_a3b.portable.layout import read_rows
 
 CHUNK = 2048
 _HIDDEN = 2048
 # Each group writes a 32-row tile, so 256 experts can add up to 31 empty rows each.
 _STAGED = CHUNK * 8 + 31 * 256
 _STREAM = 8192
-_CTX = 16384
 _EOS = 248044
 
 
@@ -188,8 +187,8 @@ def _ngram_start(engine, ids: list[int]):
     raw = bytearray(len(ids) * 16 * 132)
     engine.tokens.extend(int(token) for token in ids)
     worker = threading.Thread(
-        target=pread_exact,
-        args=(engine.record.ngram_fd, rows, memoryview(raw)),
+        target=read_rows,
+        args=(engine.record.ngram_fd, rows, memoryview(raw), engine.ngram_cache),
     )
     worker.start()
     return worker, raw, aged, prior
@@ -327,7 +326,7 @@ def _store_rows(engine, src, slot: int, kind: int, pos0: int, count: int) -> Non
         engine,
         "store_kv_rows",
         (src, engine.kv),
-        (slot, kind, pos0, count, _CTX),
+        (slot, kind, pos0, count, engine.ctx),
         count * 512,
     )
 
@@ -370,7 +369,7 @@ def _attention(engine, work: _Work, prefix: str, slot: int, count: int, pos0: in
         engine,
         "attend_rows",
         (work.query, engine.kv, work.y),
-        (count, pos0, slot, _CTX),
+        (count, pos0, slot, engine.ctx),
         count,
         32,
         16,

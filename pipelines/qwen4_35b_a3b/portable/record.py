@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 
 from favlo.memory import memory as weights
-from qwen4_35b_a3b.portable.layout import advise_sequential, coalesce_rows, pread_file, pread_rows
+from qwen4_35b_a3b.portable.layout import advise_random, coalesce_rows, pread_file, pread_rows
 
 
 class Record:
@@ -22,7 +22,7 @@ class Record:
         expert_bytes = int(self.manifest["experts"]["bytes"])
         self.experts = self._pread(root / "experts" / "images.bin", expert_bytes)
         self.ngram_fd = os.open(root / "ngram.bin", os.O_RDONLY)
-        advise_sequential(self.ngram_fd)
+        advise_random(self.ngram_fd)
         self.ngram_stride = int(self.manifest["ngram"]["stride"])
         self._vision = None
         self._mtp = None

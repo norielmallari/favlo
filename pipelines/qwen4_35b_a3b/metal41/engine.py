@@ -16,7 +16,13 @@ import objc
 from favlo.memory import bind
 from favlo.memory import memory as weights
 from qwen4_35b_a3b.metal41.device import Library
-from qwen4_35b_a3b.portable.layout import pread_exact
+from qwen4_35b_a3b.portable.context import (
+    CONTEXT_STEP,
+    context_target,
+    kv_bytes,
+    ngram_cache_budget,
+)
+from qwen4_35b_a3b.portable.layout import RowCache, read_rows
 from qwen4_35b_a3b.portable.record import Record
 
 _HIDDEN = 2048
@@ -26,7 +32,6 @@ _HEAD = 256
 _VOCAB = 248320
 _EXPERTS = 256
 _LAYERS = 40
-_CTX = 16384
 _EOS = 248044
 
 
@@ -75,7 +80,10 @@ class Engine:
         self.conv = self._buf(30 * 3 * 8192 * 2, zero=True)
         self.ple_hist = self._buf(9 * 8192 * 2, zero=True)
         self.ngram_raw = self._buf(16 * 132)
-        self.kv = self._buf(10 * 2 * 2 * _CTX * _HEAD * 2, zero=True)
+        room = weights.room()
+        self.ngram_cache = RowCache(ngram_cache_budget(room, CONTEXT_STEP))
+        self.ctx = CONTEXT_STEP
+        self.kv = self._buf(kv_bytes(self.ctx), zero=True)
         self.kv_len = 0
         self.tokens: list[int] = []
         self.past = [_EOS, _EOS]
@@ -126,9 +134,46 @@ class Engine:
             weights.zero(self.conv, 0, weights.nbytes(self.conv))
             weights.zero(self.ple_hist, 0, weights.nbytes(self.ple_hist))
             start = 0
+        self.ensure(start + len(ids))
         from qwen4_35b_a3b.metal41.chunk import prefill_ids
 
         prefill_ids(self, ids, progress, start)
+
+    def ensure(self, length: int) -> None:
+        """Widen the half cache until ``length`` positions fit."""
+        need = int(length)
+        if need <= self.ctx:
+            return
+        target = context_target(need, self.ctx)
+        new_bytes = kv_bytes(target)
+        fitted = weights.resident_bytes(new_bytes)
+        if fitted > weights.room() or fitted > weights.resident_room():
+            message = f"prompt length {need} does not fit the memory budget"
+            raise RuntimeError(message)
+        self._settle_kv()
+        fresh = self._buf(new_bytes, zero=True)
+        count = min(self.kv_len, self.ctx)
+        if count:
+            width = count * _HEAD * 2
+            for plane in range(40):
+                weights.copy(
+                    self.kv,
+                    plane * self.ctx * _HEAD * 2,
+                    fresh,
+                    plane * target * _HEAD * 2,
+                    width,
+                )
+        weights.release(self.kv)
+        self.kv = fresh
+        self.ctx = target
+
+    def _settle_kv(self) -> None:
+        """Wait out a committed command that still reads the key cache."""
+        from qwen4_35b_a3b.metal41.chunk import _drain
+
+        _drain(self)
+        for item in self.pipe_hold:
+            item[0].waitUntilCompleted()
 
     def decode(self, token: int, sampler: dict) -> int:
         self._count(token)
@@ -198,6 +243,7 @@ class Engine:
 
     def _queue_next(self) -> int:
         """Commit the sample, queue the next token's first layer, then finish it."""
+        self.ensure(self.kv_len + 1)
         sample_fence = self.lib.device.newFence()
         self.held.append(sample_fence)
         self.encoder.updateFence_(sample_fence)
@@ -258,6 +304,7 @@ class Engine:
         encoder.dispatchThreads_threadsPerThreadgroup_(_size(_HIDDEN), _size(256))
 
     def _run_token(self, token: int) -> None:
+        self.ensure(self.kv_len + 1)
         self.tokens.append(int(token))
         self.sample_at = self.kv_len
         self._begin()
@@ -581,7 +628,7 @@ class Engine:
         older = int(self.past[-2])
         rows = ngram_rows(self.hash, token, previous, older)
         raw = bytearray(16 * 132)
-        pread_exact(self.record.ngram_fd, rows, memoryview(raw), workers=1)
+        read_rows(self.record.ngram_fd, rows, memoryview(raw), self.ngram_cache, workers=1)
         weights.store(self.ngram_raw, 0, raw)
         prefix = "model.language_model.layers.1.ple."
         self._ngram_restore(self.ngram_raw, self.query, 1)
@@ -833,7 +880,7 @@ class Engine:
     def _store_kv(self, source, slot: int, kind: int) -> None:
         origin = source if isinstance(source, tuple) else (source, 0)
         for head in range(2):
-            dest = (((slot * 2 + kind) * 2 + head) * _CTX + self.kv_len) * _HEAD * 2
+            dest = (((slot * 2 + kind) * 2 + head) * self.ctx + self.kv_len) * _HEAD * 2
             self._copy((origin[0], origin[1] + head * _HEAD * 2), (self.kv, dest), _HEAD)
 
     def _gqa(self, slot: int) -> None:
@@ -845,7 +892,7 @@ class Engine:
         bind(encoder, 0, self.query)
         bind(encoder, 1, self.kv)
         bind(encoder, 2, self.floats)
-        self.lib._uints(encoder, 3, (tokens, slot, _CTX, span), self.held)
+        self.lib._uints(encoder, 3, (tokens, slot, self.ctx, span), self.held)
         encoder.dispatchThreadgroups_threadsPerThreadgroup_(_size(splits, 2), _size(256))
         self._handoff()
         encoder = self.encoder
