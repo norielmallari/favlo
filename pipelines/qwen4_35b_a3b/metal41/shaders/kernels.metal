@@ -1566,6 +1566,150 @@ kernel void attend_rows(
     }
 }
 
+// Eight query heads of one key/value head, packed as [token, head, 256].
+kernel void pack_queries(
+    device const half* query [[buffer(0)]],
+    device half* packed [[buffer(1)]],
+    constant uint& count [[buffer(2)]],
+    constant uint& kv [[buffer(3)]],
+    uint gid [[thread_position_in_grid]])
+{
+    if (gid >= count * 8u * 256u) {
+        return;
+    }
+    uint row = gid / 256u;
+    uint lane = gid - row * 256u;
+    uint token = row >> 3u;
+    uint local = row & 7u;
+    uint head = kv * 8u + local;
+    packed[gid] = query[(token * 16u + head) * 256u + lane];
+}
+
+// Copy ``rows`` of 256 from a cache plane and zero the tile padding.
+kernel void copy_rows(
+    device const half* src [[buffer(0)]],
+    device half* dst [[buffer(1)]],
+    constant uint& rows [[buffer(2)]],
+    constant uint& padded [[buffer(3)]],
+    uint gid [[thread_position_in_grid]])
+{
+    uint row = gid >> 8u;
+    uint col = gid & 255u;
+    if (row >= padded) {
+        return;
+    }
+    dst[gid] = row < rows ? src[row * 256u + col] : half(0.0);
+}
+
+kernel void attend_clear(
+    device float* row_max [[buffer(0)]],
+    device float* row_sum [[buffer(1)]],
+    device float* row_out [[buffer(2)]],
+    constant uint& rows [[buffer(3)]],
+    uint gid [[thread_position_in_grid]])
+{
+    if (gid < rows * 256u) {
+        row_out[gid] = 0.0f;
+    }
+    if (gid < rows) {
+        row_max[gid] = -INFINITY;
+        row_sum[gid] = 0.0f;
+    }
+}
+
+// Fold one key window into the running softmax. A causal window hides keys
+// after this token; a prefix window does not. Padded columns stay zero.
+kernel void attend_window(
+    device const float* scores [[buffer(0)]],
+    device half* probs [[buffer(1)]],
+    device float* row_max [[buffer(2)]],
+    device float* row_sum [[buffer(3)]],
+    device float* row_out [[buffer(4)]],
+    constant uint& rows [[buffer(5)]],
+    constant uint& valid [[buffer(6)]],
+    constant uint& padded [[buffer(7)]],
+    constant uint& stride [[buffer(8)]],
+    constant uint& causal [[buffer(9)]],
+    uint row [[thread_position_in_grid]])
+{
+    if (row >= rows) {
+        return;
+    }
+    uint limit = valid;
+    if (causal != 0u) {
+        limit = min(valid, (row >> 3u) + 1u);
+    }
+    float window_max = -INFINITY;
+    for (uint col = 0u; col < limit; ++col) {
+        window_max = max(window_max, scores[row * stride + col] * 0.0625f);
+    }
+    float previous = row_max[row];
+    float next = max(previous, window_max);
+    float scale = exp(previous - next);
+    float sum = row_sum[row] * scale;
+    for (uint col = 0u; col < padded; ++col) {
+        half stored = half(0.0);
+        if (col < limit) {
+            stored = half(exp(scores[row * stride + col] * 0.0625f - next));
+            sum += float(stored);
+        }
+        probs[row * padded + col] = stored;
+    }
+    for (uint lane = 0u; lane < 256u; ++lane) {
+        row_out[row * 256u + lane] *= scale;
+    }
+    row_max[row] = next;
+    row_sum[row] = sum;
+}
+
+// [rows, 256] to [256, rows], so the value mix is one matmul2d.
+kernel void transpose_half(
+    device const half* src [[buffer(0)]],
+    device half* dst [[buffer(1)]],
+    constant uint& rows [[buffer(2)]],
+    uint gid [[thread_position_in_grid]])
+{
+    uint col = gid >> 8u;
+    uint lane = gid & 255u;
+    if (col >= rows) {
+        return;
+    }
+    dst[lane * rows + col] = src[col * 256u + lane];
+}
+
+kernel void attend_add(
+    device float* row_out [[buffer(0)]],
+    device const float* contrib [[buffer(1)]],
+    constant uint& rows [[buffer(2)]],
+    uint gid [[thread_position_in_grid]])
+{
+    if (gid >= rows * 256u) {
+        return;
+    }
+    row_out[gid] += contrib[gid];
+}
+
+// Write the normalized mix back into the query-head layout.
+kernel void attend_store(
+    device const float* row_sum [[buffer(0)]],
+    device const float* row_out [[buffer(1)]],
+    device half* destination [[buffer(2)]],
+    constant uint& count [[buffer(3)]],
+    constant uint& kv [[buffer(4)]],
+    uint gid [[thread_position_in_grid]])
+{
+    uint row = gid >> 8u;
+    uint lane = gid & 255u;
+    if (row >= count * 8u) {
+        return;
+    }
+    uint token = row >> 3u;
+    uint local = row & 7u;
+    uint head = kv * 8u + local;
+    float inv = row_sum[row] == 0.0f ? 0.0f : 1.0f / row_sum[row];
+    destination[(token * 16u + head) * 256u + lane] = half(row_out[gid] * inv);
+}
+
 kernel void add_scalar(
     device half* dst [[buffer(0)]],
     device const half* src [[buffer(1)]],

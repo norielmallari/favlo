@@ -1,9 +1,10 @@
 """Chunked prefill. Decode stays on the one-token GEMV path.
 
 A chunk is 2048 tokens so a routed expert's group fills a 64-row matmul tile.
-Each layer's projections are one ``matmul2d``. Gated DeltaNet keeps one state row
-in a simdgroup and applies the chunk in order. The n-gram rows are read at their
-own offsets and restored on device.
+Each layer's projections are one ``matmul2d``. A later chunk scores the stored
+keys with ``matmul2d`` too. Gated DeltaNet keeps one state row in a simdgroup
+and applies the chunk in order. The n-gram rows are read at their own offsets
+and restored on device.
 """
 
 from __future__ import annotations
@@ -20,6 +21,8 @@ from qwen4_35b_a3b.portable.layout import read_rows
 
 CHUNK = 2048
 _HIDDEN = 2048
+_WIN = 2048
+_QPACK = CHUNK * 8
 # Each group writes a 32-row tile, so 256 experts can add up to 31 empty rows each.
 _STAGED = CHUNK * 8 + 31 * 256
 _TILES = _STAGED // 32
@@ -62,6 +65,15 @@ class _Work:
         self.beta = alloc(rows * 32 * 4)
         self.embed = alloc(rows * _HIDDEN * 2)
         self.ngram = alloc(rows * 16 * 132)
+        # Prefix attention: packed queries, one key window, and the running softmax.
+        self.qpack = alloc(_QPACK * 256 * 2)
+        self.kwin = alloc(_WIN * 256 * 2)
+        self.vt = alloc(256 * _WIN * 2)
+        self.scores = alloc(_QPACK * _WIN * 4)
+        self.probs = alloc(_QPACK * _WIN * 2)
+        self.row_out = alloc(_QPACK * 256 * 4)
+        self.row_max = alloc(_QPACK * 4)
+        self.row_sum = alloc(_QPACK * 4)
 
 
 def prefill_ids(engine, ids: list[int], progress, start: int = 0) -> None:
@@ -367,17 +379,134 @@ def _attention(engine, work: _Work, prefix: str, slot: int, count: int, pos0: in
     _rope_rows(engine, work.z, pos0, count, 2)
     _store_rows(engine, work.z, slot, 0, pos0, count)
     _store_rows(engine, work.y, slot, 1, pos0, count)
-    _groups(
-        engine,
-        "attend_rows",
-        (work.query, engine.kv, work.y),
-        (count, pos0, slot, engine.ctx),
-        count,
-        32,
-        16,
-    )
+    if pos0 <= 0:
+        _groups(
+            engine,
+            "attend_rows",
+            (work.query, engine.kv, work.y),
+            (count, pos0, slot, engine.ctx),
+            count,
+            32,
+            16,
+        )
+    else:
+        _attend_prefix(engine, work, slot, count, pos0)
     engine._threads("sigmoid_mul", (work.y, work.agate), count * 4096)
     _dense(engine, work.y, base + "o_proj.weight", count, work.acc)
+
+
+def _attend_prefix(engine, work: _Work, slot: int, count: int, pos0: int) -> None:
+    rows = count * 8
+    q_pad = _tile(rows)
+    for kv in (0, 1):
+        _dispatch(
+            engine,
+            "pack_queries",
+            (work.query, work.qpack),
+            (count, kv),
+            rows * 256,
+        )
+        _zero_at(engine, work.qpack, rows * 256 * 2, (q_pad - rows) * 256, "zero_f16")
+        _dispatch(
+            engine,
+            "attend_clear",
+            (work.row_max, work.row_sum, work.row_out),
+            (rows,),
+            rows * 256,
+        )
+        start = 0
+        while start < pos0:
+            valid = min(_WIN, pos0 - start)
+            _attend_window(engine, work, slot, kv, rows, start, valid, 0)
+            start += valid
+        _attend_window(engine, work, slot, kv, rows, pos0, count, 1)
+        _dispatch(
+            engine,
+            "attend_store",
+            (work.row_sum, work.row_out, work.y),
+            (count, kv),
+            rows * 256,
+        )
+
+
+def _attend_window(
+    engine,
+    work: _Work,
+    slot: int,
+    kv: int,
+    rows: int,
+    start: int,
+    valid: int,
+    causal: int,
+) -> None:
+    padded = _tile(valid)
+    _copy_plane(engine, work, slot, kv, start, valid, padded, 0)
+    engine.lib.matmul(
+        engine.encoder,
+        "matmul_f16",
+        work.qpack,
+        work.kwin,
+        work.scores,
+        rows,
+        valid,
+        256,
+        out_stride=padded,
+        held=engine.held,
+    )
+    _dispatch(
+        engine,
+        "attend_window",
+        (work.scores, work.probs, work.row_max, work.row_sum, work.row_out),
+        (rows, valid, padded, padded, causal),
+        rows,
+    )
+    q_pad = _tile(rows)
+    _zero_at(engine, work.probs, rows * padded * 2, (q_pad - rows) * padded, "zero_f16")
+    _copy_plane(engine, work, slot, kv, start, valid, padded, 2)
+    _dispatch(engine, "transpose_half", (work.kwin, work.vt), (padded,), padded * 256)
+    engine.lib.matmul(
+        engine.encoder,
+        "matmul_f16",
+        work.probs,
+        work.vt,
+        work.scores,
+        rows,
+        256,
+        padded,
+        out_stride=256,
+        held=engine.held,
+    )
+    _dispatch(engine, "attend_add", (work.row_out, work.scores), (rows,), rows * 256)
+
+
+def _copy_plane(
+    engine,
+    work: _Work,
+    slot: int,
+    kv: int,
+    start: int,
+    valid: int,
+    padded: int,
+    kind: int,
+) -> None:
+    offset = ((slot * 4 + kind + kv) * engine.ctx + start) * 256 * 2
+    _dispatch(
+        engine,
+        "copy_rows",
+        ((engine.kv, offset), work.kwin),
+        (valid, padded),
+        padded * 256,
+    )
+
+
+def _zero_at(engine, buf, byte_off: int, count: int, kind: str) -> None:
+    if count <= 0:
+        return
+    _dispatch(engine, kind, ((buf, byte_off),), (), count)
+
+
+def _tile(n: int) -> int:
+    return ((n + 63) // 64) * 64
 
 
 def _route(engine, work: _Work, prefix: str, count: int) -> None:

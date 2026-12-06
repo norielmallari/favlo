@@ -11,7 +11,7 @@
 ## Bandwidth
 
 - One decode token reads the resident projections the GEMVs name, the eight expert images, the fp8 head, the embedding row, and the 2,112-byte n-gram payload. It reads and writes the 30 Gated DeltaNet states.
-- Attention bytes are the unique half cache: ten layers, two key/value heads, one key and one value, across the tokens already stored. `attend_rows` loads that window once per query head, eight times the unique window.
+- Attention bytes are the unique half cache: ten layers, two key/value heads, one key and one value, across the tokens already stored. A later chunk loads that prefix once per key/value head. The first chunk still loads its window once per query head.
 - A prefill chunk reads every language projection and every language expert image once, writes the f32 matmul stage, and reads that stage back into half. Each of the eight assignments per token moves 30,720 bytes of expert activation. The n-gram payload is 16 rows of 132 bytes per token. Gated DeltaNet state is read and written once per chunk.
 
 | Context | Decode bytes | Decode tok/s | Prefill bytes | Prefill tok/s |
