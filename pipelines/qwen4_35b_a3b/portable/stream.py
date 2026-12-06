@@ -29,6 +29,32 @@ def growth(shown: str, safe: str) -> str:
     return safe[shared:]
 
 
+_TRACE_FLOOR = 8
+
+
+def trace_open(text: str) -> bool:
+    """True when a thinking generation has no reasoning text yet."""
+    body = text[len(_THINK_OPEN) :] if text.startswith(_THINK_OPEN) else text
+    body = body.lstrip("\n")
+    for marker in (_THINK_CLOSE, _TOOL_OPEN):
+        keep = held_suffix(body, marker)
+        if keep:
+            body = body[:-keep]
+    return not body.strip()
+
+
+def suppress_trace(text: str, count: int) -> bool:
+    """True while the think close and a tool call must stay out of the draw.
+
+    The first tokens of a thinking turn are reasoning. The close, the tool
+    call, and the stop tokens stay blocked until that floor is met and the
+    text is not empty.
+    """
+    if count < _TRACE_FLOOR:
+        return True
+    return trace_open(text)
+
+
 def held_suffix(text: str, marker: str) -> int:
     """Trailing characters of ``text`` that are a proper prefix of ``marker``."""
     limit = min(len(text), len(marker) - 1)

@@ -2352,6 +2352,17 @@ kernel void presence_f32(
     logits[gid] -= presence;
 }
 
+// One blocked id leaves the draw. The sampler treats -inf as out of the max.
+kernel void ban_logit(
+    device float* logits [[buffer(0)]],
+    constant uint& index [[buffer(1)]],
+    uint gid [[thread_position_in_grid]])
+{
+    if (gid == 0u) {
+        logits[index] = -INFINITY;
+    }
+}
+
 // One pass over the vocabulary. Ties keep the smaller index.
 kernel void argmax_partial(
     device const float* logits [[buffer(0)]],

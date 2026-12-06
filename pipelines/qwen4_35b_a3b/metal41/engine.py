@@ -1040,6 +1040,8 @@ class Engine:
         presence = float(sampler.get("presence") or 0.0)
         if presence:
             self._presence(presence)
+        for token in sampler.get("suppress") or ():
+            self._ban(int(token))
         temperature = float(sampler.get("temperature") or 0.0)
         if temperature <= 0.0:
             self._argmax()
@@ -1048,6 +1050,17 @@ class Engine:
         top_p = float(sampler.get("top_p") or 1.0)
         seed = (int(sampler.get("seed") or 1) + self.sample_at) & 0xFFFFFFFF
         self._nucleus(top_k, temperature, top_p, seed)
+
+    def _ban(self, token: int) -> None:
+        if not 0 <= token < _VOCAB:
+            return
+        encoder = self.encoder
+        encoder.setComputePipelineState_(self.lib.pipelines["ban_logit"])
+        bind(encoder, 0, self.floats)
+        index = ctypes.c_uint32(token)
+        self.held.append(index)
+        encoder.setBytes_length_atIndex_(index, 4, 1)
+        encoder.dispatchThreads_threadsPerThreadgroup_(_size(32), _size(32))
 
     def _presence(self, presence: float) -> None:
         encoder = self.encoder

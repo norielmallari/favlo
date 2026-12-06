@@ -16,8 +16,9 @@ contract check held. After that, two raw Responses calls with thinking off,
 stream on and stream off, must hold. A stream error fails the run. Which
 tools the model called is not part of that result. A later request must
 load a stored prefix. A cache miss after the first request fails the run.
-With ``--thinking on``, reasoning must arrive as more than one delta. A
-single final reasoning blob fails the run. A prefix reload is
+With ``--thinking on``, every model call returns reasoning as more than one
+delta. A tool call that skips the trace fails the run. A single final
+reasoning blob fails the run. A prefix reload is
 ``python -m harness.prefix``.
 Each request's server prefill and decode lines are the thinking series. The
 harness reuses ``127.0.0.1:8129``.

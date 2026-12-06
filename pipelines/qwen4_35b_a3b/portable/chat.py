@@ -27,15 +27,26 @@ _THINK_O = "<think>"
 _THINK_C = "</think>"
 _TOOL_O = "<tool_call>"
 _TOOL_C = "</tool_call>"
+# Official efforts are xhigh, high, low, and off. The other names are the
+# harness aliases: none is off, minimal is low, medium is high, max is xhigh.
 _EFFORTS = {
     None: "high",
     "off": "off",
+    "none": "off",
     "low": "low",
+    "minimal": "low",
+    "medium": "high",
     "high": "high",
     "xhigh": "xhigh",
-    "medium": "high",
-    "none": "off",
+    "max": "xhigh",
 }
+
+
+def named_effort(name: str | None) -> str:
+    """One official effort. An unknown name is high, the card default."""
+    if not isinstance(name, str) or not name.strip():
+        return "high"
+    return _EFFORTS.get(name.strip().lower(), "high")
 
 
 class Chat:
@@ -64,7 +75,7 @@ class Chat:
                     item["reasoning"] = ""
                     item["reasoning_content"] = ""
                     rendered[index] = item
-        name = _EFFORTS.get(effort, "high")
+        name = named_effort(effort)
         rendered.insert(0, {"role": "system", "content": f"Reasoning effort is set to {name}."})
         if tools:
             rendered[0] = {

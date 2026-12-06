@@ -23,11 +23,11 @@ from favlo.responses import (
     web_search_context,
 )
 from qwen4_35b_a3b.metal41.engine import Engine
-from qwen4_35b_a3b.portable.chat import Chat
+from qwen4_35b_a3b.portable.chat import Chat, named_effort
 from qwen4_35b_a3b.portable.context import CONTEXT_CAP
 from qwen4_35b_a3b.portable.prefix import Adapter
 from qwen4_35b_a3b.portable.sampling import VARIANTS
-from qwen4_35b_a3b.portable.stream import Live, growth, held_suffix
+from qwen4_35b_a3b.portable.stream import Live, growth, held_suffix, suppress_trace
 from qwen4_35b_a3b.portable.vision import image_bytes, install
 
 _STOP = {248044, 248046}
@@ -99,6 +99,8 @@ def run_turn(reply, runtime, body: dict, selection, args) -> None:
         live.loaded = loaded
         live.open()
     started = time.perf_counter()
+    thinking = effort != "off"
+    _arm_trace(sampler, chat, thinking, "", 0)
     token = next(iter(_STOP)) if limit < 1 else engine.first(sampler)
     produced: list[int] = []
     capped = False
@@ -121,6 +123,7 @@ def run_turn(reply, runtime, body: dict, selection, args) -> None:
         if len(produced) >= limit:
             capped = True
             break
+        _arm_trace(sampler, chat, thinking, shown, len(produced))
         token = engine.decode(token, sampler)
     decode_seconds = max(time.perf_counter() - started, 1e-3)
     if console is not None:
@@ -164,6 +167,20 @@ def run_turn(reply, runtime, body: dict, selection, args) -> None:
         cached=cached,
         loaded=loaded,
     )
+
+
+def _arm_trace(sampler: dict, chat: Chat, thinking: bool, shown: str, count: int) -> None:
+    """Block the think close until a thinking turn has reasoning text."""
+    if not thinking or not suppress_trace(shown, count):
+        sampler["suppress"] = ()
+        return
+    blocked: list[int] = []
+    for name in ("</think>", "<tool_call>"):
+        token = chat.ids.get(name)
+        if isinstance(token, int):
+            blocked.append(token)
+    blocked.extend(sorted(_STOP))
+    sampler["suppress"] = tuple(blocked)
 
 
 def _engine(runtime) -> Engine:
@@ -214,22 +231,13 @@ def _effort(body: dict, selection) -> str:
     if isinstance(reasoning, dict):
         named = reasoning.get("effort")
         if isinstance(named, str) and named.strip():
-            return _named_effort(named)
+            return named_effort(named)
     stored = getattr(selection, "reasoning_effort", None)
     if isinstance(stored, str) and stored.strip():
-        return _named_effort(stored)
+        return named_effort(stored)
     if getattr(selection, "enable_thinking", None) is False:
         return "off"
     return "high"
-
-
-def _named_effort(name: str) -> str:
-    folded = name.strip().lower()
-    if folded in {"none", "off"}:
-        return "off"
-    if folded == "medium":
-        return "high"
-    return folded
 
 
 def _preserve(body: dict, selection) -> bool:

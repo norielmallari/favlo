@@ -12,15 +12,31 @@ from agent_framework import ChatResponseUpdate, Content
 from harness.benchmarks.serve import Request, apply_sampling, card_model_id
 from harness.coding.__main__ import argument_parser
 from harness.coding.agent_tools import coding_tools
-from harness.coding.grade import grade
 from harness.coding.compliance import vision_problems
-from harness.coding.loop import agent_options, decode_ready, ledger_log, prefix_problems, scores_prefix
-from harness.turn_printer import print_updates
-from harness.file_session import parse_requests, pipeline_log
+from harness.coding.grade import grade
+from harness.coding.loop import (
+    agent_options,
+    decode_ready,
+    ledger_log,
+    prefix_problems,
+    reasoning_trace_problems,
+    scores_prefix,
+)
 from harness.coding.session import REQUIRED_TOOLS, session_for
 from harness.coding.workspace import PROMPT, dispatch, locate, prepare_workspace
+from harness.file_session import parse_requests, pipeline_log
+from harness.turn_printer import print_updates
 
 _MODULE = "def collect(before, after):\n    return after - before\n"
+
+
+def test_a_skipped_thinking_trace_fails_the_run() -> None:
+    assert reasoning_trace_problems([]) == ["a thinking turn returned no reasoning"]
+    assert reasoning_trace_problems([4, 0, 1]) == [
+        "request 2 returned no reasoning",
+        "request 3 reasoning was not streamed",
+    ]
+    assert reasoning_trace_problems([2, 8]) == []
 
 
 def test_pipeline_log_drops_other_models() -> None:

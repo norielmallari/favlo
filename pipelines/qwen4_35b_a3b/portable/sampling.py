@@ -1,4 +1,10 @@
-"""Sampler card for Qwen4-35B-A3B. Numbers are this model's card."""
+"""Sampler card for Qwen4-35B-A3B.
+
+The checkpoint card's thinking draw is temperature 1.0, top-p 0.95, top-k 20,
+presence penalty 0. The non-thinking draw is temperature 0.7, top-p 0.8,
+top-k 20, presence penalty 1.5. That card's min-p 0 and repetition penalty 1
+are the unset values, so this draw does not apply a second penalty.
+"""
 
 from __future__ import annotations
 

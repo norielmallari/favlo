@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 
 from favlo.reply import MemoryReply
+from qwen4_35b_a3b.portable.chat import named_effort
 from qwen4_35b_a3b.portable.codec import (
     NGRAM_STRIDE,
     quantize_rows,
@@ -26,7 +27,8 @@ from qwen4_35b_a3b.portable.context import (
 from qwen4_35b_a3b.portable.layout import RowCache, coalesce_rows, pread_into, pread_rows, read_rows
 from qwen4_35b_a3b.portable.prefix import pack_planes, unpack_planes
 from qwen4_35b_a3b.portable.quantize import fp8_expert_count
-from qwen4_35b_a3b.portable.stream import Live, growth
+from qwen4_35b_a3b.portable.sampling import VARIANTS
+from qwen4_35b_a3b.portable.stream import Live, growth, suppress_trace, trace_open
 
 
 def test_fp4_roundtrip_exact_magnitudes() -> None:
@@ -141,6 +143,38 @@ def test_stream_sends_text_then_tool_fragments() -> None:
     done = reply.events[-1]
     assert done["type"] == "response.completed"
     assert reply.sent == [b"data: [DONE]\n\n"]
+
+
+def test_effort_names_are_the_card_levels() -> None:
+    assert named_effort("xhigh") == "xhigh"
+    assert named_effort("high") == "high"
+    assert named_effort("low") == "low"
+    assert named_effort("off") == "off"
+    assert named_effort("none") == "off"
+    assert named_effort("minimal") == "low"
+    assert named_effort("medium") == "high"
+    assert named_effort("max") == "xhigh"
+    assert named_effort("other") == "high"
+    thinking = VARIANTS["thinking"]
+    instruct = VARIANTS["instruct"]
+    assert thinking["temperature"] == 1.0
+    assert thinking["top_p"] == 0.95
+    assert thinking["top_k"] == 20
+    assert thinking["presence_penalty"] == 0.0
+    assert instruct["temperature"] == 0.7
+    assert instruct["top_p"] == 0.8
+    assert instruct["top_k"] == 20
+    assert instruct["presence_penalty"] == 1.5
+
+
+def test_thinking_stays_open_until_reasoning_text() -> None:
+    assert trace_open("")
+    assert trace_open("\n")
+    assert trace_open("</thi")
+    assert not trace_open("read the file")
+    assert suppress_trace("", 0)
+    assert suppress_trace("read the file", 3)
+    assert not suppress_trace("read the file", 8)
 
 
 def test_stream_sends_reasoning_before_the_reply() -> None:

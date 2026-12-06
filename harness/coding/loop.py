@@ -374,8 +374,8 @@ async def _run(
         printer.close()
         if vision is not None and chat is not None:
             await _describe(agent, client, vision, options, chat, printer, problems)
-        if request.enable_thinking and _reasoning_not_streamed(printer.reasoning_counts):
-            problems.append("reasoning was not streamed")
+        if request.enable_thinking:
+            problems.extend(reasoning_trace_problems(printer.reasoning_counts))
         recorded = getattr(client, "turn_usage", None)
         if not isinstance(recorded, list):
             return []
@@ -384,14 +384,21 @@ async def _run(
         await close_chat_client(client)
 
 
-def _reasoning_not_streamed(counts: list[int]) -> bool:
-    """True when thinking text never arrived, or a turn's trace arrived in one delta.
+def reasoning_trace_problems(counts: list[int]) -> list[str]:
+    """Problems when a thinking turn skipped the trace or sent it as one delta.
 
-    A tool turn that emits no reasoning is the model skipping the trace. A turn
-    that does emit it must show more than one delta before the reply.
+    Every model call, including a tool call, must stream reasoning as more
+    than one delta.
     """
-    sent = [count for count in counts if count]
-    return not sent or any(count < 2 for count in sent)
+    if not counts:
+        return ["a thinking turn returned no reasoning"]
+    problems: list[str] = []
+    for index, count in enumerate(counts, start=1):
+        if count <= 0:
+            problems.append(f"request {index} returned no reasoning")
+        elif count < 2:
+            problems.append(f"request {index} reasoning was not streamed")
+    return problems
 
 
 def decode_ready(requests: list[RequestRate]) -> bool:
