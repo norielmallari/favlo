@@ -379,6 +379,22 @@ def test_a_later_turn_prints_when_the_response_id_stays() -> None:
     assert text.index("--- request 2 reply ---") < text.index("done")
 
 
+def test_a_replace_does_not_print_the_stream_again() -> None:
+    updates = [
+        _update(Content.from_text_reasoning(text="Need ", merge_mode="append")),
+        _update(Content.from_text_reasoning(text="the file", merge_mode="append")),
+        _update(Content.from_text_reasoning(text="Need the file", merge_mode="replace")),
+        _update(Content.from_text(text="ok", merge_mode="append")),
+        _update(Content.from_text(text="ok", merge_mode="replace")),
+        _update(finish_reason="stop"),
+    ]
+    sink = StringIO()
+    print_updates(updates, sink)
+    text = sink.getvalue()
+    assert text.count("Need the file") == 1
+    assert text.count("ok") == 1
+
+
 def test_reasoning_without_a_reply_keeps_an_empty_reply_section() -> None:
     updates = [
         _update(Content.from_text_reasoning(text="draft reply stays here")),

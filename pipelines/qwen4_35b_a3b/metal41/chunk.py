@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import array
 import ctypes
+import threading
 
 import Metal
 
@@ -62,18 +63,30 @@ class _Work:
         self.ngram = alloc(rows * 16 * 132)
 
 
-def prefill_ids(engine, ids: list[int], progress) -> None:
-    """Run ``ids`` through every layer. Logits are projected for the last token."""
+def prefill_ids(engine, ids: list[int], progress, start: int = 0) -> None:
+    """Run ``ids`` through every layer, continuing at ``start``.
+
+    Logits are projected for the last token. ``start`` is a prefix already
+    applied on the device.
+    """
     if not ids:
+        engine.kv_len = start
         return
     _workspace(engine)
     total = len(ids)
     cursor = 0
     while cursor < total:
         count = min(CHUNK, total - cursor)
-        _chunk(engine, ids[cursor : cursor + count], cursor, total, progress)
+        _chunk(
+            engine,
+            ids[cursor : cursor + count],
+            start + cursor,
+            start + total,
+            progress,
+            start,
+        )
         cursor += count
-    engine.kv_len = total
+    engine.kv_len = start + total
 
 
 def _workspace(engine) -> None:
@@ -82,15 +95,18 @@ def _workspace(engine) -> None:
     engine.chunk = _Work(lambda nbytes: engine._buf(nbytes))
 
 
-def _chunk(engine, ids: list[int], pos0: int, total: int, progress) -> None:
+def _chunk(engine, ids: list[int], pos0: int, total: int, progress, origin: int = 0) -> None:
     count = len(ids)
     work = engine.chunk
+    ngram = _ngram_start(engine, ids)
     _embed(engine, work, ids, pos0)
     for layer in range(40):
         if layer == 1:
-            _ngram(engine, work, ids)
-        engine._begin()
+            _ngram_join(engine, work, ngram)
+        _open(engine)
         prefix = f"model.language_model.layers.{layer}."
+        if layer == 1:
+            _ngram_apply(engine, work, count)
         _mix(engine, work, prefix + "attn_hyper_connection.", count)
         if layer % 4 == 3:
             _attention(engine, work, prefix, layer // 4, count, pos0)
@@ -99,17 +115,18 @@ def _chunk(engine, ids: list[int], pos0: int, total: int, progress) -> None:
         _inject(engine, work, prefix + "attn_hyper_connection.", count)
         _mix(engine, work, prefix + "mlp_hyper_connection.", count)
         _route(engine, work, prefix, count)
-        _commit(engine)
         _experts(engine, work, prefix, layer, count)
+        _submit(engine)
         if progress is not None:
-            progress(pos0 + count * (layer + 1) // 40)
+            progress(pos0 - origin + count * (layer + 1) // 40)
     if pos0 + count == total:
-        engine._begin()
+        _open(engine)
         engine._copy((work.streams, (count - 1) * _STREAM * 2), engine.streams, _STREAM)
         engine._head()
-        _commit(engine)
+        _submit(engine)
+    _drain(engine)
     if progress is not None:
-        progress(pos0 + count)
+        progress(pos0 - origin + count)
 
 
 def ngram_rows(table: dict, token: int, previous: int, older: int) -> list[int]:
@@ -130,7 +147,7 @@ def _embed(engine, work: _Work, ids: list[int], pos0: int) -> None:
     weights.store(work.ids, 0, array.array("I", ids).tobytes())
     table, offset, shape = engine.weight("model.language_model.embed_tokens.weight")
     width = int(shape[1])
-    engine._begin()
+    _open(engine)
     _dispatch(
         engine,
         "embed_rows",
@@ -160,8 +177,7 @@ def _embed(engine, work: _Work, ids: list[int], pos0: int) -> None:
             weights.store(work.streams, at, row)
 
 
-def _ngram(engine, work: _Work, ids: list[int]) -> None:
-    count = len(ids)
+def _ngram_start(engine, ids: list[int]):
     prior = int(engine.past[-1])
     aged = int(engine.past[-2])
     rows: list[int] = []
@@ -169,13 +185,25 @@ def _ngram(engine, work: _Work, ids: list[int]) -> None:
         rows.extend(ngram_rows(engine.hash, int(token), prior, aged))
         aged = prior
         prior = int(token)
-    raw = bytearray(count * 16 * 132)
-    pread_exact(engine.record.ngram_fd, rows, memoryview(raw))
-    weights.store(work.ngram, 0, raw)
+    raw = bytearray(len(ids) * 16 * 132)
     engine.tokens.extend(int(token) for token in ids)
+    worker = threading.Thread(
+        target=pread_exact,
+        args=(engine.record.ngram_fd, rows, memoryview(raw)),
+    )
+    worker.start()
+    return worker, raw, aged, prior
+
+
+def _ngram_join(engine, work: _Work, started) -> None:
+    worker, raw, aged, prior = started
+    worker.join()
+    weights.store(work.ngram, 0, raw)
     engine.past = [aged, prior]
+
+
+def _ngram_apply(engine, work: _Work, count: int) -> None:
     prefix = "model.language_model.layers.1.ple."
-    engine._begin()
     engine._ngram_restore(work.ngram, work.embed, count)
     _dense(engine, work.embed, prefix + "value_proj.weight", count, work.z)
     _dense(engine, work.embed, prefix + "key_proj.weight", count, work.qkv)
@@ -186,7 +214,6 @@ def _ngram(engine, work: _Work, ids: list[int]) -> None:
     engine._streams_norm(work.qkv, prefix + "norm_conv.weight", work.mixgate, count)
     engine._ple_conv_span(work.mixgate, prefix + "conv1d.weight", work.qkv, count)
     engine._add_count(work.streams, work.qkv, count * _STREAM, 1.0)
-    _commit(engine)
 
 
 def _mix(engine, work: _Work, prefix: str, count: int) -> None:
@@ -380,103 +407,61 @@ def _bin_routes(engine, work: _Work, count: int) -> None:
 
 
 def _experts(engine, work: _Work, prefix: str, layer: int, count: int) -> None:
-    counts = array.array("I")
-    bases = array.array("I")
-    gather = array.array("I")
-    order = array.array("I")
-    counts.frombytes(weights.load(work.route_counts, 0, 256 * 4))
-    raw = weights.load(work.bins, 0, 769 * 4)
-    bases.frombytes(raw[: 256 * 4])
-    gather.frombytes(raw[256 * 4 : 512 * 4])
-    nused = int.from_bytes(raw[768 * 4 : 769 * 4], "little")
-    order.frombytes(raw[512 * 4 : 512 * 4 + nused * 4])
-    engine._begin()
+    _groups(
+        engine,
+        "gather_routed",
+        (work.hidden, work.index, work.gather, work.bins, work.route_counts),
+        (),
+        256,
+        256,
+    )
+    _groups(
+        engine,
+        "routed_gate",
+        (
+            work.gather,
+            engine.record.experts,
+            engine.table,
+            (engine.table, engine._widths_at),
+            work.bins,
+            work.route_counts,
+            work.expert,
+            work.mid,
+        ),
+        (layer,),
+        4,
+        128,
+        512,
+    )
+    _groups(
+        engine,
+        "routed_down",
+        (
+            engine.record.experts,
+            engine.table,
+            (engine.table, engine._widths_at),
+            work.bins,
+            work.route_counts,
+            work.expert,
+            work.mid,
+        ),
+        (layer,),
+        16,
+        128,
+        512,
+    )
     engine._threads("zero_f32", (work.f32,), count * _HIDDEN)
-    for expert in order:
-        nrows = counts[expert]
-        src_row = gather[expert]
-        out_row = bases[expert]
-        _groups(
-            engine,
-            "gather_f16",
-            (
-                work.hidden,
-                (work.index, out_row * 4),
-                (work.gather, src_row * _HIDDEN * 2),
-            ),
-            (_HIDDEN,),
-            nrows,
-            256,
-        )
-        _expert(engine, work, layer, expert, src_row, out_row, nrows)
+    _groups(
+        engine,
+        "routed_scatter",
+        (work.expert, work.f32, work.index, work.scale, work.bins, work.route_counts),
+        (),
+        8,
+        128,
+    )
     engine._threads("cast_f32_f16", (work.f32, work.acc), count * _HIDDEN)
     _shared(engine, work, prefix + "mlp.", count)
     _inject(engine, work, prefix + "mlp_hyper_connection.", count)
-    _commit(engine)
-
-
-def _expert(
-    engine,
-    work: _Work,
-    layer: int,
-    expert: int,
-    src_row: int,
-    out_row: int,
-    nrows: int,
-) -> None:
-    slot = layer * 256 + expert
-    bits = int(engine.widths[slot])
-    kind = "matmul_fp8" if bits == 8 else "matmul_fp4"
-    gate_data = 2_097_152 if bits == 8 else 1_048_576
-    down_data = 1_048_576 if bits == 8 else 524_288
-    base = int(engine.offsets[slot])
-    image = engine.record.experts
-    gate_out = out_row * 1024 * 4
-    down_out = out_row * _HIDDEN * 4
-    mid_at = out_row * 512 * 2
-    _quant(
-        engine,
-        kind,
-        (work.gather, src_row * _HIDDEN * 2),
-        (image, base),
-        (image, base + gate_data),
-        nrows,
-        1024,
-        _HIDDEN,
-        (work.expert, gate_out),
-    )
-    _dispatch(
-        engine,
-        "swiglu_rows",
-        ((work.expert, gate_out), (work.mid, mid_at)),
-        (nrows,),
-        nrows * 512,
-    )
-    down_at = base + gate_data + 65_536
-    _quant(
-        engine,
-        kind,
-        (work.mid, mid_at),
-        (image, down_at),
-        (image, down_at + down_data),
-        nrows,
-        _HIDDEN,
-        512,
-        (work.expert, down_out),
-    )
-    _dispatch(
-        engine,
-        "scatter_f32",
-        (
-            work.f32,
-            (work.expert, down_out),
-            (work.index, out_row * 4),
-            (work.scale, out_row * 4),
-        ),
-        (nrows, _HIDDEN),
-        _HIDDEN,
-        nrows,
-    )
 
 
 def _shared(engine, work: _Work, prefix: str, count: int) -> None:
@@ -543,26 +528,6 @@ def _dense(engine, src, name: str, rows: int, dst) -> None:
     )
 
 
-def _quant(engine, kind: str, src, weight, scale, rows: int, cols: int, inner: int, dst) -> None:
-    stride = ((cols + 127) // 128) * 128
-    engine.lib.matmul(
-        engine.encoder,
-        kind,
-        src,
-        weight,
-        dst,
-        rows,
-        cols,
-        inner,
-        scale=scale,
-        out_stride=stride,
-        held=engine.held,
-    )
-    if stride != cols:
-        message = f"{kind} stride {stride} does not match {cols}"
-        raise RuntimeError(message)
-
-
 def _element(engine, name: str, buffers, count: int, extra: float | None) -> None:
     encoder = engine.encoder
     encoder.setComputePipelineState_(engine.lib.pipelines[name])
@@ -608,12 +573,48 @@ def _bind(engine, name: str, buffers, uniforms) -> None:
 
 
 def _commit(engine) -> None:
+    _submit(engine)
+    _drain(engine)
+
+
+def _open(engine) -> None:
+    engine._begin()
+    fence = getattr(engine, "layer_fence", None)
+    if fence is not None:
+        engine.encoder.waitForFence_(fence)
+        engine.held.append(fence)
+
+
+def _submit(engine) -> None:
+    fence = engine.lib.device.newFence()
+    engine.held.append(fence)
+    engine.encoder.updateFence_(fence)
     engine.encoder.endEncoding()
     engine.command.commit()
-    engine.command.waitUntilCompleted()
-    engine.held.clear()
+    inflight = getattr(engine, "inflight", None)
+    if inflight is None:
+        inflight = []
+        engine.inflight = inflight
+    inflight.append((engine.command, engine.held))
+    engine.held = []
     engine.encoder = None
     engine.command = None
+    engine.layer_fence = fence
+
+
+def _drain(engine) -> None:
+    inflight = getattr(engine, "inflight", None)
+    engine.layer_fence = None
+    if not inflight:
+        return
+    for command, held in inflight:
+        command.waitUntilCompleted()
+        status = int(command.status())
+        if status != 4:
+            message = f"prefill command status {status} {command.error()}"
+            raise RuntimeError(message)
+        del held
+    inflight.clear()
 
 
 def _size(width: int, height: int = 1):

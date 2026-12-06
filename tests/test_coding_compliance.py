@@ -106,6 +106,7 @@ def test_a_thinking_stream_shows_the_tool_name_then_the_arguments() -> None:
         saw_reasoning=True,
         name="locker",
         pieces=['{"code": "pebble-7"', "}", '{"code": "pebble-7"}'],
+        reasoning_deltas=2,
     )
     assert held == []
     late = tool_stream_problems(
@@ -115,6 +116,13 @@ def test_a_thinking_stream_shows_the_tool_name_then_the_arguments() -> None:
     )
     assert any("reasoning" in item for item in late)
     assert any("one piece" in item for item in late)
+    once = tool_stream_problems(
+        saw_reasoning=True,
+        name="locker",
+        pieces=['{"code": "pebble-7"', "}"],
+        reasoning_deltas=1,
+    )
+    assert any("not streamed" in item for item in once)
 
 
 def test_a_raw_responses_stream_needs_more_than_one_piece() -> None:

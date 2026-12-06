@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import shutil
 import sys
-import time
 from pathlib import Path
 from typing import Any
 
@@ -14,7 +13,7 @@ from harness.benchmarks.serve import Request, Server
 from harness.coding.agent_tools import coding_tools
 from harness.coding.session import session_for
 from harness.coding.workspace import PROMPT, prepare_workspace
-from harness.file_session import RequestRate, parse_requests, pipeline_log
+from harness.file_session import RequestRate
 from harness.turn_printer import TurnPrinter
 
 # One model call per tool step, then status polls, then a stop.
@@ -243,7 +242,7 @@ def coding_prefix_holds(
     That turn may be a cold prompt, a disk load, or a resident hit. A later
     disk load may rewind to an earlier boundary when thinking is dropped.
     """
-    from harness.file_session import _applied, _cold_start, _extends, _stored_load
+    from harness.file_session import _cold_start, _extends, _stored_load
 
     if not requests:
         return False
@@ -291,13 +290,14 @@ def run_session(
     vision: bytes | None = None,
     store: bool = False,
     preserve_thinking: bool = False,
-) -> tuple[list[str], list[str]]:
-    """Let the agent use the tools. Return the calls that succeeded and any problems."""
+) -> tuple[list[str], list[str], list[dict[str, Any]]]:
+    """Let the agent use the tools. Return the calls, the problems, and each turn's usage."""
     prepare_workspace(workspace)
     session = session_for(workspace)
     problems: list[str] = []
+    records: list[dict[str, Any]] = []
     try:
-        asyncio.run(
+        records = asyncio.run(
             _run(
                 server,
                 model,
@@ -311,12 +311,14 @@ def run_session(
                 problems=problems,
             )
         )
-        text = ledger_log(pipeline_log(server.log.text(), model))
+        from harness.turn_usage import usage_log
+
+        text = ledger_log(usage_log(records))
         if vision is not None:
             from harness.coding.compliance import vision_problems
 
             problems.extend(vision_problems(text))
-        return list(session.calls), problems
+        return list(session.calls), problems, records
     finally:
         session.close()
 
@@ -333,7 +335,7 @@ async def _run(
     store: bool,
     preserve_thinking: bool,
     problems: list[str],
-) -> None:
+) -> list[dict[str, Any]]:
     from agent_framework import Agent
 
     from favlo.chat_client import close_chat_client, open_chat_client
@@ -368,17 +370,34 @@ async def _run(
         stream = agent.run(PROMPT, stream=True, session=chat, options=options)
         async for update in stream:
             printer.take(update)
+        await stream.get_final_response()
         printer.close()
         if vision is not None and chat is not None:
             await _describe(agent, client, vision, options, chat, printer, problems)
+        if request.enable_thinking and _reasoning_not_streamed(printer.reasoning_counts):
+            problems.append("reasoning was not streamed")
+        recorded = getattr(client, "turn_usage", None)
+        if not isinstance(recorded, list):
+            return []
+        return [item for item in recorded if isinstance(item, dict)]
     finally:
         await close_chat_client(client)
+
+
+def _reasoning_not_streamed(counts: list[int]) -> bool:
+    """True when thinking text never arrived, or a turn's trace arrived in one delta.
+
+    A tool turn that emits no reasoning is the model skipping the trace. A turn
+    that does emit it must show more than one delta before the reply.
+    """
+    sent = [count for count in counts if count]
+    return not sent or any(count < 2 for count in sent)
 
 
 def decode_ready(requests: list[RequestRate]) -> bool:
     """True when the finished request has its decode line.
 
-    A later request that has not logged prefill is another client still
+    A later request that has not reported prefill is another client still
     inside prefill. Its open row does not hold the restart.
     """
     if not requests:
@@ -386,22 +405,6 @@ def decode_ready(requests: list[RequestRate]) -> bool:
     if requests[-1].decode:
         return True
     return len(requests) >= 2 and bool(requests[-2].decode) and not requests[-1].prefill
-
-
-def _wait_latest_decode(server: Server, model: str, *, timeout: float = 30.0) -> None:
-    """Block until this model's finished request has a decode line in the log.
-
-    The prefix file is written before that line. Stopping earlier can drop the
-    decode telemetry the extension check needs for the applied token count.
-    Another pipeline's decode line does not count.
-    """
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if decode_ready(parse_requests(pipeline_log(server.log.text(), model))):
-            return
-        time.sleep(0.05)
-    message = "server log did not record decode before restart"
-    raise TimeoutError(message)
 
 
 async def _describe(

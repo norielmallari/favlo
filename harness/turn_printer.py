@@ -18,6 +18,9 @@ class TurnPrinter:
         self.saw_reply = False
         self.section = ""
         self.calls: list[dict[str, str]] = []
+        self._shown = {"reasoning": "", "reply": ""}
+        self._reasoning_deltas = 0
+        self.reasoning_counts: list[int] = []
 
     def take(self, update: Any) -> None:
         response_id = getattr(update, "response_id", None) or ""
@@ -27,12 +30,16 @@ class TurnPrinter:
             self._roll(response_id)
         role = getattr(update, "role", None)
         if role in (None, "assistant"):
-            reason = _reasoning(update)
-            if reason:
-                self._reasoning(reason)
-            text = getattr(update, "text", "")
-            if isinstance(text, str) and text:
-                self._reply(text)
+            for item in getattr(update, "contents", None) or []:
+                kind = getattr(item, "type", None)
+                if kind == "text_reasoning":
+                    fresh = self._fresh("reasoning", item)
+                    if fresh:
+                        self._reasoning(fresh)
+                elif kind == "text":
+                    fresh = self._fresh("reply", item)
+                    if fresh:
+                        self._reply(fresh)
         for item in getattr(update, "contents", None) or []:
             if getattr(item, "type", None) == "function_call":
                 self._call(item)
@@ -57,9 +64,28 @@ class TurnPrinter:
         self.saw_reply = False
         self.section = "reasoning"
         self.calls = []
+        self._shown = {"reasoning": "", "reply": ""}
+        self._reasoning_deltas = 0
         print(f"--- request {self.turn} reasoning ---", file=self.sink, flush=True)
 
+    def _fresh(self, kind: str, item: Any) -> str:
+        """Text not already printed. A replace carries the whole section."""
+        text = getattr(item, "text", "")
+        if not isinstance(text, str) or not text:
+            return ""
+        current = self._shown[kind]
+        if getattr(item, "merge_mode", None) == "replace":
+            self._shown[kind] = text
+            if text.startswith(current):
+                return text[len(current) :]
+            if current.startswith(text):
+                return ""
+            return text
+        self._shown[kind] = current + text
+        return text
+
     def _reasoning(self, text: str) -> None:
+        self._reasoning_deltas += 1
         if self.section != "reasoning":
             print(f"\n--- request {self.turn} reasoning ---", file=self.sink, flush=True)
             self.section = "reasoning"
@@ -92,6 +118,7 @@ class TurnPrinter:
     def _end(self) -> None:
         if self.ended:
             return
+        self.reasoning_counts.append(self._reasoning_deltas)
         self.ended = True
         if not self.saw_reply:
             print(f"\n--- request {self.turn} reply ---", file=self.sink, flush=True)

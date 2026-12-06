@@ -86,6 +86,10 @@ class Engine:
         self.sample_i = self._buf(256 * 4)
         self.command = None
         self.encoder = None
+        self.pipe_fence = None
+        self.pipe_hold: list = []
+        self.piped = False
+        self.sample_at = 0
         self.hash = record.manifest.get("hash") or {}
         self.vision_rows: dict[int, bytes] = {}
 
@@ -109,28 +113,51 @@ class Engine:
         ids: list[int],
         vision: dict[int, bytes] | None = None,
         progress=None,
+        *,
+        start: int = 0,
     ) -> None:
+        self._abandon_pipe()
         self.vision_rows = vision or {}
-        self.kv_len = 0
-        self.tokens = []
-        self.past = [_EOS, _EOS]
-        weights.zero(self.gdn, 0, weights.nbytes(self.gdn))
-        weights.zero(self.conv, 0, weights.nbytes(self.conv))
-        weights.zero(self.ple_hist, 0, weights.nbytes(self.ple_hist))
+        if start <= 0:
+            self.kv_len = 0
+            self.tokens = []
+            self.past = [_EOS, _EOS]
+            weights.zero(self.gdn, 0, weights.nbytes(self.gdn))
+            weights.zero(self.conv, 0, weights.nbytes(self.conv))
+            weights.zero(self.ple_hist, 0, weights.nbytes(self.ple_hist))
+            start = 0
         from qwen4_35b_a3b.metal41.chunk import prefill_ids
 
-        prefill_ids(self, ids, progress)
+        prefill_ids(self, ids, progress, start)
 
     def decode(self, token: int, sampler: dict) -> int:
         self._count(token)
-        self._forward(token, sampler)
-        return self._picked()
+        if not self.piped:
+            self._forward(token, sampler)
+            return self._picked()
+        self._begin()
+        self.encoder.waitForFence_(self.pipe_fence)
+        self.held.append(self.pipe_fence)
+        self._encode_sample(sampler)
+        return self._queue_next()
 
     def first(self, sampler: dict) -> int:
+        self._abandon_pipe()
         self._begin()
+        self.sample_at = self.kv_len
         self._encode_sample(sampler)
-        self._finish()
-        return self._picked()
+        return self._queue_next()
+
+    def _abandon_pipe(self) -> None:
+        fence = self.pipe_fence
+        self.pipe_fence = None
+        self.piped = False
+        if fence is not None:
+            self._begin()
+            self.encoder.waitForFence_(fence)
+            self.held.append(fence)
+            self._finish()
+        self.pipe_hold.clear()
 
     def _begin(self) -> None:
         self.command, self.encoder = self.lib.encode()
@@ -163,7 +190,76 @@ class Engine:
             self._forward_token(token, sampler)
 
     def _forward_token(self, token: int, sampler: dict) -> None:
+        self._run_token(token)
+        self._encode_sample(sampler)
+        self._finish()
+        self.past = [self.past[-1], int(token)]
+        self.kv_len += 1
+
+    def _queue_next(self) -> int:
+        """Commit the sample, queue the next token's first layer, then finish it."""
+        sample_fence = self.lib.device.newFence()
+        self.held.append(sample_fence)
+        self.encoder.updateFence_(sample_fence)
+        self.encoder.endEncoding()
+        sample = self.command
+        sample.commit()
+        self.pipe_hold.append((sample, self.held))
+        self.held = []
+        self._begin()
+        self.encoder.waitForFence_(sample_fence)
+        self.held.append(sample_fence)
+        self.sample_at = self.kv_len
+        self._load_embed()
+        self._layer(0)
+        sample.waitUntilCompleted()
+        picked = self._picked()
+        self.tokens.append(picked)
+        for layer in range(1, _LAYERS):
+            self._layer(layer)
+        self._head()
+        fence = self.lib.device.newFence()
+        self.held.append(fence)
+        self.encoder.updateFence_(fence)
+        self.encoder.endEncoding()
+        self.command.commit()
+        self.pipe_hold.append((self.command, self.held, fence))
+        self.pipe_fence = fence
+        self.piped = True
+        self.command = None
+        self.encoder = None
+        self.held = []
+        self.past = [self.past[-1], picked]
+        self.kv_len += 1
+        return picked
+
+    def _load_embed(self) -> None:
+        row = self.vision_rows.get(self.kv_len)
+        if row is not None:
+            weights.store(self.half, 0, row)
+        else:
+            self._embed_device()
+        self._threads("copy_f16", (self.half, self.streams), _HIDDEN)
+        for branch in range(1, 4):
+            self._threads(
+                "copy_f16",
+                ((self.half, 0), (self.streams, branch * _HIDDEN * 2)),
+                _HIDDEN,
+            )
+
+    def _embed_device(self) -> None:
+        table, offset, shape = self.weight("model.language_model.embed_tokens.weight")
+        encoder = self.encoder
+        encoder.setComputePipelineState_(self.lib.pipelines["embed_f16"])
+        bind(encoder, 0, table, offset)
+        bind(encoder, 1, self.picked)
+        bind(encoder, 2, self.half)
+        self.lib._uints(encoder, 3, (int(shape[1]), 1), self.held)
+        encoder.dispatchThreads_threadsPerThreadgroup_(_size(_HIDDEN), _size(256))
+
+    def _run_token(self, token: int) -> None:
         self.tokens.append(int(token))
+        self.sample_at = self.kv_len
         self._begin()
         row = self.vision_rows.get(self.kv_len)
         if row is not None:
@@ -180,10 +276,6 @@ class Engine:
         for layer in range(_LAYERS):
             self._layer(layer)
         self._head()
-        self._encode_sample(sampler)
-        self._finish()
-        self.past = [self.past[-1], int(token)]
-        self.kv_len += 1
 
     def _embed(self, token: int) -> None:
         table, offset, shape = self.weight("model.language_model.embed_tokens.weight")
@@ -907,7 +999,7 @@ class Engine:
             return
         top_k = min(max(int(sampler.get("top_k") or 20), 1), 32)
         top_p = float(sampler.get("top_p") or 1.0)
-        seed = (int(sampler.get("seed") or 1) + self.kv_len) & 0xFFFFFFFF
+        seed = (int(sampler.get("seed") or 1) + self.sample_at) & 0xFFFFFFFF
         self._nucleus(top_k, temperature, top_p, seed)
 
     def _presence(self, presence: float) -> None:

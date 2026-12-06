@@ -15,8 +15,9 @@ from qwen4_35b_a3b.portable.codec import (
     restore_rows,
 )
 from qwen4_35b_a3b.portable.layout import coalesce_rows, pread_into, pread_rows
+from qwen4_35b_a3b.portable.prefix import pack_planes, unpack_planes
 from qwen4_35b_a3b.portable.quantize import fp8_expert_count
-from qwen4_35b_a3b.portable.stream import Live
+from qwen4_35b_a3b.portable.stream import Live, growth
 
 
 def test_fp4_roundtrip_exact_magnitudes() -> None:
@@ -131,3 +132,58 @@ def test_stream_sends_text_then_tool_fragments() -> None:
     done = reply.events[-1]
     assert done["type"] == "response.completed"
     assert reply.sent == [b"data: [DONE]\n\n"]
+
+
+def test_stream_sends_reasoning_before_the_reply() -> None:
+    reply = MemoryReply("qwen4_35b_a3b")
+    live = Live(
+        reply,
+        model="qwen4_35b_a3b",
+        body={"stream": True},
+        search=None,
+        thinking=True,
+        tools=False,
+    )
+    live.open()
+    live.push("<think>\n")
+    live.push("plan ")
+    live.push("the step")
+    live.push("</think>\nCount")
+    reasoning = [
+        event["delta"]
+        for event in reply.events
+        if event["type"] == "response.reasoning_text.delta"
+    ]
+    text = [
+        event["delta"] for event in reply.events if event["type"] == "response.output_text.delta"
+    ]
+    assert reasoning == ["plan ", "the step"]
+    assert text == ["Count"]
+    reason_at = next(
+        index
+        for index, event in enumerate(reply.events)
+        if event["type"] == "response.reasoning_text.delta"
+    )
+    text_at = next(
+        index
+        for index, event in enumerate(reply.events)
+        if event["type"] == "response.output_text.delta"
+    )
+    assert reason_at < text_at
+    assert growth("plan", "plan the") == " the"
+    assert growth("planX", "plan the") == " the"
+
+
+def test_prefix_planes_keep_the_filled_positions() -> None:
+    count = 3
+    raw = bytearray(40 * 16384 * 512)
+    for plane in range(40):
+        start = plane * 16384 * 512
+        raw[start : start + count * 512] = bytes([plane + 1]) * (count * 512)
+        raw[start + count * 512] = 9
+    packed = pack_planes(bytes(raw), count)
+    restored = unpack_planes(packed, count)
+    for plane in range(40):
+        start = plane * 16384 * 512
+        assert restored[start : start + count * 512] == bytes([plane + 1]) * (count * 512)
+        assert restored[start + count * 512] == 0

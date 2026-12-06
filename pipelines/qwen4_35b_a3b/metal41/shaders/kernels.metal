@@ -2511,6 +2511,210 @@ kernel void route_fill(
     }
 }
 
+static void routed_fp8(
+    device half* activation,
+    device uchar* weights,
+    device uchar* scales,
+    device float* destination,
+    uint rows,
+    uint cols,
+    uint inner,
+    uint col,
+    uint tile)
+{
+    tensor<device half, dextents<int, 2>, tensor_inline> left(
+        activation, dextents<int, 2>(int(inner), int(rows)), array<int, 2>{1, int(inner)});
+    tensor<device metal_fp8_e4m3_format, dextents<int, 2>, tensor_inline, scales_plane> right(
+        weights,
+        dextents<int, 2>(int(inner), int(cols)),
+        array<int, 2>{1, int(inner)},
+        scales_plane(scales));
+    tensor<device float, dextents<int, 2>, tensor_inline> out(
+        destination, dextents<int, 2>(int(cols), int(rows)), array<int, 2>{1, int(cols)});
+    constexpr auto desc = matmul2d_descriptor(
+        32, 128, static_cast<int>(dynamic_extent), false, true, false);
+    matmul2d<desc, execution_simdgroups<4>> op;
+    auto tile_left = left.slice(0, int(tile) * 32);
+    auto tile_right = right.slice(0, int(col));
+    auto tile_out = out.slice(int(col), int(tile) * 32);
+    op.run(tile_left, tile_right, tile_out);
+}
+
+static void routed_fp4(
+    device half* activation,
+    device uchar* weights,
+    device uchar* scales,
+    device float* destination,
+    uint rows,
+    uint cols,
+    uint inner,
+    uint col,
+    uint tile)
+{
+    tensor<device half, dextents<int, 2>, tensor_inline> left(
+        activation, dextents<int, 2>(int(inner), int(rows)), array<int, 2>{1, int(inner)});
+    tensor<device metal_fp4_e2m1_format, dextents<int, 2>, tensor_inline, scales_plane> right(
+        weights,
+        dextents<int, 2>(int(inner), int(cols)),
+        array<int, 2>{1, int(inner)},
+        scales_plane(scales));
+    tensor<device float, dextents<int, 2>, tensor_inline> out(
+        destination, dextents<int, 2>(int(cols), int(rows)), array<int, 2>{1, int(cols)});
+    constexpr auto desc = matmul2d_descriptor(
+        32, 128, static_cast<int>(dynamic_extent), false, true, false);
+    matmul2d<desc, execution_simdgroups<4>> op;
+    auto tile_left = left.slice(0, int(tile) * 32);
+    auto tile_right = right.slice(0, int(col));
+    auto tile_out = out.slice(int(col), int(tile) * 32);
+    op.run(tile_left, tile_right, tile_out);
+}
+
+kernel void gather_routed(
+    device const half* hidden [[buffer(0)]],
+    device const uint* index [[buffer(1)]],
+    device half* gather [[buffer(2)]],
+    device const uint* packed [[buffer(3)]],
+    device const uint* counts [[buffer(4)]],
+    uint expert [[threadgroup_position_in_grid]],
+    uint lane [[thread_position_in_threadgroup]],
+    uint lanes [[threads_per_threadgroup]])
+{
+    if (expert >= 256u) {
+        return;
+    }
+    uint rows = counts[expert];
+    uint src = packed[256u + expert];
+    uint at = packed[expert];
+    for (uint row = 0u; row < rows; ++row) {
+        uint token = index[at + row];
+        for (uint col = lane; col < 2048u; col += lanes) {
+            gather[(src + row) * 2048u + col] = hidden[token * 2048u + col];
+        }
+    }
+}
+
+// Column tile in x, row tile in y. A group writes both halves of its swiglu slice.
+kernel void routed_gate(
+    device const half* gather [[buffer(0)]],
+    device uchar* images [[buffer(1)]],
+    device const ulong* bases [[buffer(2)]],
+    device const uchar* bits [[buffer(3)]],
+    device const uint* packed [[buffer(4)]],
+    device const uint* counts [[buffer(5)]],
+    device float* expert_out [[buffer(6)]],
+    device half* mid [[buffer(7)]],
+    constant uint& layer [[buffer(8)]],
+    uint lid [[thread_index_in_threadgroup]],
+    uint2 tgid [[threadgroup_position_in_grid]])
+{
+    uint nused = packed[768];
+    uint row_tile = tgid.y;
+    uint gate_col = tgid.x * 128u;
+    uint up_col = 512u + gate_col;
+    for (uint step = 0u; step < nused; ++step) {
+        uint expert = packed[512u + step];
+        uint count = counts[expert];
+        uint rows = (count + 31u) & ~31u;
+        bool live = row_tile < (rows >> 5u);
+        if (live) {
+            uint src = packed[256u + expert];
+            uint out_row = packed[expert];
+            ulong image = bases[layer * 256u + expert];
+            bool fp8 = bits[layer * 256u + expert] == 8u;
+            uint gate_span = fp8 ? 2097152u : 1048576u;
+            device uchar* gate = images + image;
+            device half* act = (device half*)(gather + src * 2048u);
+            device float* gated = expert_out + out_row * 1024u;
+            if (fp8) {
+                routed_fp8(
+                    act, gate, gate + gate_span, gated, rows, 1024u, 2048u, gate_col, row_tile);
+                routed_fp8(
+                    act, gate, gate + gate_span, gated, rows, 1024u, 2048u, up_col, row_tile);
+            } else {
+                routed_fp4(
+                    act, gate, gate + gate_span, gated, rows, 1024u, 2048u, gate_col, row_tile);
+                routed_fp4(
+                    act, gate, gate + gate_span, gated, rows, 1024u, 2048u, up_col, row_tile);
+            }
+            threadgroup_barrier(mem_flags::mem_device);
+            uint last = min((row_tile + 1u) * 32u, count);
+            for (uint row = row_tile * 32u; row < last; ++row) {
+                uint at = row * 1024u + gate_col + lid;
+                float left = gated[at];
+                float right = gated[row * 1024u + up_col + lid];
+                mid[(out_row + row) * 512u + gate_col + lid] =
+                    half((left / (1.0f + exp(-left))) * right);
+            }
+        }
+    }
+}
+
+kernel void routed_down(
+    device uchar* images [[buffer(0)]],
+    device const ulong* bases [[buffer(1)]],
+    device const uchar* bits [[buffer(2)]],
+    device const uint* packed [[buffer(3)]],
+    device const uint* counts [[buffer(4)]],
+    device float* expert_out [[buffer(5)]],
+    device const half* mid [[buffer(6)]],
+    constant uint& layer [[buffer(7)]],
+    uint2 tgid [[threadgroup_position_in_grid]])
+{
+    uint nused = packed[768];
+    uint row_tile = tgid.y;
+    uint col = tgid.x * 128u;
+    for (uint step = 0u; step < nused; ++step) {
+        uint expert = packed[512u + step];
+        uint count = counts[expert];
+        uint rows = (count + 31u) & ~31u;
+        if (row_tile >= (rows >> 5u)) {
+            continue;
+        }
+        uint out_row = packed[expert];
+        ulong image = bases[layer * 256u + expert];
+        bool fp8 = bits[layer * 256u + expert] == 8u;
+        uint gate_span = fp8 ? 2097152u : 1048576u;
+        uint down_span = fp8 ? 1048576u : 524288u;
+        device uchar* down = images + image + gate_span + 65536u;
+        device half* mid_rows = (device half*)(mid + out_row * 512u);
+        device float* down_rows = expert_out + out_row * 2048u;
+        if (fp8) {
+            routed_fp8(mid_rows, down, down + down_span, down_rows, rows, 2048u, 512u, col, row_tile);
+        } else {
+            routed_fp4(mid_rows, down, down + down_span, down_rows, rows, 2048u, 512u, col, row_tile);
+        }
+    }
+}
+
+// One column group walks the experts in first-seen order, so each sum stays stable.
+kernel void routed_scatter(
+    device const float* expert_out [[buffer(0)]],
+    device float* acc [[buffer(1)]],
+    device const uint* index [[buffer(2)]],
+    device const float* route_scale [[buffer(3)]],
+    device const uint* packed [[buffer(4)]],
+    device const uint* counts [[buffer(5)]],
+    uint lid [[thread_index_in_threadgroup]],
+    uint tg [[threadgroup_position_in_grid]])
+{
+    uint nused = packed[768];
+    for (uint step = 0u; step < nused; ++step) {
+        uint expert = packed[512u + step];
+        uint count = counts[expert];
+        uint out_row = packed[expert];
+        for (uint row = 0u; row < count; ++row) {
+            uint token = index[out_row + row];
+            float weight = route_scale[out_row + row];
+            for (uint col = lid; col < 256u; col += 128u) {
+                uint out_col = tg * 256u + col;
+                float value = acc[token * 2048u + out_col];
+                value += weight * expert_out[(out_row + row) * 2048u + out_col];
+                acc[token * 2048u + out_col] = value;
+            }
+        }
+    }
+}
+
 kernel void attend_combine(
     device const float* partial [[buffer(0)]],
     device half* destination [[buffer(1)]],

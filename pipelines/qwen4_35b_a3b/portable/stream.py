@@ -10,7 +10,23 @@ from favlo.responses import new_id, response_object, usage_object
 
 _TOOL_OPEN = "<tool_call>"
 _TOOL_CLOSE = "</tool_call>"
+_THINK_OPEN = "<think>"
 _THINK_CLOSE = "</think>"
+
+
+def growth(shown: str, safe: str) -> str:
+    """The suffix of ``safe`` that ``shown`` has not already sent.
+
+    A decode that is not a prefix still sends the characters that changed,
+    so one retokenized token does not hold the rest of the turn.
+    """
+    if safe.startswith(shown):
+        return safe[len(shown) :]
+    shared = 0
+    limit = min(len(shown), len(safe))
+    while shared < limit and shown[shared] == safe[shared]:
+        shared += 1
+    return safe[shared:]
 
 
 def held_suffix(text: str, marker: str) -> int:
@@ -41,6 +57,8 @@ class Live:
         self.search = search
         self.thinking = thinking
         self.tools = tools
+        self.cached = 0
+        self.loaded = False
         self.reasoning_id = new_id("rs_")
         self.message_id = new_id("msg_")
         self.response_id = new_id("resp_")
@@ -99,19 +117,38 @@ class Live:
             output,
             prompt_tokens,
             completion_tokens,
+            cached=self.cached,
+            loaded=self.loaded,
         )
         response["_chat_usage"] = {
             "prompt_tokens": prompt_tokens,
             "completion_tokens": completion_tokens,
             "total_tokens": prompt_tokens + completion_tokens,
-            "timings": _timings(prompt_tokens, prefill_seconds, decode_seconds, sampled_tokens),
+            "timings": _timings(
+                max(prompt_tokens - self.cached, 0),
+                prefill_seconds,
+                decode_seconds,
+                sampled_tokens,
+            ),
         }
         kind = "response.incomplete" if capped else "response.completed"
         self._event({"type": kind, "response": response})
         self.reply.done()
 
-    def _shell(self, status: str, output: list[dict], prompt: int = 0, completion: int = 0) -> dict:
-        usage = usage_object(prompt, completion, 0, 0)
+    def _shell(
+        self,
+        status: str,
+        output: list[dict],
+        prompt: int = 0,
+        completion: int = 0,
+        *,
+        cached: int = 0,
+        loaded: bool = False,
+    ) -> dict:
+        usage = usage_object(prompt, completion, cached, 0)
+        details = usage.get("input_tokens_details")
+        if loaded and isinstance(details, dict) and not details.get("prefix_load_tokens"):
+            details["prefix_load_tokens"] = cached
         return response_object(
             model=self.model,
             output=output,
@@ -418,6 +455,12 @@ class Live:
         return out
 
     def _push_reasoning(self) -> list[tuple[str, Any]]:
+        if not self.reasoning and _THINK_OPEN.startswith(self._held):
+            return []
+        if self._held.startswith(_THINK_OPEN):
+            self._held = self._held[len(_THINK_OPEN) :]
+            if self._held.startswith("\n"):
+                self._held = self._held[1:]
         end_at = self._held.find(_THINK_CLOSE)
         tool_at = self._held.find(_TOOL_OPEN) if self.tools else -1
         if tool_at >= 0 and (end_at < 0 or tool_at < end_at):

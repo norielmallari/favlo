@@ -143,7 +143,12 @@ def _chat_client_type() -> type:
             prompt_tokens: int | None = None
 
             def _parse_usage_from_openai(self, usage: Any) -> Any:
-                details = super()._parse_usage_from_openai(usage)
+                if _usage_int(getattr(usage, "input_tokens", None)) is None and _usage_int(
+                    getattr(usage, "prompt_tokens", None)
+                ) is not None:
+                    details = _chat_usage_details(usage)
+                else:
+                    details = super()._parse_usage_from_openai(usage)
                 cap = _usage_cap(usage)
                 if cap is not None:
                     self.max_prompt_tokens = cap
@@ -152,6 +157,13 @@ def _chat_client_type() -> type:
                     prompt = getattr(usage, "prompt_tokens", None)
                 if isinstance(prompt, int) and not isinstance(prompt, bool) and prompt > 0:
                     self.prompt_tokens = prompt
+                record = turn_record(usage)
+                if record is not None:
+                    turns = getattr(self, "turn_usage", None)
+                    if not isinstance(turns, list):
+                        self.turn_usage = []
+                        turns = self.turn_usage
+                    turns.append(record)
                 return _with_prompt_cap(details, usage)
 
         _CLIENT = FavloChatClient
@@ -185,6 +197,23 @@ def _window_type() -> type:
     return _WINDOW
 
 
+def _chat_usage_details(usage: Any) -> Any:
+    """Usage details for a chat-completions object. The framework parser reads Responses fields."""
+    from agent_framework import UsageDetails
+
+    prompt = _usage_int(getattr(usage, "prompt_tokens", None)) or 0
+    completion = _usage_int(getattr(usage, "completion_tokens", None)) or 0
+    details = UsageDetails(
+        input_token_count=prompt,
+        output_token_count=completion,
+        total_token_count=_usage_int(getattr(usage, "total_tokens", None)) or prompt + completion,
+    )
+    cached = _detail_int(getattr(usage, "prompt_tokens_details", None), {}, "cached_tokens")
+    if cached:
+        details["prompt/cached_tokens"] = cached
+    return details
+
+
 def _with_prompt_cap(details: Any, usage: Any) -> Any:
     cap = _usage_cap(usage)
     if cap is None:
@@ -195,6 +224,61 @@ def _with_prompt_cap(details: Any, usage: Any) -> Any:
         details = UsageDetails()
     details["max_prompt_tokens"] = cap
     return details
+
+
+def turn_record(usage: Any) -> dict[str, Any] | None:
+    """Prompt, cache, disk load, vision notes, and phase clocks from one usage object."""
+    prompt = _usage_int(getattr(usage, "input_tokens", None))
+    if prompt is None:
+        prompt = _usage_int(getattr(usage, "prompt_tokens", None))
+    if prompt is None:
+        return None
+    completion = _usage_int(getattr(usage, "output_tokens", None))
+    if completion is None:
+        completion = _usage_int(getattr(usage, "completion_tokens", None)) or 0
+    details = getattr(usage, "input_tokens_details", None)
+    if details is None:
+        details = getattr(usage, "prompt_tokens_details", None)
+    extra = getattr(usage, "model_extra", None)
+    if not isinstance(extra, dict):
+        extra = {}
+    vision = _extra_value(usage, extra, "vision")
+    timings = _extra_value(usage, extra, "timings")
+    if hasattr(timings, "model_dump"):
+        timings = timings.model_dump()
+    return {
+        "prompt_tokens": prompt,
+        "completion_tokens": completion,
+        "cached_tokens": _detail_int(details, extra, "cached_tokens"),
+        "prefix_load_tokens": _detail_int(details, extra, "prefix_load_tokens"),
+        "vision": vision if isinstance(vision, list) else [],
+        "timings": timings if isinstance(timings, dict) else {},
+    }
+
+
+def _extra_value(usage: Any, extra: dict[str, Any], name: str) -> Any:
+    value = getattr(usage, name, None)
+    if value is None:
+        value = extra.get(name)
+    return value
+
+
+def _detail_int(details: Any, extra: dict[str, Any], name: str) -> int:
+    value = _usage_int(getattr(details, name, None)) if details is not None else None
+    if value is None and details is not None:
+        nested = getattr(details, "model_extra", None)
+        if isinstance(nested, dict):
+            value = _usage_int(nested.get(name))
+    if value is None:
+        raw = extra.get(name)
+        value = _usage_int(raw)
+    return value or 0
+
+
+def _usage_int(value: Any) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value
 
 
 def _usage_cap(usage: Any) -> int | None:

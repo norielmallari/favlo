@@ -7,7 +7,13 @@ import re
 import time
 
 from favlo.console import format_rate
-from favlo.prefix import PrefixSession, PrefixStore, checkpoint_digest, default_prefix_dir
+from favlo.prefix import (
+    PrefixSession,
+    PrefixStore,
+    aim_session,
+    checkpoint_digest,
+    default_prefix_dir,
+)
 from favlo.responses import (
     function_tools,
     new_id,
@@ -18,8 +24,9 @@ from favlo.responses import (
 )
 from qwen4_35b_a3b.metal41.engine import Engine
 from qwen4_35b_a3b.portable.chat import Chat
+from qwen4_35b_a3b.portable.prefix import Adapter
 from qwen4_35b_a3b.portable.sampling import VARIANTS
-from qwen4_35b_a3b.portable.stream import Live, held_suffix
+from qwen4_35b_a3b.portable.stream import Live, growth, held_suffix
 from qwen4_35b_a3b.portable.vision import image_bytes, install
 
 _STOP = {248044, 248046}
@@ -40,30 +47,39 @@ def run_turn(reply, runtime, body: dict, selection, args) -> None:
     vision: dict[int, bytes] = {}
     if images:
         prompt, vision = install(engine, prompt, images, int(chat.ids["<|image_pad|>"]), console)
+    tag = getattr(runtime, "kv_cache", None)
     store = PrefixStore(
         default_prefix_dir(),
         model="qwen4_35b_a3b",
         digest=checkpoint_digest(runtime.record.root),
-        tag="half",
+        tag=tag if isinstance(tag, str) and tag else "half",
     )
-    session = PrefixSession(store, _Adapter(engine))
+    session = PrefixSession(store, Adapter(engine))
+    aim_session(session, budget=_budget(body), scratch=_scratch(body))
     cached = session.align(prompt)
+    loaded = bool(session.loaded)
     if console is not None:
         console.note("cache", hit=cached)
+        if loaded:
+            console.note("prefix_load", tokens=cached)
     sampler = _sampler(card, selection, body)
     if console is not None:
         console.note("prompt", tokens=len(prompt))
     started = time.perf_counter()
-    fresh = max(len(prompt), 1)
+    suffix = prompt[cached:]
+    fresh = max(len(suffix), 1)
     progress = None if console is None else console.begin("prefill", total=fresh)
     engine.prefill(
-        prompt,
+        suffix,
         vision,
         progress=None if progress is None else lambda done: console.count(progress, done),
+        start=cached,
     )
     prefill_seconds = max(time.perf_counter() - started, 1e-3)
     if progress is not None:
         console.end(progress, format_rate("prefill", fresh, prefill_seconds))
+    session.note(prompt)
+    _flush_prefix(session, console)
     limit = _limit(body)
     stops = _stops(body)
     model = str(getattr(selection, "requested_id", "") or "qwen4_35b_a3b")
@@ -77,6 +93,8 @@ def run_turn(reply, runtime, body: dict, selection, args) -> None:
             thinking=effort != "off",
             tools=_tools_enabled(body),
         )
+        live.cached = cached
+        live.loaded = loaded
         live.open()
     started = time.perf_counter()
     token = engine.first(sampler)
@@ -89,13 +107,13 @@ def run_turn(reply, runtime, body: dict, selection, args) -> None:
         if decoded.endswith("\ufffd"):
             decoded = decoded[:-1]
         safe = _visible(decoded, stops)
-        if live is not None and safe.startswith(shown) and len(safe) > len(shown):
+        piece = growth(shown, safe)
+        if live is not None and piece:
             try:
-                live.push(safe[len(shown) :])
+                live.push(piece)
             except OSError:
                 return
-        if safe.startswith(shown):
-            shown = safe
+        shown = safe
         if _hit_stop(decoded, stops):
             break
         if len(produced) >= limit:
@@ -108,10 +126,7 @@ def run_turn(reply, runtime, body: dict, selection, args) -> None:
         console.end(progress, format_rate("decode", len(produced), decode_seconds))
     tokens = produced
     session.note(prompt + tokens)
-    try:
-        session.flush()
-    except OSError:
-        pass
+    _flush_prefix(session, console)
     text = _trim_stops(chat.decode(tokens), stops)
     reasoning, answer, calls = _split(text)
     if not _tools_enabled(body):
@@ -144,6 +159,8 @@ def run_turn(reply, runtime, body: dict, selection, args) -> None:
         capped=capped,
         stream=bool(body.get("stream")),
         search=search,
+        cached=cached,
+        loaded=loaded,
     )
 
 
@@ -349,6 +366,8 @@ def _write(
     capped: bool,
     stream: bool,
     search: dict | None = None,
+    cached: int = 0,
+    loaded: bool = False,
 ) -> None:
     output: list[dict] = []
     if search is not None:
@@ -380,7 +399,7 @@ def _write(
     response = response_object(
         model=model,
         output=output,
-        usage=usage_object(prompt_tokens, completion_tokens, 0, 0),
+        usage=_usage(prompt_tokens, completion_tokens, cached, loaded),
         body=body,
         status="incomplete" if capped else "completed",
         incomplete="max_output_tokens" if capped else None,
@@ -391,8 +410,10 @@ def _write(
         "completion_tokens": completion_tokens,
         "total_tokens": prompt_tokens + completion_tokens,
         "timings": {
-            "prompt_n": prompt_tokens,
-            "prompt_per_second": prompt_tokens / prefill_seconds if prefill_seconds > 0 else 0.0,
+            "prompt_n": max(prompt_tokens - cached, 0),
+            "prompt_per_second": (
+                max(prompt_tokens - cached, 0) / prefill_seconds if prefill_seconds > 0 else 0.0
+            ),
             "predicted_n": sampled_tokens,
             "predicted_per_second": (
                 sampled_tokens / decode_seconds if decode_seconds > 0 and sampled_tokens else 0.0
@@ -545,22 +566,34 @@ def _write(
     reply.json(200, response)
 
 
-class _Adapter:
-    def __init__(self, engine: Engine) -> None:
-        self.engine = engine
+def _usage(prompt: int, completion: int, cached: int, loaded: bool) -> dict:
+    usage = usage_object(prompt, completion, cached, 0)
+    details = usage.get("input_tokens_details")
+    if loaded and isinstance(details, dict) and not details.get("prefix_load_tokens"):
+        details["prefix_load_tokens"] = cached
+    return usage
 
-    def capture(self):
-        from favlo.prefix import Region
 
-        return [Region("kv", b"")]
+def _flush_prefix(session, console) -> None:
+    try:
+        path = session.flush()
+    except OSError:
+        if console is not None:
+            console.note("prefix_store_failed", error="write failed")
+        return
+    if path is not None and console is not None:
+        console.note("prefix_store", tokens=len(session.tokens))
 
-    def install(self, header) -> bool:
-        del header
-        return False
 
-    def reset(self) -> None:
-        self.engine.kv_len = 0
+def _scratch(body: dict) -> str | None:
+    raw = body.get("favlo:prefix_scratch")
+    if isinstance(raw, str) and raw:
+        return raw
+    return None
 
-    def accept(self, header, prompt) -> bool:
-        del header, prompt
-        return False
+
+def _budget(body: dict) -> int | None:
+    raw = body.get("favlo:prefix_budget")
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        return None
+    return raw

@@ -14,9 +14,11 @@ After the ledger, the same listener runs the chat contract.
 Exit 0 means ``ledger.py`` ``collect`` returns 6, 0, and -6, and every
 contract check held. After that, two raw Responses calls with thinking off,
 stream on and stream off, must hold. A stream error fails the run. Which
-tools the model called is not part of that result. A prefix reload is
-``python -m harness.prefix``. This command does not unload the model to
-force that load, and a missing prefix line does not fail it.
+tools the model called is not part of that result. A later request must
+load a stored prefix. A cache miss after the first request fails the run.
+With ``--thinking on``, reasoning must arrive as more than one delta. A
+single final reasoning blob fails the run. A prefix reload is
+``python -m harness.prefix``.
 Each request's server prefill and decode lines are the thinking series. The
 harness reuses ``127.0.0.1:8129``.
 
@@ -34,21 +36,21 @@ from __future__ import annotations
 import argparse
 import asyncio
 import sys
-import time
 from pathlib import Path
 
-from harness.benchmarks.serve import Request, Server
+from harness.benchmarks.serve import Request, Server, listed_kv
 from harness.coding.compliance import run_contract, run_raw_responses
 from harness.coding.grade import grade
-from harness.coding.loop import ledger_log, reset_coding_prefix, run_session
-from harness.file_session import (
-    format_request,
-    format_summary,
-    parse_requests,
-    pipeline_log,
-    printed_requests,
+from harness.coding.loop import (
+    ledger_log,
+    prefix_problems,
+    reset_coding_prefix,
+    run_session,
+    scores_prefix,
 )
+from harness.file_session import format_request, format_summary, parse_requests, printed_requests
 from harness.image_attachment import HORSE
+from harness.turn_usage import usage_log
 
 _ROOT = Path(__file__).resolve().parents[2]
 
@@ -103,20 +105,19 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         vision = HORSE.read_bytes()
     server = Server(args.max_memory, pipeline=stem)
+    records: list[dict[str, object]] = []
     try:
         from favlo.auto_route import PUBLIC_ID, auto_map
-        from favlo.registry import resolve
 
+        server.start()
+        listed = args.model
         if stem == PUBLIC_ID:
             mapping = auto_map()
             coding = mapping.get("coding") if mapping else None
             if not isinstance(coding, str):
                 print("auto is not configured", flush=True)
                 return 1
-            selection = resolve(coding)
-        else:
-            selection = resolve(args.model)
-        server.start()
+            listed = coding
         vision_flag = "on" if args.vision else "off"
         store = args.store == "on"
         if vision is not None:
@@ -126,12 +127,12 @@ def main(argv: list[str] | None = None) -> int:
         preserve = args.preserve_thinking == "on"
         reset_coding_prefix()
         print(
-            f"kv {selection.kv_cache} mtp {args.mtp} depth {args.mtp_depth} "
+            f"kv {listed_kv(server.port, listed)} mtp {args.mtp} depth {args.mtp_depth} "
             f"thinking {args.thinking} vision {vision_flag} store {args.store} "
             f"preserve {args.preserve_thinking}",
             flush=True,
         )
-        _, problems = run_session(
+        _, problems, records = run_session(
             server,
             stem,
             Request(enable_thinking=args.thinking == "on"),
@@ -142,7 +143,9 @@ def main(argv: list[str] | None = None) -> int:
             store=store,
             preserve_thinking=preserve,
         )
-        _print_rates(server.log, stem)
+        requests = _print_rates(records)
+        if scores_prefix(stem):
+            problems.extend(prefix_problems(requests, preserve_thinking=preserve))
         base_url = f"http://127.0.0.1:{server.port}/v1"
         problems.extend(asyncio.run(run_contract(base_url, stem, store=store)))
         if not problems:
@@ -162,21 +165,13 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
-def _print_rates(log: object, model: str) -> None:
-    """Print this model's requests once the decode line is in the followed log."""
-    text = getattr(log, "text", None)
-    if not callable(text):
-        return
-    deadline = time.monotonic() + 2
-    requests = printed_requests(parse_requests(ledger_log(pipeline_log(text(), model))))
-    while time.monotonic() < deadline:
-        requests = printed_requests(parse_requests(ledger_log(pipeline_log(text(), model))))
-        if requests and requests[-1].decode:
-            break
-        time.sleep(0.05)
+def _print_rates(records: list[dict[str, object]]):
+    """Print each turn from the usage the listener returned."""
+    requests = printed_requests(parse_requests(ledger_log(usage_log(records))))
     for index, request in enumerate(requests, start=1):
         print(format_request(index, request), flush=True)
     print(format_summary(requests, 0), flush=True)
+    return requests
 
 
 if __name__ == "__main__":

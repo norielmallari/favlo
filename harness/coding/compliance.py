@@ -232,15 +232,19 @@ def tool_stream_problems(
     saw_reasoning: bool,
     name: str,
     pieces: list[str],
+    reasoning_deltas: int = 0,
 ) -> list[str]:
     """Problems when a thinking stream does not show the call being built.
 
-    Reasoning comes first. The first argument piece is not the finished object.
-    Later pieces complete that object, and it carries the locker code.
+    Reasoning comes first, as more than one delta. The first argument piece is
+    not the finished object. Later pieces complete that object, and it carries
+    the locker code.
     """
     problems: list[str] = []
     if not saw_reasoning:
         problems.append("the stream returned no reasoning before the tool call")
+    elif reasoning_deltas < 2:
+        problems.append("reasoning was not streamed")
     if name != "locker":
         problems.append(f"streamed tool {name!r}")
     first = pieces[0] if pieces else ""
@@ -733,6 +737,7 @@ async def run_tool_stream(base_url: str, model: str, *, store: bool) -> list[str
     )
     session = agent.create_session()
     saw_reasoning = False
+    reasoning_deltas = 0
     name = ""
     pieces: list[str] = []
     prompt = f"Think in one sentence, then call locker with code {CODE}."
@@ -742,6 +747,7 @@ async def run_tool_stream(base_url: str, model: str, *, store: bool) -> list[str
             if _stream_reasoning(update):
                 if not name:
                     saw_reasoning = True
+                    reasoning_deltas += 1
             for part in getattr(update, "contents", None) or []:
                 if getattr(part, "type", None) != "function_call":
                     continue
@@ -764,6 +770,7 @@ async def run_tool_stream(base_url: str, model: str, *, store: bool) -> list[str
         saw_reasoning=saw_reasoning,
         name=name,
         pieces=pieces,
+        reasoning_deltas=reasoning_deltas,
     )
 
 
