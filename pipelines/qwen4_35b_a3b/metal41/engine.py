@@ -1134,8 +1134,6 @@ class Engine:
         bind(encoder, 2, self.floats)
         self.lib._uints(encoder, 3, (tokens, slot, self.ctx, span), self.held)
         encoder.dispatchThreadgroups_threadsPerThreadgroup_(_size(splits, 2), _size(256))
-        self._handoff()
-        encoder = self.encoder
         encoder.setComputePipelineState_(self.lib.pipelines["attend_combine"])
         bind(encoder, 0, self.floats)
         bind(encoder, 1, self.half)

@@ -2307,8 +2307,8 @@ kernel void attend_split(
     uint kv = tgid.y;
     uint head = kv * 8u + sim;
     uint begin = split * span;
-    threadgroup half shared_k[256];
-    threadgroup half shared_v[256];
+    threadgroup half shared_k[2][8][256];
+    threadgroup half shared_v[2][8][256];
     if (begin >= tokens) {
         if (lane == 0u) {
             device float* row = partial + (split * 16u + head) * 258u;
@@ -2319,8 +2319,9 @@ kernel void attend_split(
     }
     device const half* q = query + head * 256u;
     float qreg[8];
+    uint qbase = lane * 8u;
     for (uint i = 0u; i < 8u; ++i) {
-        qreg[i] = float(q[lane * 8u + i]);
+        qreg[i] = float(q[qbase + i]);
     }
     float running_max = -INFINITY;
     float running_sum = 0.0f;
@@ -2328,30 +2329,68 @@ kernel void attend_split(
     uint key_slot = (slot * 4u + kv) * ctx;
     uint value_slot = (slot * 4u + 2u + kv) * ctx;
     uint end = min(tokens, begin + span);
-    for (uint step = begin; step < end; ++step) {
-        if (sim == 0u) {
-            device const half* ks = cache + (key_slot + step) * 256u;
-            device const half* vs = cache + (value_slot + step) * 256u;
-            for (uint i = 0u; i < 8u; ++i) {
-                shared_k[lane * 8u + i] = ks[lane * 8u + i];
-                shared_v[lane * 8u + i] = vs[lane * 8u + i];
+    uint step = begin;
+    uint phase = 0u;
+    uint held = min(8u, end - step);
+    if (sim == 0u) {
+        for (uint t = 0u; t < held; ++t) {
+            device const half* ks = cache + (key_slot + step + t) * 256u;
+            device const half* vs = cache + (value_slot + step + t) * 256u;
+            *(threadgroup half4*)(shared_k[0][t] + qbase) = *(device const half4*)(ks + qbase);
+            *(threadgroup half4*)(shared_k[0][t] + qbase + 4u) = *(device const half4*)(ks + qbase + 4u);
+            *(threadgroup half4*)(shared_v[0][t] + qbase) = *(device const half4*)(vs + qbase);
+            *(threadgroup half4*)(shared_v[0][t] + qbase + 4u) = *(device const half4*)(vs + qbase + 4u);
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    step += held;
+    while (held > 0u) {
+        uint next = 0u;
+        if (step < end) {
+            next = min(8u, end - step);
+            if (sim == 0u) {
+                uint dest = phase ^ 1u;
+                for (uint t = 0u; t < next; ++t) {
+                    device const half* ks = cache + (key_slot + step + t) * 256u;
+                    device const half* vs = cache + (value_slot + step + t) * 256u;
+                    *(threadgroup half4*)(shared_k[dest][t] + qbase) = *(device const half4*)(ks + qbase);
+                    *(threadgroup half4*)(shared_k[dest][t] + qbase + 4u) = *(device const half4*)(ks + qbase + 4u);
+                    *(threadgroup half4*)(shared_v[dest][t] + qbase) = *(device const half4*)(vs + qbase);
+                    *(threadgroup half4*)(shared_v[dest][t] + qbase + 4u) = *(device const half4*)(vs + qbase + 4u);
+                }
             }
         }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-        float partial_dot = 0.0f;
-        for (uint i = 0u; i < 8u; ++i) {
-            partial_dot += qreg[i] * float(shared_k[lane * 8u + i]);
+        for (uint t = 0u; t < held; ++t) {
+            half4 key0 = *(threadgroup half4*)(shared_k[phase][t] + qbase);
+            half4 key1 = *(threadgroup half4*)(shared_k[phase][t] + qbase + 4u);
+            float partial_dot = qreg[0] * float(key0[0]) + qreg[1] * float(key0[1]);
+            partial_dot += qreg[2] * float(key0[2]) + qreg[3] * float(key0[3]);
+            partial_dot += qreg[4] * float(key1[0]) + qreg[5] * float(key1[1]);
+            partial_dot += qreg[6] * float(key1[2]) + qreg[7] * float(key1[3]);
+            float score = simd_sum(partial_dot) * 0.0625f;
+            float next_max = max(running_max, score);
+            float rescale = exp(running_max - next_max);
+            float prob = exp(score - next_max);
+            running_sum = running_sum * rescale + prob;
+            half4 value0 = *(threadgroup half4*)(shared_v[phase][t] + qbase);
+            half4 value1 = *(threadgroup half4*)(shared_v[phase][t] + qbase + 4u);
+            outv[0] = outv[0] * rescale + prob * float(value0[0]);
+            outv[1] = outv[1] * rescale + prob * float(value0[1]);
+            outv[2] = outv[2] * rescale + prob * float(value0[2]);
+            outv[3] = outv[3] * rescale + prob * float(value0[3]);
+            outv[4] = outv[4] * rescale + prob * float(value1[0]);
+            outv[5] = outv[5] * rescale + prob * float(value1[1]);
+            outv[6] = outv[6] * rescale + prob * float(value1[2]);
+            outv[7] = outv[7] * rescale + prob * float(value1[3]);
+            running_max = next_max;
         }
-        float score = simd_sum(partial_dot) * 0.0625f;
-        float next = max(running_max, score);
-        float rescale = exp(running_max - next);
-        float prob = exp(score - next);
-        running_sum = running_sum * rescale + prob;
-        for (uint i = 0u; i < 8u; ++i) {
-            outv[i] = outv[i] * rescale + prob * float(shared_v[lane * 8u + i]);
-        }
-        running_max = next;
         threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (next == 0u) {
+            break;
+        }
+        phase ^= 1u;
+        step += next;
+        held = next;
     }
     device float* row = partial + (split * 16u + head) * 258u;
     if (lane == 0u) {
