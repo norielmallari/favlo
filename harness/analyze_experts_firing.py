@@ -103,13 +103,14 @@ def request_totals(path: Path, *, since: int | None = None) -> dict[str, float]:
 def widths_layout(path: Path) -> tuple[int, int, float]:
     """Layer count, expert count, and expected hits per token for a widths file.
 
-    Forty layers selecting 8 experts is 320. Inkling stores 24 layers and visits
+    Forty layers selecting 8 experts is 320. A widths file with one extra MTP
+    block still scores those 40 layers. Inkling stores 24 layers and visits
     48 of them, so eight experts a visit is 384.
     """
     if not path.is_file():
         return LAYERS, EXPERTS, float(LAYERS * TOP_K)
     size = path.stat().st_size
-    if size == LAYERS * EXPERTS:
+    if size == LAYERS * EXPERTS or size == (LAYERS + 1) * EXPERTS:
         return LAYERS, EXPERTS, float(LAYERS * TOP_K)
     if size == 24 * 128:
         return 24, 128, 384.0
@@ -122,6 +123,8 @@ def load_widths(path: Path, *, layers: int = LAYERS, experts: int = EXPERTS) -> 
     if not path.is_file():
         return np.full((layers, experts), FP4, dtype=np.uint8)
     widths = np.fromfile(path, dtype=np.uint8)
+    if widths.size == (layers + 1) * experts:
+        widths = widths[: layers * experts]
     if widths.size != layers * experts:
         message = f"widths.bin length {widths.size} is not {layers * experts}"
         raise ValueError(message)

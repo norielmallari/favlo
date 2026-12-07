@@ -121,6 +121,7 @@ _NAMES = (
     "vision_split_qkv",
     "vision_rope72",
     "vision_attend72",
+    "count_routes",
 )
 
 
@@ -153,8 +154,11 @@ class Library:
         self.queue = weights.make_queue()
 
     def encode(self):
-        command = self.queue.commandBuffer()
-        encoder = command.computeCommandEncoder()
+        import objc
+
+        command = weights.command_buffer(self.queue)
+        with objc.autorelease_pool():
+            encoder = command.computeCommandEncoder()
         return command, encoder
 
     def matmul(

@@ -126,6 +126,10 @@ def run_turn(reply, runtime, body: dict, selection, args) -> None:
         _arm_trace(sampler, chat, thinking, shown, len(produced))
         token = engine.decode(token, sampler)
     decode_seconds = max(time.perf_counter() - started, 1e-3)
+    runtime._cached_tokens = int(cached)
+    runtime._prefill_seconds = float(prefill_seconds)
+    runtime._decode_seconds = float(decode_seconds)
+    runtime._turn_done = True
     if console is not None:
         progress = console.begin("decode", total=len(produced))
         console.end(progress, format_rate("decode", len(produced), decode_seconds))
@@ -198,7 +202,7 @@ def _messages(body: dict) -> tuple[list[dict], list[dict] | None, list[bytes]]:
         if not message.get("reasoning") and message.get("reasoning_content"):
             message["reasoning"] = message["reasoning_content"]
         images.extend(_image_parts(message.get("content")))
-    tools = function_tools(body.get("tools")) if _tools_enabled(body) else []
+    tools = function_tools(body.get("tools"))
     return messages, tools or None, images
 
 

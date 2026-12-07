@@ -127,3 +127,17 @@ def test_report_text_is_stable(tmp_path: Path) -> None:
     loaded = load_widths(widths)
     assert loaded.shape == (LAYERS, EXPERTS)
     assert int(loaded[0, 0]) == FP8
+
+
+def test_widths_with_an_mtp_block_score_the_language_layers(tmp_path: Path) -> None:
+    from harness.analyze_experts_firing import widths_layout
+
+    path = tmp_path / "widths.bin"
+    plane = bytes([FP8]) * EXPERTS + bytes([FP4]) * ((LAYERS - 1) * EXPERTS) + bytes([8]) * EXPERTS
+    path.write_bytes(plane)
+    layers, experts, expected = widths_layout(path)
+    assert (layers, experts, expected) == (LAYERS, EXPERTS, float(LAYERS * 8))
+    loaded = load_widths(path)
+    assert loaded.shape == (LAYERS, EXPERTS)
+    assert int(loaded[0, 0]) == FP8
+    assert int(loaded[1, 0]) == FP4

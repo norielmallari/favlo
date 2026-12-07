@@ -3212,3 +3212,30 @@ kernel void vision_attend72(
     }
 }
 
+// Add one layer's router ids. Groups of ``width`` ids are ``stride`` uints apart.
+kernel void count_routes(
+    device const uint* ids [[buffer(0)]],
+    device atomic_uint* hist [[buffer(1)]],
+    device atomic_uint* tokens_out [[buffer(2)]],
+    constant uint& tokens [[buffer(3)]],
+    constant uint& stride [[buffer(4)]],
+    constant uint& width [[buffer(5)]],
+    constant uint& add_tokens [[buffer(6)]],
+    uint gid [[thread_position_in_grid]])
+{
+    if (gid == 0u && add_tokens != 0u) {
+        atomic_fetch_add_explicit(tokens_out, tokens, memory_order_relaxed);
+    }
+    uint n = tokens * width;
+    if (gid >= n) {
+        return;
+    }
+    uint token = gid / width;
+    uint slot = gid - token * width;
+    uint expert = ids[token * stride + slot];
+    if (expert >= 256u) {
+        return;
+    }
+    atomic_fetch_add_explicit(hist + expert, 1u, memory_order_relaxed);
+}
+

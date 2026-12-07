@@ -287,3 +287,93 @@ def test_cached_rows_are_not_read_again() -> None:
         if fd >= 0:
             os.close(fd)
         os.unlink(path)
+
+
+def test_tool_choice_none_keeps_the_tool_list_in_the_prompt() -> None:
+    from qwen4_35b_a3b.portable.turn import _messages, _tools_enabled
+
+    body = {
+        "input": "Call read_file with path console.py.",
+        "tool_choice": "none",
+        "tools": [
+            {
+                "type": "function",
+                "function": {
+                    "name": "read_file",
+                    "parameters": {"type": "object", "properties": {"path": {"type": "string"}}},
+                },
+            }
+        ],
+    }
+    _messages_out, tools, _images = _messages(body)
+    assert tools is not None
+    assert tools[0]["function"]["name"] == "read_file"
+    assert _tools_enabled(body) is False
+    assert _messages_out[-1]["role"] == "user"
+
+
+def test_finished_request_writes_the_firing_log(tmp_path, monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from harness.analyze_experts_firing import plane_totals, request_totals
+    from qwen4_35b_a3b.metal41.firing import RouteScratch, finish_request, idle_heartbeat
+
+    monkeypatch.setattr("qwen4_35b_a3b.metal41.firing.telemetry_dir", lambda folder: tmp_path)
+    monkeypatch.setattr("qwen4_35b_a3b.metal41.firing.QUIET_SECONDS", 0)
+    routes = RouteScratch()
+    routes.prefill[1, 7] = 4
+    routes.decode[1, 7] = 2
+    routes.prefill_tokens = 3
+    routes.decode_tokens = 5
+    engine = SimpleNamespace(
+        routes=routes,
+        widths=np.array([8, 4], dtype=np.uint8),
+        _route_plane=0,
+        _pull_route_hist=lambda plane=None: None,
+        _clear_route_hist=lambda plane=None: None,
+        _bind_route_plane=lambda plane: None,
+    )
+    runtime = SimpleNamespace(
+        engine=engine,
+        record=SimpleNamespace(root=tmp_path / "pack"),
+        _turn_done=True,
+        _cached_tokens=9,
+        _prefill_seconds=1.5,
+        _decode_seconds=2.5,
+        _firing_open=True,
+    )
+    finish_request(runtime, SimpleNamespace(folder="example-pack"), complete=True)
+    idle_heartbeat(runtime)
+    prefill, decode = plane_totals(tmp_path / "firing.sqlite")
+    assert int(prefill[1, 7]) == 4
+    assert int(decode[1, 7]) == 2
+    totals = request_totals(tmp_path / "firing.sqlite")
+    assert totals["requests"] == 1
+    assert totals["prefill_tokens"] == 3
+    assert totals["decode_tokens"] == 5
+    assert totals["cached_tokens"] == 9
+
+
+def test_stopped_request_does_not_write_the_firing_log(tmp_path, monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from qwen4_35b_a3b.metal41.firing import RouteScratch, finish_request, idle_heartbeat
+
+    monkeypatch.setattr("qwen4_35b_a3b.metal41.firing.telemetry_dir", lambda folder: tmp_path)
+    monkeypatch.setattr("qwen4_35b_a3b.metal41.firing.QUIET_SECONDS", 0)
+    runtime = SimpleNamespace(
+        engine=SimpleNamespace(
+            routes=RouteScratch(),
+            widths=np.array([4], dtype=np.uint8),
+            _route_plane=0,
+            _pull_route_hist=lambda plane=None: None,
+            _clear_route_hist=lambda plane=None: None,
+            _bind_route_plane=lambda plane: None,
+        ),
+        record=SimpleNamespace(root=tmp_path / "pack"),
+        _turn_done=False,
+        _firing_open=True,
+    )
+    finish_request(runtime, SimpleNamespace(folder="example-pack"), complete=False)
+    idle_heartbeat(runtime)
+    assert not (tmp_path / "firing.sqlite").exists()

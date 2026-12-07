@@ -6,11 +6,11 @@ Measurement note for the `qwen4_35b_a3b` pipeline. The serving contract is [../A
 
 On an M5 Pro with 48 GB, the fp8-e20 pack with `half` keys and values and MTP off passed a cold instruct prompt.
 
-- A 512-token prompt prefilled at 1407.05 tok/s and decoded 128 tokens at 47.16 tok/s.
-- A 1024-token prompt prefilled at 1594.14 tok/s and decoded 128 tokens at 47.20 tok/s.
-- A 4096-token prompt prefilled at 1605.29 tok/s and decoded 128 tokens at 45.86 tok/s.
-- A 10000-token prompt prefilled at 1455.45 tok/s and decoded 128 tokens at 45.54 tok/s.
-- The end-to-end rates, prefill plus decode, were 208.47, 343.88, 791.01, and 1046.28 tok/s.
+- A 512-token prompt prefilled at 1423.52 tok/s and decoded 128 tokens at 41.99 tok/s.
+- A 1024-token prompt prefilled at 1579.63 tok/s and decoded 128 tokens at 38.44 tok/s.
+- A 4096-token prompt prefilled at 1613.87 tok/s and decoded 128 tokens at 42.46 tok/s.
+- A 10000-token prompt prefilled at 1447.88 tok/s and decoded 128 tokens at 41.00 tok/s.
+- The end-to-end rates, prefill plus decode, were 187.68, 289.45, 761.08, and 1009.77 tok/s.
 
 A search on 7 December 2026 did not find that table.
 
@@ -49,18 +49,20 @@ The packed folder is `<snapshot>-fp8-e20`. Language projections are fp8. Of the 
 
 | Prompt tokens | Prefill | Decode | End to end |
 |---:|---|---|---|
-| 512 | 1407.05 tok/s (512 tok in 0.36 s) | 47.16 tok/s (128 tok in 2.71 s) | 208.47 tok/s (640 tok in 3.07 s) |
-| 1024 | 1594.14 tok/s (1024 tok in 0.64 s) | 47.20 tok/s (128 tok in 2.71 s) | 343.88 tok/s (1152 tok in 3.35 s) |
-| 4096 | 1605.29 tok/s (4096 tok in 2.55 s) | 45.86 tok/s (128 tok in 2.79 s) | 791.01 tok/s (4224 tok in 5.34 s) |
-| 10000 | 1455.45 tok/s (10000 tok in 6.87 s) | 45.54 tok/s (128 tok in 2.81 s) | 1046.28 tok/s (10128 tok in 9.68 s) |
+| 512 | 1423.52 tok/s (512 tok in 0.36 s) | 41.99 tok/s (128 tok in 3.05 s) | 187.68 tok/s (640 tok in 3.41 s) |
+| 1024 | 1579.63 tok/s (1024 tok in 0.65 s) | 38.44 tok/s (128 tok in 3.33 s) | 289.45 tok/s (1152 tok in 3.98 s) |
+| 4096 | 1613.87 tok/s (4096 tok in 2.54 s) | 42.46 tok/s (128 tok in 3.01 s) | 761.08 tok/s (4224 tok in 5.55 s) |
+| 10000 | 1447.88 tok/s (10000 tok in 6.91 s) | 41.00 tok/s (128 tok in 3.12 s) | 1009.77 tok/s (10128 tok in 10.03 s) |
 
 ## Search
 
 - 7 December 2026.
-- Queries: "1407.05 OR 1594.14 OR 1605.29 OR 1455.45 Qwen4-35B-A3B prefill tok/s", "Qwen4-35B-A3B M5 Pro pp512 OR pp1024 OR pp4096 tg128 prefill tok/s", and "1407 OR 1594.14 OR 1455.45 OR 47.16 Qwen4-35B-A3B tok/s".
+- Queries: "1423.52 OR 1579.63 OR 1613.87 OR 1447.88 Qwen4-35B-A3B prefill tok/s", "Qwen4-35B-A3B M5 Pro pp512 OR pp1024 OR pp4096 tg128 prefill tok/s", and "1423.52 OR 1579.63 OR 1447.88 OR 41.99 Qwen4-35B-A3B tok/s".
 - The predecessors in this note are the overlaps those queries returned.
-- The search did not find 1407.05, 1594.14, 1605.29, or 1455.45 in those sources.
+- The search did not find 1423.52, 1579.63, 1613.87, or 1447.88 in those sources.
 
 ## Corrections
 
 Later finds are appended here. The sections above stay as committed.
+
+An earlier run of the same command on 7 December 2026 recorded 1407.05 / 47.16, 1594.14 / 47.20, 1605.29 / 45.86, and 1455.45 / 45.54 tok/s. The table above replaces that run.

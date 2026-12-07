@@ -16,6 +16,7 @@ import objc
 from favlo.memory import bind
 from favlo.memory import memory as weights
 from qwen4_35b_a3b.metal41.device import Library
+from qwen4_35b_a3b.metal41.firing import RouteScratch
 from qwen4_35b_a3b.portable.context import (
     CONTEXT_STEP,
     context_target,
@@ -96,10 +97,20 @@ class Engine:
         self.encoder = None
         self.pipe_fence = None
         self.pipe_hold: list = []
+        self.live: list = []
         self.piped = False
         self.sample_at = 0
         self.hash = record.manifest.get("hash") or {}
         self.vision_rows: dict[int, bytes] = {}
+        self.routes = RouteScratch(_LAYERS, _EXPERTS)
+        self._route_hist_planes = (
+            self._buf(2 * _LAYERS * _EXPERTS * 4, zero=True),
+            self._buf(2 * _LAYERS * _EXPERTS * 4, zero=True),
+        )
+        self._route_token_planes = (self._buf(8, zero=True), self._buf(8, zero=True))
+        self._route_plane = 0
+        self._route_hist = self._route_hist_planes[0]
+        self._route_tokens = self._route_token_planes[0]
 
     def _buf(self, nbytes: int, *, zero: bool = False):
         return weights.allocate(max(nbytes, 16), owner=self.owner, storage="shared", zero=zero)
@@ -168,12 +179,30 @@ class Engine:
         self.ctx = target
 
     def _settle_kv(self) -> None:
-        """Wait out a committed command that still reads the key cache."""
+        """Retire a committed command that still reads the key cache."""
         from qwen4_35b_a3b.metal41.chunk import _drain
 
         _drain(self)
-        for item in self.pipe_hold:
+        self._release(self.pipe_hold)
+        self._release(self.live)
+
+    def _release(self, items: list) -> None:
+        """Wait every buffer, then retire it. A fence stays until that wait returns."""
+        pending = list(items)
+        items.clear()
+        for item in pending:
             item[0].waitUntilCompleted()
+        for item in pending:
+            command = item[0]
+            held = item[1] if len(item) > 1 else None
+            status = int(command.status())
+            error = command.error()
+            weights.retire(command)
+            if isinstance(held, list):
+                held.clear()
+            if status != 4:
+                message = f"command status {status} {error}"
+                raise RuntimeError(message)
 
     def decode(self, token: int, sampler: dict) -> int:
         self._count(token)
@@ -187,48 +216,53 @@ class Engine:
         return self._queue_next()
 
     def first(self, sampler: dict) -> int:
+        """Sample the first token. It stays out of the cache until ``decode``."""
         self._abandon_pipe()
         self._begin()
         self.sample_at = self.kv_len
         self._encode_sample(sampler)
-        return self._queue_next()
+        self._finish()
+        return self._picked()
 
     def _abandon_pipe(self) -> None:
-        fence = self.pipe_fence
         self.pipe_fence = None
         self.piped = False
-        if fence is not None:
-            self._begin()
-            self.encoder.waitForFence_(fence)
-            self.held.append(fence)
-            self._finish()
-        self.pipe_hold.clear()
+        self._release(self.pipe_hold)
+        self._release(self.live)
 
     def _begin(self) -> None:
         self.command, self.encoder = self.lib.encode()
 
     def _handoff(self) -> None:
-        fence = self.lib.device.newFence()
-        self.held.append(fence)
-        self.encoder.updateFence_(fence)
+        """Split one command on the shared fence. The next bind waits."""
+        weights.handoff(self.encoder, self.command)
         self.encoder.endEncoding()
-        self.encoder = self.command.computeCommandEncoder()
-        self.encoder.waitForFence_(fence)
+        with objc.autorelease_pool():
+            self.encoder = self.command.computeCommandEncoder()
 
     def _finish(self) -> None:
         self.encoder.endEncoding()
-        self.command.commit()
-        self.command.waitUntilCompleted()
+        command = self.command
+        self.command = None
+        self.encoder = None
+        command.commit()
+        command.waitUntilCompleted()
+        status = int(command.status())
+        error = command.error()
+        weights.retire(command)
         self.held.clear()
+        if status != 4:
+            message = f"command status {status} {error}"
+            raise RuntimeError(message)
 
     def _kick(self) -> None:
-        fence = self.lib.device.newFence()
-        self.held.append(fence)
-        self.encoder.updateFence_(fence)
+        """Commit this layer. The next layer's first bind waits on the shared fence."""
+        weights.handoff(self.encoder, self.command)
         self.encoder.endEncoding()
         self.command.commit()
+        self.live.append((self.command, self.held))
+        self.held = []
         self.command, self.encoder = self.lib.encode()
-        self.encoder.waitForFence_(fence)
 
     def _forward(self, token: int, sampler: dict) -> None:
         with objc.autorelease_pool():
@@ -238,23 +272,21 @@ class Engine:
         self._run_token(token)
         self._encode_sample(sampler)
         self._finish()
+        self._release(self.live)
         self.past = [self.past[-1], int(token)]
         self.kv_len += 1
 
     def _queue_next(self) -> int:
         """Commit the sample, queue the next token's first layer, then finish it."""
         self.ensure(self.kv_len + 1)
-        sample_fence = self.lib.device.newFence()
-        self.held.append(sample_fence)
-        self.encoder.updateFence_(sample_fence)
+        self.live = []
+        weights.handoff(self.encoder, self.command)
         self.encoder.endEncoding()
         sample = self.command
         sample.commit()
         self.pipe_hold.append((sample, self.held))
         self.held = []
         self._begin()
-        self.encoder.waitForFence_(sample_fence)
-        self.held.append(sample_fence)
         self.sample_at = self.kv_len
         self._load_embed()
         self._layer(0)
@@ -264,17 +296,17 @@ class Engine:
         for layer in range(1, _LAYERS):
             self._layer(layer)
         self._head()
-        fence = self.lib.device.newFence()
-        self.held.append(fence)
-        self.encoder.updateFence_(fence)
+        weights.handoff(self.encoder, self.command)
         self.encoder.endEncoding()
         self.command.commit()
-        self.pipe_hold.append((self.command, self.held, fence))
-        self.pipe_fence = fence
-        self.piped = True
+        self.pipe_hold.append((self.command, self.held))
         self.command = None
         self.encoder = None
         self.held = []
+        self._release(self.live)
+        self._release(self.pipe_hold)
+        self.pipe_fence = None
+        self.piped = False
         self.past = [self.past[-1], picked]
         self.kv_len += 1
         return picked
@@ -461,6 +493,7 @@ class Engine:
         self._span_linear(self.keyr, prefix + "mlp.gate.weight")
         self._handoff()
         self._router8()
+        self._count_routes(self.pack, layer, 1, prefill=False, stride=8)
         self._handoff()
         self._threads("zero_f16", (self.extra,), _HIDDEN)
         self._copy(self.keyr, self.pad, _HIDDEN)
@@ -826,6 +859,72 @@ class Engine:
         encoder.setBytes_length_atIndex_(span, 4, 3)
         encoder.setBytes_length_atIndex_(eps, 4, 4)
         encoder.dispatchThreadgroups_threadsPerThreadgroup_(_size(1), _size(256))
+
+    def _count_routes(
+        self, ids, layer: int, tokens: int, *, prefill: bool, stride: int
+    ) -> None:
+        """Add this layer's router ids into the active histogram."""
+        hist = getattr(self, "_route_hist", None)
+        if hist is None or self.encoder is None or tokens < 1:
+            return
+        slot = 0 if prefill else 1
+        hist_at = (slot * _LAYERS + int(layer)) * _EXPERTS * 4
+        encoder = self.encoder
+        encoder.setComputePipelineState_(self.lib.pipelines["count_routes"])
+        if isinstance(ids, tuple):
+            bind(encoder, 0, ids[0], int(ids[1]))
+        else:
+            bind(encoder, 0, ids)
+        bind(encoder, 1, hist, hist_at)
+        bind(encoder, 2, self._route_tokens, slot * 4)
+        self.lib._uints(
+            encoder,
+            3,
+            (int(tokens), int(stride), 8, 1 if int(layer) == 0 else 0),
+            self.held,
+        )
+        width = max(int(tokens) * 8, 1)
+        encoder.dispatchThreadgroups_threadsPerThreadgroup_(
+            _size((width + 255) // 256),
+            _size(256),
+        )
+
+    def _bind_route_plane(self, plane: int) -> None:
+        planes = getattr(self, "_route_hist_planes", None)
+        tokens = getattr(self, "_route_token_planes", None)
+        if planes is None or tokens is None:
+            return
+        index = 0 if int(plane) % 2 == 0 else 1
+        self._route_plane = index
+        self._route_hist = planes[index]
+        self._route_tokens = tokens[index]
+
+    def _clear_route_hist(self, plane: int | None = None) -> None:
+        planes = getattr(self, "_route_hist_planes", None)
+        tokens = getattr(self, "_route_token_planes", None)
+        if planes is None or tokens is None:
+            return
+        index = self._route_plane if plane is None else (0 if int(plane) % 2 == 0 else 1)
+        weights.zero(planes[index], 0, 2 * _LAYERS * _EXPERTS * 4)
+        weights.zero(tokens[index], 0, 8)
+
+    def _pull_route_hist(self, plane: int | None = None) -> None:
+        """Copy one histogram plane into the request scratch."""
+        routes = getattr(self, "routes", None)
+        planes = getattr(self, "_route_hist_planes", None)
+        tokens = getattr(self, "_route_token_planes", None)
+        if routes is None or planes is None or tokens is None:
+            return
+        index = self._route_plane if plane is None else (0 if int(plane) % 2 == 0 else 1)
+        counts = np.frombuffer(
+            weights.load(planes[index], 0, 2 * _LAYERS * _EXPERTS * 4),
+            dtype=np.uint32,
+        )
+        words = np.frombuffer(weights.load(tokens[index], 0, 8), dtype=np.uint32)
+        routes.prefill = counts[: _LAYERS * _EXPERTS].reshape(_LAYERS, _EXPERTS).copy()
+        routes.decode = counts[_LAYERS * _EXPERTS :].reshape(_LAYERS, _EXPERTS).copy()
+        routes.prefill_tokens = int(words[0])
+        routes.decode_tokens = int(words[1])
 
     def _threads(self, name: str, buffers, count: int) -> None:
         encoder = self.encoder

@@ -39,6 +39,20 @@ class Qwen4Pipeline(LanguagePipeline):
     def has_vision(self) -> bool:
         return True
 
+    def on_open(self, runtime, reply, selection) -> None:
+        from qwen4_35b_a3b.metal41.firing import open_request
+        from qwen4_35b_a3b.portable.turn import _engine
+
+        super().on_open(runtime, reply, selection)
+        _engine(runtime)
+        open_request(runtime)
+
+    def on_finish(self, runtime, selection, *, complete: bool) -> None:
+        from qwen4_35b_a3b.metal41.firing import finish_request
+
+        super().on_finish(runtime, selection, complete=complete)
+        finish_request(runtime, selection, complete=complete)
+
     def main(self, argv: Sequence[str]) -> int:
         return commands.main(list(argv))
 
@@ -58,3 +72,10 @@ class Qwen4Pipeline(LanguagePipeline):
 
 pipeline = Qwen4Pipeline()
 handle_responses = pipeline
+
+
+def idle_heartbeat(runtime, selection=None) -> None:
+    """Write the finished expert histogram. The worker lull calls this."""
+    from qwen4_35b_a3b.metal41.firing import idle_heartbeat as pump
+
+    pump(runtime, selection)

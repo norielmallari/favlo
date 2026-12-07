@@ -22,23 +22,47 @@ A pipeline calls `begin`, `count`, `end`, and `note` on the console. It does not
 
 A seam task may edit `language_pipeline.py`, `embeddings_pipeline.py`, `media_pipeline.py`, `bulk_media_pipeline.py`, `media_memory.py`, `memory.py`, `mcp_server.py`, `response_chain.py`, `schedule.py`, and `pipelines.py`, and the listener, the registry, and the console. It does not edit another package to do that.
 
+## Sampling
+
+The card in `sampling.py` is the checkpoint's published sampling. It names the efforts that card lists, and the temperature, top-p, top-k, and presence it publishes for each. The request body overrides one field at a time. An effort the card does not name maps onto a named effort. A penalty the card leaves at identity is not applied a second time.
+
 ## Algorithms
 
 Every equation comes from a public paper, spec, or vendor document, then maps onto a Metal op an M5 Pro with 48 GB runs. Another repository's source, tests, comments, and design notes are not a reference. Score a formula on this package's own forward. An int4 argmax is not evidence the equation is right. Check the BF16 shader dot of the checkpoint values. Record a package citation in that package's `ARCHITECTURE.md`, and a process citation in `REFERENCES.md`. The as-built form goes in that package's `ARCHITECTURE.md`, or in the root `ARCHITECTURE.md` when the change is the listener, the registry, or the console.
 
-Allocate the input path and the output path first. The input path is the key/value cache and the prefill workspace. The output path is decode. An expert atlas, a staging buffer, and a scratch buffer the forward can rebuild receive what remains. When a formula needs more device memory, leave those three allocated, name another module to drop, and say which bytes it returns. A missing kernel stays missing. A host GEMV or a CPU matmul is not a stand-in. A language-model package does not fuse a whole layer. An image, video, music, or voice package may place several kernels of one generation in one command buffer.
+Allocate the input path and the output path first. The input path is the key/value cache and the prefill workspace. The output path is decode. An expert atlas, a staging buffer, and a scratch buffer the forward can rebuild receive what remains. When a formula needs more device memory, leave those three allocated, name another module to drop, and say which bytes it returns. A missing kernel stays missing. A host GEMV or a CPU matmul is not a stand-in. A language-model package does not fuse a whole layer. An image, video, music, or voice package may place several kernels of one generation in one command buffer. NumPy stays off prefill, decode, routing, and sampling. The sampled token id may come back as bytes.
+
+A weight file the forward scans is read sequentially into one resident buffer. A table the forward touches by row stays on SSD, and open does not map that file.
+
+## Command buffers
+
+A command buffer comes from `memory.command_buffer`. `memory.retire` drops it after the GPU has finished it. Clearing a Python list is not that retire, and `commandBuffer()` on the queue is not that constructor. The open owns one command queue. A new queue leaks a Metal context.
+
+A buffer may stay in flight while the host encodes the next one. Retire it once the next consumer has waited it out. Call `waitUntilCompleted` on that buffer before `memory.retire`. A status read is not that wait. Do not keep every buffer from a generation. The factory autorelease is drained when the buffer is created, and the caller still holds it. Do not drain that pool while the GPU is still running the buffer.
+
+A fence, a `setBytes` pointer, and any other object the encoder names stay reachable until retire. `memory.handoff` is the fence between two encoders, including the fence between layers. Allocating a new fence on every layer exhausts the device context even after those objects are released. A fence this package allocates for a different wait is held with the command that updates it and dropped at retire.
 
 ## Model switch
 
 One chat or media package is resident. A request that names a different folder or package closes that runtime before the next one opens. The same folder stays resident, including when the request spells that public id with hyphens instead of underscores. A spelling that matches more than one row stays unknown. An embeddings request does not close the resident runtime. It opens its own process for that request without waiting on a memory hold or on `wait_released`, does not take that hold while it loads or unloads, and closes when the request returns.
 
-`close` returns only after that package's device memory is released. That includes its key/value cache, prefill workspace, decode path, command queue, and open record. A prefix flush may finish first. After `close` returns, the previous runtime holds no Metal buffer.
+`close` returns only after that package's device memory is released. That includes its key/value cache, prefill workspace, decode path, command queue, and open record. A prefix flush may finish first. After `close` returns, the previous runtime holds no Metal buffer. Retire in-flight command buffers before that release. A command that still holds a span keeps the release from finishing.
+
+The served context is the maximum a prompt may use. A prompt inside that maximum that does not fit the cache allocated at open grows that cache from the ledger and then prefills. A prompt past the maximum is rejected. Do not shrink the cache while a request is in flight.
+
+A language package with a key cache uses the shared prefix session. Load prefix-caching before wiring it. Another package's adapter, region names, and pack functions are not a reference.
 
 Spans for one runtime share one owner string. The string is the flag stem, a colon, and `id()` of the object `open_runtime` returns, taken once when that runtime opens. The example shape is `example-model:1`. `allocate`, `upload`, and `sweep` use that string. A cache, a codec, or a probe in that package passes the same string. `open_runtime` receives `owner` when its signature includes that parameter. A package that omits the parameter keeps the `id()` string. `mint_owner` supplies the listener's string. The listener records every owner that gained a span during `open_runtime`, and `runtime._owner` when that attribute is a string. It sweeps those strings after `close`. An `open_runtime` that raises sweeps every owner that appeared during the call. A command outside `favlo serve` uses the same format, and that session's `close` sweeps the string before the command returns.
 
 ## Media preemption
 
 An image, video, or music package reads preempt at each stage boundary, after the Metal command already submitted has finished. A chat or an embeddings request sets `preempt` and the media package closes that device. On preempt, save the finished stage in a host checkpoint, leave the job in progress with the same id, and return. `close` then releases the device so the chat or embedding model can allocate. The listener calls the same handler again after those higher requests. The handler loads that checkpoint and continues. Cancel drops the checkpoint and does not resume. Device buffers do not survive `close`. A value the next stage needs is in the host checkpoint, kept in that package.
+
+## Thinking
+
+A language package that emits a trace writes that text on the finished reasoning item as a `summary_text` part. The same text may also sit in a `reasoning_text` content part and in `encrypted_content`. An in-progress item may open with an empty summary. The done item and the stored output item carry the trace. A client that keeps the turn's thinking reads that summary, so an empty summary drops the block from the chat.
+
+A call that starts before the trace closes ends the trace and is a real call. `preserve_thinking` keeps earlier traces in the prompt when it is true, and clears them before encode when it is false. The request body wins. When the field is omitted, the package default applies.
 
 ## Checks
 

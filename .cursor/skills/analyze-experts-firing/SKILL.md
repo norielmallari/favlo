@@ -5,7 +5,7 @@ description: Summarize MoE expert firing from a packed record's SQLite log and m
 
 # Analyze experts firing
 
-One packed folder. The log is written only after a finished request. A mid-forward stop is not stored. `qwen36_35b_a3b` and `inkling_2_mini` write this log.
+One packed folder. The log is written only after a finished request. A mid-forward stop is not stored. `qwen36_35b_a3b`, `qwen4_35b_a3b`, and `inkling_2_mini` write this log.
 
 Run the harness script. Do not invent hit counts. Do not requant from this skill.
 

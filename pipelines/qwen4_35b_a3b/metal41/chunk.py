@@ -14,6 +14,7 @@ import ctypes
 import threading
 
 import Metal
+import objc
 
 from favlo.memory import bind
 from favlo.memory import memory as weights
@@ -109,6 +110,11 @@ def _workspace(engine) -> None:
 
 
 def _chunk(engine, ids: list[int], pos0: int, total: int, progress, origin: int = 0) -> None:
+    with objc.autorelease_pool():
+        _chunk_body(engine, ids, pos0, total, progress, origin)
+
+
+def _chunk_body(engine, ids: list[int], pos0: int, total: int, progress, origin: int = 0) -> None:
     count = len(ids)
     work = engine.chunk
     ngram = _ngram_start(engine, ids)
@@ -128,6 +134,7 @@ def _chunk(engine, ids: list[int], pos0: int, total: int, progress, origin: int 
         _inject(engine, work, prefix + "attn_hyper_connection.", count)
         _mix(engine, work, prefix + "mlp_hyper_connection.", count)
         _route(engine, work, prefix, count)
+        engine._count_routes(work.route, layer, count, prefill=True, stride=16)
         _experts(engine, work, prefix, layer, count)
         _submit(engine)
         if progress is not None:
@@ -720,16 +727,10 @@ def _commit(engine) -> None:
 
 def _open(engine) -> None:
     engine._begin()
-    fence = getattr(engine, "layer_fence", None)
-    if fence is not None:
-        engine.encoder.waitForFence_(fence)
-        engine.held.append(fence)
 
 
 def _submit(engine) -> None:
-    fence = engine.lib.device.newFence()
-    engine.held.append(fence)
-    engine.encoder.updateFence_(fence)
+    weights.handoff(engine.encoder, engine.command)
     engine.encoder.endEncoding()
     engine.command.commit()
     inflight = getattr(engine, "inflight", None)
@@ -740,22 +741,25 @@ def _submit(engine) -> None:
     engine.held = []
     engine.encoder = None
     engine.command = None
-    engine.layer_fence = fence
 
 
 def _drain(engine) -> None:
     inflight = getattr(engine, "inflight", None)
-    engine.layer_fence = None
     if not inflight:
         return
-    for command, held in inflight:
-        command.waitUntilCompleted()
-        status = int(command.status())
-        if status != 4:
-            message = f"prefill command status {status} {command.error()}"
-            raise RuntimeError(message)
-        del held
+    pending = list(inflight)
     inflight.clear()
+    for command, _held in pending:
+        command.waitUntilCompleted()
+    for command, held in pending:
+        status = int(command.status())
+        error = command.error()
+        weights.retire(command)
+        if isinstance(held, list):
+            held.clear()
+        if status != 4:
+            message = f"prefill command status {status} {error}"
+            raise RuntimeError(message)
 
 
 def _size(width: int, height: int = 1):
