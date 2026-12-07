@@ -51,3 +51,19 @@ The banner prints the loaded plane, MTP, thinking, and vision.
 ## Corrections
 
 Later finds are appended here. The sections above stay as committed.
+
+### 7 December 2026 — instruct card
+
+Same plane, MTP off, and vision on. The instruct card passed at 1360.00 tok/s prefill and 37.50 tok/s decode. A search on 7 December 2026 did not find 1360.00 and 37.50 in these sources.
+
+- Queries: "1360.00 OR 37.50 Qwen4-35B-A3B coding vision instruct", and "Qwen4-35B-A3B vision coding agent tok/s M5 Pro half MTP off thinking off".
+- Closest overlaps were [an RTX 4060 Ti coding-agent report](https://llamaperf.com/) at about 40 tok/s decode and 1397 tok/s prefill, and [an RX 9070 XT agent run](https://github.com/kr4ckhe4d/local-llm-benchmarks) at 105.8 tok/s with MTP and a 50/63 agent score. Those scores are not this harness rate.
+- The thinking row above stays the earlier measurement.
+
+```text
+uv run python -m favlo.smoke_lock attach --pipeline qwen4_35b_a3b --command coding -- uv run python -m harness.coding --model qwen4_35b_a3b --vision --thinking off --mtp off
+```
+
+| Thinking | Vision | MTP | Result | Prefill | Decode |
+|---|---|---|---|---|---|
+| off | on | off | pass | 1360.00 tok/s (2040 tok in 1.50 s) | 37.50 tok/s (192 tok in 5.12 s) |
