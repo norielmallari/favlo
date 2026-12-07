@@ -854,6 +854,14 @@ kernel void copy_f16(
     dst[gid] = src[gid];
 }
 
+kernel void copy_u32(
+    device const uint* src [[buffer(0)]],
+    device uint* dst [[buffer(1)]],
+    uint gid [[thread_position_in_grid]])
+{
+    dst[gid] = src[gid];
+}
+
 kernel void bias_logits(
     device const float* src [[buffer(0)]],
     device float* dst [[buffer(1)]],

@@ -100,11 +100,18 @@ def run_turn(reply, runtime, body: dict, selection, args) -> None:
         live.open()
     started = time.perf_counter()
     thinking = effort != "off"
+    use_mtp = _mtp_enabled(body, selection)
+    depth = _mtp_depth(body, selection)
+    engine.mtp_depth = depth if use_mtp else 0
+    engine.drafts = []
     _arm_trace(sampler, chat, thinking, "", 0)
     token = next(iter(_STOP)) if limit < 1 else engine.first(sampler)
     produced: list[int] = []
     capped = False
     shown = ""
+    draft = list(engine.drafts) if use_mtp else []
+    accepts = 0
+    tries = 1 if use_mtp and limit >= 1 else 0
     while (fill or token not in _STOP) and len(produced) < limit:
         produced.append(token)
         decoded = chat.decode(produced)
@@ -125,7 +132,16 @@ def run_turn(reply, runtime, body: dict, selection, args) -> None:
             break
         _arm_trace(sampler, chat, thinking, shown, len(produced))
         token = engine.decode(token, sampler)
+        if draft and token == draft[0]:
+            accepts += 1
+        if use_mtp and (fill or token not in _STOP) and len(produced) < limit:
+            draft = list(engine.drafts)
+            tries += 1
+        else:
+            draft = []
     decode_seconds = max(time.perf_counter() - started, 1e-3)
+    if console is not None and use_mtp:
+        console.note("mtp", accepts=accepts, tries=tries, depth=depth)
     runtime._cached_tokens = int(cached)
     runtime._prefill_seconds = float(prefill_seconds)
     runtime._decode_seconds = float(decode_seconds)
@@ -251,6 +267,26 @@ def _preserve(body: dict, selection) -> bool:
     if stored is None:
         return True
     return bool(stored)
+
+
+def _mtp_enabled(body: dict, selection) -> bool:
+    raw = body.get("favlo:mtp", body.get("mtp"))
+    if raw is None:
+        return bool(getattr(selection, "mtp", False))
+    if isinstance(raw, str):
+        return raw.strip().lower() in {"1", "true", "on", "yes"}
+    return bool(raw)
+
+
+def _mtp_depth(body: dict, selection) -> int:
+    raw = body.get("favlo:mtp_depth", body.get("mtp_depth"))
+    if raw is None:
+        raw = getattr(selection, "mtp_depth", 1)
+    try:
+        depth = int(raw)
+    except (TypeError, ValueError):
+        return 1
+    return depth if depth > 0 else 1
 
 
 def _sampler(card: dict, selection, body: dict) -> dict:

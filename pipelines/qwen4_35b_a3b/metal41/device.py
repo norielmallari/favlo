@@ -57,6 +57,7 @@ _NAMES = (
     "rope_partial",
     "sigmoid_mul",
     "copy_f16",
+    "copy_u32",
     "silu_div",
     "inject_scales",
     "l2_heads",

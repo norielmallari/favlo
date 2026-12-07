@@ -85,6 +85,14 @@ class Engine:
         self.ngram_cache = RowCache(ngram_cache_budget(room, CONTEXT_STEP))
         self.ctx = CONTEXT_STEP
         self.kv = self._buf(kv_bytes(self.ctx), zero=True)
+        self.mtp_kv = self._buf(self._mtp_bytes(self.ctx), zero=True)
+        self.mtp_state = self._buf(8192 * 2)
+        self.mtp_embed = self._buf(_HIDDEN * 2)
+        self.mtp_pos = 0
+        self.mtp_depth = 0
+        self.drafts: list[int] = []
+        self._draft_count = 0
+        self.draft_ids = self._buf(16 * 4)
         self.kv_len = 0
         self.tokens: list[int] = []
         self.past = [_EOS, _EOS]
@@ -145,6 +153,8 @@ class Engine:
             weights.zero(self.conv, 0, weights.nbytes(self.conv))
             weights.zero(self.ple_hist, 0, weights.nbytes(self.ple_hist))
             start = 0
+        self.mtp_pos = 0
+        weights.zero(self.mtp_kv, 0, weights.nbytes(self.mtp_kv))
         self.ensure(start + len(ids))
         from qwen4_35b_a3b.metal41.chunk import prefill_ids
 
@@ -176,7 +186,9 @@ class Engine:
                 )
         weights.release(self.kv)
         self.kv = fresh
+        previous = self.ctx
         self.ctx = target
+        self._grow_mtp(previous, target)
 
     def _settle_kv(self) -> None:
         """Retire a committed command that still reads the key cache."""
@@ -221,7 +233,10 @@ class Engine:
         self._begin()
         self.sample_at = self.kv_len
         self._encode_sample(sampler)
+        self._draft_after_sample(self.kv_len)
         self._finish()
+        self._take_drafts()
+        self._release(self.live)
         return self._picked()
 
     def _abandon_pipe(self) -> None:
@@ -271,7 +286,9 @@ class Engine:
     def _forward_token(self, token: int, sampler: dict) -> None:
         self._run_token(token)
         self._encode_sample(sampler)
+        self._draft_after_sample(self.kv_len + 1)
         self._finish()
+        self._take_drafts()
         self._release(self.live)
         self.past = [self.past[-1], int(token)]
         self.kv_len += 1
@@ -326,14 +343,7 @@ class Engine:
             )
 
     def _embed_device(self) -> None:
-        table, offset, shape = self.weight("model.language_model.embed_tokens.weight")
-        encoder = self.encoder
-        encoder.setComputePipelineState_(self.lib.pipelines["embed_f16"])
-        bind(encoder, 0, table, offset)
-        bind(encoder, 1, self.picked)
-        bind(encoder, 2, self.half)
-        self.lib._uints(encoder, 3, (int(shape[1]), 1), self.held)
-        encoder.dispatchThreads_threadsPerThreadgroup_(_size(_HIDDEN), _size(256))
+        self._embed_from(self.picked)
 
     def _run_token(self, token: int) -> None:
         self.ensure(self.kv_len + 1)
@@ -357,14 +367,126 @@ class Engine:
         self._head()
 
     def _embed(self, token: int) -> None:
-        table, offset, shape = self.weight("model.language_model.embed_tokens.weight")
         weights.store(self.token_id, 0, int(token).to_bytes(4, "little", signed=True))
+        self._embed_from(self.token_id)
+
+    def _embed_from(self, ids) -> None:
+        table, offset, shape = self.weight("model.language_model.embed_tokens.weight")
         encoder = self.encoder
         encoder.setComputePipelineState_(self.lib.pipelines["embed_f16"])
         bind(encoder, 0, table, offset)
-        bind(encoder, 1, self.token_id)
+        if isinstance(ids, tuple):
+            bind(encoder, 1, ids[0], int(ids[1]))
+        else:
+            bind(encoder, 1, ids)
         bind(encoder, 2, self.half)
         self.lib._uints(encoder, 3, (int(shape[1]), 1), self.held)
+        encoder.dispatchThreads_threadsPerThreadgroup_(_size(_HIDDEN), _size(256))
+
+    def _mtp_bytes(self, ctx: int) -> int:
+        """One QSA slot: two kinds, two heads."""
+        return 4 * int(ctx) * _HEAD * 2
+
+    def _grow_mtp(self, previous: int, target: int) -> None:
+        fresh = self._buf(self._mtp_bytes(target), zero=True)
+        count = min(self.mtp_pos, previous)
+        if count:
+            width = count * _HEAD * 2
+            for plane in range(4):
+                weights.copy(
+                    self.mtp_kv,
+                    plane * previous * _HEAD * 2,
+                    fresh,
+                    plane * target * _HEAD * 2,
+                    width,
+                )
+        weights.release(self.mtp_kv)
+        self.mtp_kv = fresh
+
+    def _draft_after_sample(self, pos: int) -> None:
+        """Draft on the open sample buffer. The host reads the ids after the wait."""
+        depth = min(int(self.mtp_depth or 0), 16)
+        self._draft_count = 0
+        if depth < 1 or self.encoder is None:
+            return
+        self._copy_u32(self.picked, self.token_id, 1)
+        self._copy(self.streams, self.mtp_state, 8192)
+        self._kick()
+        for step in range(depth):
+            self._mtp_project(self.token_id if step == 0 else self.picked)
+            self._mtp_layer(int(pos) + step)
+            self._copy(self.streams, self.mtp_state, 8192)
+            self._head("mtp.hyper_connection_mixer.")
+            self._encode_sample({"temperature": 0.0})
+            self._copy_u32(self.picked, (self.draft_ids, step * 4), 1)
+            if step + 1 < depth:
+                self._kick()
+        self._copy_u32(self.token_id, self.picked, 1)
+        self._draft_count = depth
+
+    def _take_drafts(self) -> None:
+        count = int(self._draft_count)
+        self._draft_count = 0
+        if count < 1:
+            self.drafts = []
+            return
+        raw = weights.load(self.draft_ids, 0, count * 4)
+        self.drafts = [int.from_bytes(raw[index * 4 : index * 4 + 4], "little") for index in range(count)]
+
+    def _copy_u32(self, src, dest, count: int) -> None:
+        encoder = self.encoder
+        encoder.setComputePipelineState_(self.lib.pipelines["copy_u32"])
+        if isinstance(src, tuple):
+            bind(encoder, 0, src[0], int(src[1]))
+        else:
+            bind(encoder, 0, src)
+        if isinstance(dest, tuple):
+            bind(encoder, 1, dest[0], int(dest[1]))
+        else:
+            bind(encoder, 1, dest)
+        encoder.dispatchThreads_threadsPerThreadgroup_(_size(count), _size(count))
+
+    def _mtp_project(self, ids) -> None:
+        """Each stream is ``fc_hidden`` of that slice plus the token embedding."""
+        self._embed_from(ids)
+        self._copy(self.half, self.mtp_embed, _HIDDEN)
+        gain, gain_at, _shape = self.weight("mtp.pre_fc_norm_embedding.weight")
+        self._norm(self.mtp_embed, 0, gain, gain_at, _HIDDEN)
+        self._linear_from(self.half, "mtp.fc_embedding.weight")
+        self._copy(self.wide, self.mtp_embed, _HIDDEN)
+        gain, gain_at, _shape = self.weight("mtp.pre_fc_norm_hidden.weight")
+        self._norm(self.mtp_state, 0, gain, gain_at, 8192)
+        for stream in range(4):
+            self._linear_from((self.half, stream * _HIDDEN * 2), "mtp.fc_hidden.weight")
+            at = stream * _HIDDEN * 2
+            self._copy(self.wide, (self.streams, at), _HIDDEN)
+            self._add_at((self.streams, at), self.mtp_embed)
+
+    def _mtp_layer(self, pos: int) -> None:
+        prefix = "mtp.layers.0."
+        mixed = self._read(prefix + "attn_hyper_connection.")
+        saved = (self.kv, self.kv_len)
+        self.kv = self.mtp_kv
+        self.kv_len = int(pos)
+        mixed = self._attention(prefix, 0, mixed)
+        self.kv, self.kv_len = saved
+        self._write(prefix + "attn_hyper_connection.", mixed)
+        mixed = self._read(prefix + "mlp_hyper_connection.")
+        mixed = self._moe(prefix, _LAYERS, mixed)
+        self._write(prefix + "mlp_hyper_connection.", mixed)
+        self.mtp_pos = int(pos) + 1
+
+    def _add_at(self, dest, src) -> None:
+        encoder = self.encoder
+        encoder.setComputePipelineState_(self.lib.pipelines["add_f16"])
+        if isinstance(dest, tuple):
+            bind(encoder, 0, dest[0], int(dest[1]))
+        else:
+            bind(encoder, 0, dest)
+        bind(encoder, 1, src)
+        factor = ctypes.c_float(1.0)
+        self.held.append(factor)
+        encoder.setBytes_length_atIndex_(factor, 4, 2)
         encoder.dispatchThreads_threadsPerThreadgroup_(_size(_HIDDEN), _size(256))
 
     def _layer(self, layer: int) -> None:
@@ -382,7 +504,8 @@ class Engine:
         mixed = self._read(prefix + "mlp_hyper_connection.")
         mixed = self._moe(prefix, layer, mixed)
         self._write(prefix + "mlp_hyper_connection.", mixed)
-        self._kick()
+        if (layer + 1) % 4 == 0 or layer + 1 == _LAYERS:
+            self._kick()
 
     def _linear(self, source, name: str):
         handle, offset, shape = self.weight(name)
@@ -726,8 +849,8 @@ class Engine:
         encoder.setBytes_length_atIndex_(span, 4, 4)
         encoder.dispatchThreads_threadsPerThreadgroup_(_size(8192), _size(256))
 
-    def _head(self) -> None:
-        self._read("model.language_model.hyper_connection_mixer.")
+    def _head(self, mixer: str = "model.language_model.hyper_connection_mixer.") -> None:
+        self._read(mixer)
         self._copy(self.wide, self.pad, _HIDDEN)
         head, offset, shape = self.weight("lm_head.weight")
         cols, inner = int(shape[0]), int(shape[1])
@@ -867,7 +990,7 @@ class Engine:
     ) -> None:
         """Add this layer's router ids into the active histogram."""
         hist = getattr(self, "_route_hist", None)
-        if hist is None or self.encoder is None or tokens < 1:
+        if hist is None or self.encoder is None or tokens < 1 or int(layer) >= _LAYERS:
             return
         slot = 0 if prefill else 1
         hist_at = (slot * _LAYERS + int(layer)) * _EXPERTS * 4
