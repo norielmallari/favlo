@@ -349,6 +349,7 @@ class Engine:
         self.ensure(self.kv_len + 1)
         self.tokens.append(int(token))
         self.sample_at = self.kv_len
+        self._start_ngram()
         self._begin()
         row = self.vision_rows.get(self.kv_len)
         if row is not None:
@@ -776,7 +777,10 @@ class Engine:
         bind(encoder, 3, self.extra)
         encoder.dispatchThreadgroups_threadsPerThreadgroup_(_size(1), _size(32))
 
-    def _ngram(self) -> None:
+    def _start_ngram(self) -> None:
+        """Read this token's n-gram rows while the host encodes the first layers."""
+        import threading
+
         from qwen4_35b_a3b.metal41.chunk import ngram_rows
 
         token = self.tokens[-1]
@@ -784,7 +788,19 @@ class Engine:
         older = int(self.past[-2])
         rows = ngram_rows(self.hash, token, previous, older)
         raw = bytearray(16 * 132)
-        read_rows(self.record.ngram_fd, rows, memoryview(raw), self.ngram_cache, workers=1)
+        worker = threading.Thread(
+            target=read_rows,
+            args=(self.record.ngram_fd, rows, memoryview(raw), self.ngram_cache),
+            kwargs={"workers": 1},
+            daemon=True,
+        )
+        worker.start()
+        self._ngram_job = (worker, raw)
+
+    def _ngram(self) -> None:
+        worker, raw = self._ngram_job
+        self._ngram_job = None
+        worker.join()
         weights.store(self.ngram_raw, 0, raw)
         prefix = "model.language_model.layers.1.ple."
         self._ngram_restore(self.ngram_raw, self.query, 1)
