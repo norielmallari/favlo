@@ -16,9 +16,10 @@ header hash is in place. A crash leaves the previous complete file. When the
 new token list extends a file already in the directory, a region whose stored
 bytes are a prefix of the new blob is copied forward and the new tail is
 written after it. The store root (``~/.favlo/prefix``, or one scratch name) is
-kept to 32 GiB when a budget is set. Past that, the oldest files under that
-root are deleted, across every model and checkpoint. The file just written
-stays, and so does every file named in a ``pinned`` sidecar under the root.
+kept to 32 GiB. Past that, the oldest files under that root are deleted, across
+every model and checkpoint. The file just written stays, and so does every file
+named in a ``pinned`` sidecar under the root. A pipeline does not pass this
+cap. A request ``favlo:prefix_budget`` replaces it for that request.
 """
 
 from __future__ import annotations
@@ -127,7 +128,8 @@ class PrefixHeader:
 class PrefixStore:
     """One model and one checkpoint. Lookup reads headers, then one file.
 
-    Eviction applies ``budget`` to every ``.bin`` under ``root``.
+    Eviction applies ``budget`` to every ``.bin`` under ``root``. The default
+    is 32 GiB. ``None`` turns eviction off.
     """
 
     def __init__(
@@ -137,7 +139,7 @@ class PrefixStore:
         model: str,
         digest: bytes,
         tag: str,
-        budget: int | None = None,
+        budget: int | None = DEFAULT_BUDGET,
     ) -> None:
         digest_bytes = bytes(digest)
         if len(digest_bytes) != 32:
@@ -365,6 +367,7 @@ def aim_session(
         store.budget = budget
         return
     else:
+        store.budget = DEFAULT_BUDGET
         return
     if store.directory != dest:
         store.directory = dest

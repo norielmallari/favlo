@@ -17,7 +17,6 @@ from typing import Any
 
 from favlo.memory import memory
 from favlo.prefix import (
-    DEFAULT_BUDGET,
     PrefixHeader,
     PrefixSession,
     PrefixStore,
@@ -169,6 +168,5 @@ def open_prefix(runtime: Any) -> PrefixSession:
         model=PIPELINE,
         digest=checkpoint_digest(runtime.root),
         tag=f"{runtime.kv_cache}-{runtime.weights.dense_tag}",
-        budget=DEFAULT_BUDGET,
     )
     return PrefixSession(store, InklingPrefix(runtime))

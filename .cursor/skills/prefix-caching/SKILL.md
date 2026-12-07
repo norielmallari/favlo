@@ -19,7 +19,7 @@ Another pipeline's adapter, region names, and pack functions are not a reference
 
 `longest()` reads every region into memory. The request path uses `matches()` and the adapter. A region name is unique inside one record. The store keeps the adapter's region order when it writes so install walks the file forward.
 
-The directory is `~/.favlo/prefix/<model>/<checkpoint>/<hash>.bin`. `<model>` is this pipeline's flag stem. The tag is the active key/value mode. The digest is `checkpoint_digest(root)`. Pass `budget=DEFAULT_BUDGET`. That budget caps every `.bin` under the store root (`~/.favlo/prefix`, or one scratch name), not one model alone. A file whose header does not parse is removed when the store opens. A file for another model, digest, or tag is ignored by lookup.
+The directory is `~/.favlo/prefix/<model>/<checkpoint>/<hash>.bin`. `<model>` is this pipeline's flag stem. The tag is the active key/value mode. The digest is `checkpoint_digest(root)`. Do not pass `budget`. `PrefixStore` caps every `.bin` under the store root (`~/.favlo/prefix`, or one scratch name) at 32 GiB, across every model and checkpoint. A file whose header does not parse is removed when the store opens. A file for another model, digest, or tag is ignored by lookup.
 
 ## Adapter
 
@@ -45,7 +45,6 @@ PrefixSession(
         model="<pipeline>",
         digest=checkpoint_digest(runtime.root),
         tag=runtime.kv_cache,
-        budget=DEFAULT_BUDGET,
     ),
     CacheAdapter(runtime),
 )

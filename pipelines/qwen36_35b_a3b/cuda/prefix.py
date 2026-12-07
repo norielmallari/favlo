@@ -5,7 +5,6 @@ from __future__ import annotations
 from typing import Any
 
 from favlo.prefix import (
-    DEFAULT_BUDGET,
     PrefixSession,
     PrefixStore,
     Region,
@@ -47,6 +46,5 @@ def open_session(runtime: Any) -> PrefixSession:
         model="qwen36_35b_a3b",
         digest=checkpoint_digest(runtime.root),
         tag=runtime.kv_cache,
-        budget=DEFAULT_BUDGET,
     )
     return PrefixSession(store, CacheAdapter(runtime))

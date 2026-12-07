@@ -13,7 +13,6 @@ from typing import Any
 import numpy as np
 
 from favlo.prefix import (
-    DEFAULT_BUDGET,
     PrefixHeader,
     PrefixSession,
     PrefixStore,
@@ -42,7 +41,6 @@ def open_session(runtime: Any) -> PrefixSession:
                 if runtime.kv_cache == "half"
                 else f"{runtime.kv_cache}-mrope-mtp"
             ),
-            budget=DEFAULT_BUDGET,
         ),
         CacheAdapter(runtime),
     )

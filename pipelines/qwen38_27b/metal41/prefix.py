@@ -17,7 +17,6 @@ from typing import Any
 import numpy as np
 
 from favlo.prefix import (
-    DEFAULT_BUDGET,
     PrefixHeader,
     PrefixSession,
     PrefixStore,
@@ -41,7 +40,6 @@ def open_session(runtime: Any) -> PrefixSession:
             model="qwen38_27b",
             digest=checkpoint_digest(runtime.root),
             tag=_prefix_tag(runtime.kv_cache),
-            budget=DEFAULT_BUDGET,
         ),
         CacheAdapter(runtime),
     )

@@ -2,7 +2,20 @@
 
 from pathlib import Path
 
-from favlo.prefix import PrefixRecord, PrefixStore, Region
+from favlo.prefix import DEFAULT_BUDGET, PrefixRecord, PrefixSession, PrefixStore, Region, aim_session
+
+
+def test_an_omitted_budget_is_the_global_cap(tmp_path: Path) -> None:
+    store = PrefixStore(tmp_path, model="qwen4_35b_a3b", digest=bytes(32), tag="half")
+    assert store.budget == DEFAULT_BUDGET
+
+
+def test_a_home_request_without_a_budget_restores_the_global_cap(tmp_path: Path) -> None:
+    store = PrefixStore(
+        tmp_path, model="qwen4_35b_a3b", digest=bytes(32), tag="half", budget=1
+    )
+    aim_session(PrefixSession(store, object()), budget=None, scratch=None)
+    assert store.budget == DEFAULT_BUDGET
 
 
 def test_budget_evicts_across_models(tmp_path: Path) -> None:

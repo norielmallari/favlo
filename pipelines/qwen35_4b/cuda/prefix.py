@@ -11,7 +11,6 @@ import struct
 from typing import Any
 
 from favlo.prefix import (
-    DEFAULT_BUDGET,
     PrefixHeader,
     PrefixSession,
     PrefixStore,
@@ -41,7 +40,6 @@ def open_session(runtime: Any) -> PrefixSession:
             model=STEM,
             digest=checkpoint_digest(runtime.root),
             tag=str(runtime.kv_cache),
-            budget=DEFAULT_BUDGET,
         ),
         CacheAdapter(runtime),
     )
