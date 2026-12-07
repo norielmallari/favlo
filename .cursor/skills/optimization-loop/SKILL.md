@@ -1,6 +1,6 @@
 ---
 name: optimization-loop
-description: Optimize one Favlo language-model pipeline toward its prefill or decode ceiling. Use when raising tok/s, closing a prefill or decode gap, or when the user asks for an optimization loop on a text model. Do not use for image generation time or music prompting.
+description: Optimize one Favlo language-model pipeline toward its prefill or decode ceiling. The keep-or-revert context is 32768 tokens. Use when raising tok/s, closing a prefill or decode gap, or when the user asks for an optimization loop on a text model. Do not use for image generation time or music prompting.
 ---
 
 # Language-model optimization
@@ -51,13 +51,19 @@ uv run favlo --<pipeline> kernels
 uv run python -m harness.coding --model <pipeline>
 ```
 
-After that command exits 0, run the synthetic agent. Its printed prefill and decode are the only tok/s measurement. A coding-agent line is not that measurement.
+The keep-or-revert probe runs before the coding agent. It is one prompt of 32768 tokens, decode filled to 128, thinking off, and MTP off. Temperature stays 0. Keep the change only when that decode rate is higher than the previous 32768 decode on the same pack. A shorter prompt does not keep a change. Revert the modification when the rate is not higher, and do not run the coding agent for that attempt.
+
+```text
+uv run python -m harness.synthetic --model <pipeline> --thinking off --mtp off --tokens 32768 --decode 128 --warmup 0
+```
+
+A harness that calls the listener uses `attach` and does not take the lock. After the 32768 probe keeps the change, run the coding agent above. After that command exits 0, run the synthetic agent at the published lengths. Its printed prefill and decode are the published tok/s measurement. A coding-agent line is not that measurement. A 32768 line is not a research row.
 
 ```text
 uv run python -m harness.synthetic --model <pipeline> --thinking off
 ```
 
-The defaults are the measurement: temperature 0, decode filled to 128, and prompt lengths 512, 1024, 4096, and 10000. A harness that calls the listener uses `attach` and does not take the lock.
+The published lengths are temperature 0, decode filled to 128, and prompts of 512, 1024, 4096, and 10000.
 
 ## 4. Commit
 
@@ -71,7 +77,7 @@ A failed pipeline smoke, a failed coding agent, or a failed synthetic run is not
 
 ## 5. Compare
 
-A phase is done when the synthetic rate for that phase is at least 90% of the kernel ceiling. Use the row whose prompt length is nearest the context that ceiling names. Prefill is that row's prefill tok/s. Decode is that row's decode tok/s. Do not run the file agent, and do not compare a file-agent rate or a coding-agent rate.
+The optimization target is decode at 32768 prompt tokens. Compare that rate with the previous 32768 decode. A phase is done when that decode rate is at least 90% of the kernel ceiling. Use the ceiling row nearest 32768 when the file has one. Do not invent a 32768 kernel time. Prefill is that probe's prefill tok/s. Decode is that probe's decode tok/s. The published four-length rate does not replace this test. Do not run the file agent, and do not compare a file-agent rate or a coding-agent rate.
 
 If it is short, modify again and run section 3. Reuse the saved ceiling unless a designed kernel changed. Each synthetic run is a new measurement. Commit again when the coding agent passes and that synthetic run prints its rates.
 
