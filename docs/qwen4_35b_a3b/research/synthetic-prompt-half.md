@@ -67,3 +67,5 @@ The packed folder is `<snapshot>-fp8-e20`. Language projections are fp8. Of the 
 Later finds are appended here. The sections above stay as committed.
 
 An earlier run of the same command on 7 December 2026 recorded 1407.05 / 47.16, 1594.14 / 47.20, 1605.29 / 45.86, and 1455.45 / 45.54 tok/s. A later run the same day, before the 32-row activation stage, recorded 1423.52 / 41.99, 1579.63 / 38.44, 1613.87 / 42.46, and 1447.88 / 41.00 tok/s. The 1436.00 / 42.00, 1603.91 / 42.90, 1433.85 / 38.46, and 1479.11 / 39.25 table replaced both. The table above replaces that one.
+
+The same command on the fp8-e50 pack, 5248 of 10496 routed experts in fp8, recorded 1289.76 / 39.62, 1509.92 / 40.03, 1534.83 / 39.27, and 1240.57 / 38.41 tok/s. The clocks were 512 tok in 0.40 s and 128 in 3.23 s, 1024 in 0.68 s and 128 in 3.20 s, 4096 in 2.67 s and 128 in 3.26 s, and 10000 in 8.06 s and 128 in 3.33 s. End to end was 176.31, 296.91, 712.31, and 889.20 tok/s. A search on 7 December 2026 for those four prefill rates and those four decode rates did not find this table. The overlaps were other machines and other quants, including about 40 tok/s decode on a 24 GB M5 with MTP on.

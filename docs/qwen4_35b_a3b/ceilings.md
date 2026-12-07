@@ -28,7 +28,7 @@
 ## Decode kernels
 
 - Decode attention is `attend_split` and `attend_combine`. A slice is 256 keys. Eight query heads share one key load.
-- An fp8 GEMV with K of 8192 and at most 256 rows is `gemv_fp8_part` plus `gemv_fp8_reduce`. Wider fp8 rows stay on `gemv_fp8_half`.
+- An fp8 GEMV with K of 8192 and more than 4 rows, up to 256, is `gemv_fp8_part` plus `gemv_fp8_reduce`. A 4-row matrix of that K, and every wider fp8 matrix, stays on `gemv_fp8_half`.
 - Context 1024, first token, the isolated dispatches that returned a GPU start. Three hundred seventy-one dispatches per token, including `gemv_fp8_reduce`, returned a zero GPU start and are absent from this table and from the totals.
 
 | Kernel | Count | µs |

@@ -894,7 +894,7 @@ class Engine:
         cols, inner = int(shape[0]), int(shape[1])
         if self._fp8(name) and cols % 4 == 0:
             parts = 0
-            if inner >= 8192 and inner % 32 == 0 and cols <= 32:
+            if inner >= 8192 and inner % 32 == 0 and 4 < cols <= 32:
                 parts = 32
             elif inner >= 8192 and inner % 16 == 0 and cols <= 256:
                 parts = 16
