@@ -29,6 +29,7 @@ Note topics are `prompt`, `cache`, `prefix_load`, `prefix_store`, `prefix_store_
 | `qwen36_35b_a3b` | language | `load` bytes, `prefill` tok, `decode` tok. Commands: `download` bytes, `quantize` bytes | load, prefill, decode, and those command rows | yes | `prompt`, `cache`, `prefix_load`, `prefix_store`, `prefix_store_failed`, `mtp_depth`, `mtp`, `context` | prefill, decode |
 | `qwen38_27b` | language | `load` bytes, `prefill` tok, `decode` tok. Command: `download` bytes | load, prefill, decode, and the download row | yes | `prompt`, `cache`, `prefix_load`, `prefix_store`, `prefix_store_failed`, `mtp_depth`, `mtp`, `context` | prefill, decode |
 | `qwen35_4b` | language | `load` bytes, `prefill` tok, `decode` tok. Command: `quantize` files | load, prefill, decode, and the quantize row | yes | `prompt`, `cache`, `prefix_load`, `prefix_store`, `prefix_store_failed`, `mtp_depth`, `mtp` | prefill, decode |
+| `qwen4_35b_a3b` | language | `load` bytes, `prefill` tok, `decode` tok | load, prefill, decode | yes | `prompt`, `cache`, `prefix_load`, `prefix_store`, `prefix_store_failed`, `mtp_depth`, `mtp`, `context`, `vision` | prefill, decode, load |
 | `ace_step_15_turbo` | music | no | no | no | no | no |
 | `voxcpm2` | voice | no | no | no | no | no |
 | `bge_m3` | embeddings | no | no | no | no | no |

@@ -23,8 +23,18 @@ _LIBC.pread.restype = ctypes.c_ssize_t
 _F_RDAHEAD = 45
 
 
-def pread_into(fd: int, view: memoryview, offset: int = 0, *, chunk: int = PREAD_CHUNK) -> None:
-    """Copy ``len(view)`` bytes from ``fd`` at ``offset`` into ``view``."""
+def pread_into(
+    fd: int,
+    view: memoryview,
+    offset: int = 0,
+    *,
+    chunk: int = PREAD_CHUNK,
+    on_chunk=None,
+) -> None:
+    """Copy ``len(view)`` bytes from ``fd`` at ``offset`` into ``view``.
+
+    ``on_chunk`` receives the bytes just copied. The n-gram read leaves it unset.
+    """
     remaining = len(view)
     cursor = int(offset)
     while remaining:
@@ -44,6 +54,8 @@ def pread_into(fd: int, view: memoryview, offset: int = 0, *, chunk: int = PREAD
             copied += int(got)
         cursor += step
         remaining -= step
+        if on_chunk is not None:
+            on_chunk(step)
 
 
 def advise_sequential(fd: int) -> None:
@@ -62,7 +74,7 @@ def advise_random(fd: int) -> None:
         return
 
 
-def pread_file(path: Path, view: memoryview, *, chunk: int = PREAD_CHUNK) -> None:
+def pread_file(path: Path, view: memoryview, *, chunk: int = PREAD_CHUNK, on_chunk=None) -> None:
     """Read a whole sequential file into ``view`` with read-ahead enabled."""
     fd = os.open(path, os.O_RDONLY)
     try:
@@ -70,7 +82,7 @@ def pread_file(path: Path, view: memoryview, *, chunk: int = PREAD_CHUNK) -> Non
             fcntl.fcntl(fd, _F_RDAHEAD, 1)
         except OSError:
             pass
-        pread_into(fd, view, 0, chunk=chunk)
+        pread_into(fd, view, 0, chunk=chunk, on_chunk=on_chunk)
     finally:
         os.close(fd)
 

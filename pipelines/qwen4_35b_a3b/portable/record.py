@@ -8,19 +8,24 @@ from pathlib import Path
 
 from favlo.memory import memory as weights
 from qwen4_35b_a3b.portable.layout import advise_random, coalesce_rows, pread_file, pread_rows
+from qwen4_35b_a3b.portable.progress import LoadRow
 
 
 class Record:
     """Resident weights and experts in shared memory. The n-gram file stays on SSD."""
 
-    def __init__(self, root: Path, owner: str) -> None:
+    def __init__(self, root: Path, owner: str, console=None) -> None:
         self.root = root
         self.owner = owner
+        self.console = console
         self.manifest = json.loads((root / "manifest.json").read_text())
         resident_bytes = int(self.manifest["resident"]["bytes"])
-        self.resident = self._pread(root / "resident.bin", resident_bytes)
         expert_bytes = int(self.manifest["experts"]["bytes"])
-        self.experts = self._pread(root / "experts" / "images.bin", expert_bytes)
+        detail = getattr(console, "load_detail", "") if console is not None else ""
+        loading = LoadRow(console, resident_bytes + expert_bytes, detail or root.name)
+        self.resident = self._pread(root / "resident.bin", resident_bytes, loading)
+        self.experts = self._pread(root / "experts" / "images.bin", expert_bytes, loading)
+        loading.close()
         self.ngram_fd = os.open(root / "ngram.bin", os.O_RDONLY)
         advise_random(self.ngram_fd)
         self.ngram_stride = int(self.manifest["ngram"]["stride"])
@@ -46,7 +51,9 @@ class Record:
     def vision(self):
         if self._vision is None:
             nbytes = int(self.manifest["vision"]["bytes"])
-            self._vision = self._pread(self.root / "vision.bin", nbytes)
+            loading = LoadRow(self.console, nbytes, "vision")
+            self._vision = self._pread(self.root / "vision.bin", nbytes, loading)
+            loading.close()
         return self._vision
 
     def drop_vision(self) -> None:
@@ -57,12 +64,16 @@ class Record:
 
     def mtp(self):
         if self._mtp is None:
-            self._mtp = self._pread(self.root / "mtp.bin", int(self.manifest["mtp"]["bytes"]))
+            nbytes = int(self.manifest["mtp"]["bytes"])
+            loading = LoadRow(self.console, nbytes, "mtp")
+            self._mtp = self._pread(self.root / "mtp.bin", nbytes, loading)
+            loading.close()
         return self._mtp
 
-    def _pread(self, path: Path, nbytes: int):
+    def _pread(self, path: Path, nbytes: int, loading: LoadRow):
         handle = weights.allocate(nbytes, owner=self.owner, storage="shared")
-        pread_file(path, weights.map(handle, 0, nbytes))
+        report = loading.add if loading.progress is not None else None
+        pread_file(path, weights.map(handle, 0, nbytes), on_chunk=report)
         return handle
 
 

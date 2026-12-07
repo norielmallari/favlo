@@ -60,7 +60,7 @@ class Qwen4Pipeline(LanguagePipeline):
         session = Session.__new__(Session)
         owner = kwargs.get("owner")
         text = owner if isinstance(owner, str) and owner else f"qwen4_35b_a3b:{id(session)}"
-        session.record = Record(path, text)
+        session.record = Record(path, text, kwargs.get("console"))
         session._owner = text
         session._stop = None
         return session

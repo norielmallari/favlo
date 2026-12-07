@@ -26,6 +26,7 @@ from qwen4_35b_a3b.portable.context import (
 )
 from qwen4_35b_a3b.portable.layout import RowCache, coalesce_rows, pread_into, pread_rows, read_rows
 from qwen4_35b_a3b.portable.prefix import pack_planes, unpack_planes
+from qwen4_35b_a3b.portable.progress import LoadRow, begin_decode, end_phase, note_decode
 from qwen4_35b_a3b.portable.quantize import fp8_expert_count, promote_hits
 from qwen4_35b_a3b.portable.sampling import VARIANTS
 from qwen4_35b_a3b.portable.stream import Live, growth, suppress_trace, trace_open
@@ -60,6 +61,71 @@ def test_ngram_stride_matches_fp8_row() -> None:
 def test_fp8_expert_share() -> None:
     assert fp8_expert_count(41 * 256, 20) == 2099
     assert fp8_expert_count(41 * 256, 50) == 5248
+
+
+def test_pread_reports_each_chunk(tmp_path) -> None:
+    path = tmp_path / "blob.bin"
+    path.write_bytes(b"abcdefghij")
+    fd = os.open(path, os.O_RDONLY)
+    seen: list[int] = []
+    try:
+        out = bytearray(10)
+        pread_into(fd, memoryview(out), on_chunk=seen.append, chunk=4)
+    finally:
+        os.close(fd)
+    assert bytes(out) == b"abcdefghij"
+    assert seen == [4, 4, 2]
+
+
+class _Row:
+    def __init__(self) -> None:
+        self.closed = False
+        self.done = 0
+
+
+class _Console:
+    def __init__(self, *, bars: bool, live: bool) -> None:
+        self.shows_bars = bars
+        self.live_decode = live
+        self.opened: tuple | None = None
+        self.summary = ""
+        self.logged = ""
+
+    def begin(self, phase: str, **kwargs: object) -> _Row:
+        self.opened = (phase, kwargs)
+        return _Row()
+
+    def count(self, progress: _Row, done: int) -> None:
+        progress.done = done
+
+    def end(self, progress: _Row, summary: str) -> None:
+        progress.closed = True
+        self.summary = summary
+
+    def log(self, line: str) -> None:
+        self.logged = line
+
+
+def test_load_and_decode_rows_post_counts() -> None:
+    quiet = _Console(bars=False, live=False)
+    assert LoadRow(quiet, 100, "weights").progress is None
+    assert begin_decode(quiet) is None
+    end_phase(quiet, None, "decode 1.00 tok/s (1 tok in 1.00s)")
+    assert quiet.logged.startswith("decode ")
+    live = _Console(bars=True, live=True)
+    loading = LoadRow(live, 8, "weights")
+    loading.add(4)
+    loading.add(4)
+    assert loading.progress is not None and loading.progress.done == 8
+    loading.close()
+    assert live.summary.startswith("load ")
+    row = begin_decode(live)
+    note_decode(live, row, 3)
+    assert live.opened is not None and live.opened[0] == "decode"
+    assert live.opened[1]["total"] == 0
+    assert row.done == 3
+    end_phase(live, row, "decode 2.00 tok/s (2 tok in 1.00s)")
+    assert row.closed
 
 
 def test_firing_promote_keeps_the_lower_index() -> None:

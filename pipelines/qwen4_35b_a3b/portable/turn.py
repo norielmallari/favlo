@@ -7,6 +7,7 @@ import re
 import time
 
 from favlo.console import format_rate
+from qwen4_35b_a3b.portable.progress import begin_decode, end_phase, note_decode
 from favlo.prefix import (
     PrefixSession,
     PrefixStore,
@@ -79,8 +80,8 @@ def run_turn(reply, runtime, body: dict, selection, args) -> None:
     prefill_seconds = max(time.perf_counter() - started, 1e-3)
     if progress is not None:
         console.end(progress, format_rate("prefill", fresh, prefill_seconds))
-    session.note(prompt)
-    _flush_prefix(session, console)
+    if console is not None:
+        console.note("context", tokens=int(engine.ctx))
     limit = min(_limit(body), max(0, CONTEXT_CAP - int(engine.kv_len)))
     stops = _stops(body)
     fill = bool(body.get("favlo:fill_decode"))
@@ -98,60 +99,68 @@ def run_turn(reply, runtime, body: dict, selection, args) -> None:
         live.cached = cached
         live.loaded = loaded
         live.open()
-    started = time.perf_counter()
     thinking = effort != "off"
     use_mtp = _mtp_enabled(body, selection)
     depth = _mtp_depth(body, selection)
     engine.mtp_depth = depth if use_mtp else 0
     engine.drafts = []
+    if console is not None and use_mtp:
+        console.note("mtp_depth", depth=depth)
+    decode_row = begin_decode(console)
+    started = time.perf_counter()
     _arm_trace(sampler, chat, thinking, "", 0)
-    token = next(iter(_STOP)) if limit < 1 else engine.first(sampler)
     produced: list[int] = []
     capped = False
     shown = ""
-    draft = list(engine.drafts) if use_mtp else []
+    draft: list[int] = []
     accepts = 0
-    tries = 1 if use_mtp and limit >= 1 else 0
-    while (fill or token not in _STOP) and len(produced) < limit:
-        produced.append(token)
-        decoded = chat.decode(produced)
-        if decoded.endswith("\ufffd"):
-            decoded = decoded[:-1]
-        safe = _visible(decoded, stops)
-        piece = growth(shown, safe)
-        if live is not None and piece:
-            try:
-                live.push(piece)
-            except OSError:
-                return
-        shown = safe
-        if not fill and _hit_stop(decoded, stops):
-            break
-        if len(produced) >= limit:
-            capped = True
-            break
-        _arm_trace(sampler, chat, thinking, shown, len(produced))
-        token = engine.decode(token, sampler)
-        if draft and token == draft[0]:
-            accepts += 1
-        if use_mtp and (fill or token not in _STOP) and len(produced) < limit:
-            draft = list(engine.drafts)
-            tries += 1
-        else:
-            draft = []
-    decode_seconds = max(time.perf_counter() - started, 1e-3)
+    tries = 0
+    disconnected = False
+    try:
+        token = next(iter(_STOP)) if limit < 1 else engine.first(sampler)
+        draft = list(engine.drafts) if use_mtp else []
+        tries = 1 if use_mtp and limit >= 1 else 0
+        while (fill or token not in _STOP) and len(produced) < limit:
+            produced.append(token)
+            note_decode(console, decode_row, len(produced))
+            decoded = chat.decode(produced)
+            if decoded.endswith("\ufffd"):
+                decoded = decoded[:-1]
+            safe = _visible(decoded, stops)
+            piece = growth(shown, safe)
+            if live is not None and piece:
+                try:
+                    live.push(piece)
+                except OSError:
+                    disconnected = True
+                    break
+            shown = safe
+            if not fill and _hit_stop(decoded, stops):
+                break
+            if len(produced) >= limit:
+                capped = True
+                break
+            _arm_trace(sampler, chat, thinking, shown, len(produced))
+            token = engine.decode(token, sampler)
+            if draft and token == draft[0]:
+                accepts += 1
+            if use_mtp and (fill or token not in _STOP) and len(produced) < limit:
+                draft = list(engine.drafts)
+                tries += 1
+            else:
+                draft = []
+    finally:
+        decode_seconds = max(time.perf_counter() - started, 1e-3)
+        end_phase(console, decode_row, format_rate("decode", len(produced), decode_seconds))
+    if disconnected:
+        return
     if console is not None and use_mtp:
         console.note("mtp", accepts=accepts, tries=tries, depth=depth)
     runtime._cached_tokens = int(cached)
     runtime._prefill_seconds = float(prefill_seconds)
     runtime._decode_seconds = float(decode_seconds)
     runtime._turn_done = True
-    if console is not None:
-        progress = console.begin("decode", total=len(produced))
-        console.end(progress, format_rate("decode", len(produced), decode_seconds))
     tokens = produced
-    session.note(prompt + tokens)
-    _flush_prefix(session, console)
     text = _trim_stops(chat.decode(tokens), stops)
     reasoning, answer, calls = _split(text)
     if not _tools_enabled(body):
@@ -167,7 +176,9 @@ def run_turn(reply, runtime, body: dict, selection, args) -> None:
                 capped=capped,
             )
         except OSError:
+            _keep_prefix(session, console, prompt, tokens)
             return
+        _keep_prefix(session, console, prompt, tokens)
         return
     _write(
         reply,
@@ -187,6 +198,7 @@ def run_turn(reply, runtime, body: dict, selection, args) -> None:
         cached=cached,
         loaded=loaded,
     )
+    _keep_prefix(session, console, prompt, tokens)
 
 
 def _arm_trace(sampler: dict, chat: Chat, thinking: bool, shown: str, count: int) -> None:
@@ -622,6 +634,12 @@ def _usage(prompt: int, completion: int, cached: int, loaded: bool) -> dict:
     if loaded and isinstance(details, dict) and not details.get("prefix_load_tokens"):
         details["prefix_load_tokens"] = cached
     return usage
+
+
+def _keep_prefix(session, console, prompt: list[int], tokens: list[int]) -> None:
+    """Write the prefix after the reply. Decode does not wait on the copy."""
+    session.note(list(prompt) + list(tokens))
+    _flush_prefix(session, console)
 
 
 def _flush_prefix(session, console) -> None:
