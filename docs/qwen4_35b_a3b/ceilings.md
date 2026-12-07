@@ -52,4 +52,5 @@
 | 10000 | 21537.0 | 46.43 |
 
 - `gemv_fp8_half` is the kernel time that remains above the byte floor. The head GEMV alone, 524,451,840 bytes in 1790.0 µs, is 293 GB/s.
+- The table above is the four-row simdgroup. The kernel now stages one activation slice for 32 rows. Recompute this table before using it as the current kernel ceiling.
 - The 90 percent test against this kernel ceiling is the synthetic decode at the same prompt length. The bandwidth ceilings above are the higher bar.

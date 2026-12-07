@@ -2125,43 +2125,62 @@ static inline float qwen4_fp8_dot4(uint word, float scale, float a0, float a1, f
     return sum * scale;
 }
 
+// Thirty-two rows share one staged activation. Each simdgroup still owns four rows.
 kernel void gemv_fp8_half(
     device const half* activation [[buffer(0)]],
     device const uchar* codes [[buffer(1)]],
     device const uchar* scales [[buffer(2)]],
     device half* destination [[buffer(3)]],
     constant uint& inner [[buffer(4)]],
+    constant uint& cols [[buffer(5)]],
     uint lane [[thread_index_in_simdgroup]],
+    uint sg [[simdgroup_index_in_threadgroup]],
+    uint tid [[thread_index_in_threadgroup]],
     uint group [[threadgroup_position_in_grid]])
 {
-    uint row0 = group * 4u;
+    uint row0 = group * 32u + sg * 4u;
+    bool live = row0 + 3u < cols;
     uint blocks = inner >> 5u;
     device const uchar* rows = codes + (ulong)row0 * inner;
     device const uchar* row_scales = scales + (ulong)row0 * blocks;
+    threadgroup half staged[2048];
     float4 acc = float4(0.0f);
-    uint words = inner >> 2u;
-    for (uint i = lane; i < words; i += 32u) {
-        uint k = i << 2u;
-        uint block = k >> 5u;
-        float a0 = float(activation[k]);
-        float a1 = float(activation[k + 1u]);
-        float a2 = float(activation[k + 2u]);
-        float a3 = float(activation[k + 3u]);
-        uint w0 = *(device const uint*)(rows + k);
-        uint w1 = *(device const uint*)(rows + inner + k);
-        uint w2 = *(device const uint*)(rows + inner * 2u + k);
-        uint w3 = *(device const uint*)(rows + inner * 3u + k);
-        acc.x = fma(qwen4_fp8_dot4(w0, QWEN4_E8M0_LUT[row_scales[block]], a0, a1, a2, a3), 1.0f, acc.x);
-        acc.y = fma(qwen4_fp8_dot4(w1, QWEN4_E8M0_LUT[row_scales[blocks + block]], a0, a1, a2, a3), 1.0f, acc.y);
-        acc.z = fma(qwen4_fp8_dot4(w2, QWEN4_E8M0_LUT[row_scales[blocks * 2u + block]], a0, a1, a2, a3), 1.0f, acc.z);
-        acc.w = fma(qwen4_fp8_dot4(w3, QWEN4_E8M0_LUT[row_scales[blocks * 3u + block]], a0, a1, a2, a3), 1.0f, acc.w);
+    for (uint base = 0u; base < inner; base += 2048u) {
+        uint n = min(2048u, inner - base);
+        for (uint i = tid; i < n; i += 256u) {
+            staged[i] = activation[base + i];
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (live) {
+            uint slice_words = n >> 2u;
+            for (uint i = lane; i < slice_words; i += 32u) {
+                uint k = base + (i << 2u);
+                uint local = i << 2u;
+                uint block = k >> 5u;
+                float a0 = float(staged[local]);
+                float a1 = float(staged[local + 1u]);
+                float a2 = float(staged[local + 2u]);
+                float a3 = float(staged[local + 3u]);
+                uint w0 = *(device const uint*)(rows + k);
+                uint w1 = *(device const uint*)(rows + inner + k);
+                uint w2 = *(device const uint*)(rows + inner * 2u + k);
+                uint w3 = *(device const uint*)(rows + inner * 3u + k);
+                acc.x = fma(qwen4_fp8_dot4(w0, QWEN4_E8M0_LUT[row_scales[block]], a0, a1, a2, a3), 1.0f, acc.x);
+                acc.y = fma(qwen4_fp8_dot4(w1, QWEN4_E8M0_LUT[row_scales[blocks + block]], a0, a1, a2, a3), 1.0f, acc.y);
+                acc.z = fma(qwen4_fp8_dot4(w2, QWEN4_E8M0_LUT[row_scales[blocks * 2u + block]], a0, a1, a2, a3), 1.0f, acc.z);
+                acc.w = fma(qwen4_fp8_dot4(w3, QWEN4_E8M0_LUT[row_scales[blocks * 3u + block]], a0, a1, a2, a3), 1.0f, acc.w);
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
     }
-    acc.x = simd_sum(acc.x);
-    acc.y = simd_sum(acc.y);
-    acc.z = simd_sum(acc.z);
-    acc.w = simd_sum(acc.w);
-    if (lane < 4u) {
-        destination[row0 + lane] = half(acc[lane]);
+    if (live) {
+        acc.x = simd_sum(acc.x);
+        acc.y = simd_sum(acc.y);
+        acc.z = simd_sum(acc.z);
+        acc.w = simd_sum(acc.w);
+        if (lane < 4u) {
+            destination[row0 + lane] = half(acc[lane]);
+        }
     }
 }
 

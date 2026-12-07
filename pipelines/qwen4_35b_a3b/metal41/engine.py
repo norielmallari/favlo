@@ -771,8 +771,10 @@ class Engine:
             bind(encoder, 1, handle, offset)
             bind(encoder, 2, handle, offset + cols * inner)
             bind(encoder, 3, self.wide)
-            self.lib._uints(encoder, 4, (inner,), self.held)
-            encoder.dispatchThreadgroups_threadsPerThreadgroup_(_size(cols // 4), _size(32))
+            self.lib._uints(encoder, 4, (inner, cols), self.held)
+            encoder.dispatchThreadgroups_threadsPerThreadgroup_(
+                _size((cols + 31) // 32), _size(256)
+            )
             return cols
         if cols <= 8192 and inner % 4 == 0:
             encoder = self.encoder
