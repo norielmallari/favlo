@@ -404,7 +404,7 @@ def response_object(
 
 
 def usage_object(prompt: int, completion: int, cached: int, reasoning_tokens: int) -> dict[str, Any]:
-    return {
+    usage = {
         "input_tokens": prompt,
         "output_tokens": completion,
         "total_tokens": prompt + completion,
@@ -414,6 +414,10 @@ def usage_object(prompt: int, completion: int, cached: int, reasoning_tokens: in
         },
         "output_tokens_details": {"reasoning_tokens": reasoning_tokens},
     }
+    from favlo.request_meter import apply_usage
+
+    apply_usage(usage)
+    return usage
 
 
 def remember(state: dict[str, Any] | None, body: dict[str, Any], response: dict[str, Any]) -> None:
@@ -499,12 +503,15 @@ class ChatWire:
             return
         extra = payload.pop("_chat_usage", None)
         chat = response_to_chat(payload, None)
+        usage = chat.get("usage")
         if isinstance(extra, dict):
-            usage = chat.setdefault("usage", {})
             if isinstance(usage, dict):
                 usage.update(extra)
             else:
                 chat["usage"] = extra
+                usage = extra
+        if isinstance(usage, dict):
+            stamp_chat_usage(payload, usage)
         self.model_id = payload.get("model") or self.model_id
         chat["model"] = self.model_id
         self._inner.json(status, chat)
@@ -626,6 +633,7 @@ class ChatWire:
             reason = "tool_calls" if calls else _wire_chat_reason(response)
             self._send([{"index": 0, "delta": {}, "finish_reason": reason}])
             usage = extra if isinstance(extra, dict) else {}
+            stamp_chat_usage(response, usage)
             self._inner.event(_chat_chunk(self, [], self._created, usage))
 
     def _announce_call(self, item: dict[str, Any]) -> None:
@@ -686,6 +694,7 @@ class ResponseWire:
 
     def json(self, status: int, payload: dict[str, Any]) -> None:
         if isinstance(payload, dict):
+            stamp_response_timings(payload)
             payload.pop("_chat_usage", None)
         self._inner.json(status, payload)
 
@@ -693,6 +702,7 @@ class ResponseWire:
         if payload.get("type") == "response.completed":
             response = payload.get("response")
             if isinstance(response, dict):
+                stamp_response_timings(response)
                 response.pop("_chat_usage", None)
         self._inner.event(payload)
 
@@ -733,6 +743,34 @@ def _chat_finish(payload: dict[str, Any], calls: bool) -> str:
     if payload.get("status") == "incomplete":
         return "length"
     return "stop"
+
+
+def stamp_response_timings(payload: dict[str, Any]) -> None:
+    """Copy the phase clocks onto the Responses usage object."""
+    extra = payload.get("_chat_usage")
+    usage = payload.get("usage")
+    if not isinstance(extra, dict) or not isinstance(usage, dict):
+        return
+    timings = extra.get("timings")
+    if isinstance(timings, dict):
+        usage.setdefault("timings", dict(timings))
+
+
+def stamp_chat_usage(response: dict[str, Any], usage: dict[str, Any]) -> None:
+    """Copy the disk load and the vision notes onto one chat usage object."""
+    source = response.get("usage")
+    if not isinstance(source, dict):
+        return
+    details = source.get("input_tokens_details")
+    if isinstance(details, dict) and isinstance(details.get("prefix_load_tokens"), int):
+        prompt = usage.get("prompt_tokens_details")
+        if not isinstance(prompt, dict):
+            prompt = {}
+            usage["prompt_tokens_details"] = prompt
+        prompt["prefix_load_tokens"] = details["prefix_load_tokens"]
+    vision = source.get("vision")
+    if isinstance(vision, list) and vision:
+        usage["vision"] = vision
 
 
 def _chat_usage(usage: Any, timings: dict[str, Any] | None) -> dict[str, Any]:

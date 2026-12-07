@@ -892,12 +892,16 @@ def _call(
     state = _child_state(message, control, message.get("kind") if isinstance(message.get("kind"), str) else "")
     reply = _ChildReply(proto, control["disconnect"])
     args = SimpleNamespace(max_memory=max_memory, console_ui=console, shutdown=None, lazy=True)
+    from favlo.request_meter import finish, reset
+
+    reset()
     try:
         call(reply, runtime, body, selection, args, state)
     finally:
         flush = getattr(console, "flush", None)
         if callable(flush):
             flush()
+        finish()
     _emit(
         proto,
         {

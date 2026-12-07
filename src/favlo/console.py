@@ -260,6 +260,9 @@ class Console:
 
     def log(self, line: str) -> None:
         """A durable line. The listening line stays plain text in every mode."""
+        from favlo.request_meter import observe_line
+
+        observe_line(line)
         self._record(line)
         boundary = _request_boundary(line)
         restore = self._apply_request_boundary(boundary) if boundary is not None else False
@@ -298,8 +301,11 @@ class Console:
 
         With the host consumer running, the call posts and returns. The host
         thread enqueues; the console thread formats and writes. Prefill and
-        decode do not wait.
+        decode do not wait. The request meter records the line before that post.
         """
+        from favlo.request_meter import observe_line
+
+        observe_line(format_note(topic, **fields))
         if self._host is not None:
             self._host.note(topic, dict(fields))
             return

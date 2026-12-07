@@ -17,8 +17,9 @@ import urllib.request
 from typing import Any
 
 from harness.benchmarks.serve import Server
-from harness.coding.loop import _wait_latest_decode, prefix_problems
-from harness.file_session import parse_requests, pipeline_log
+from harness.coding.loop import prefix_problems
+from harness.file_session import parse_requests
+from harness.turn_usage import usage_log
 
 _FIRST = "Reply with the single word apple."
 _SECOND = "Reply with the single word oats."
@@ -39,14 +40,15 @@ def main(argv: list[str] | None = None) -> int:
         print("auto does not score a prefix reload", flush=True)
         return 1
     server = Server(pipeline=stem)
+    records: list[dict[str, Any]] = []
     try:
         server.start()
         base = f"http://127.0.0.1:{server.port}/v1"
-        reply = _reply(base, _body(args.model, _FIRST))
-        _wait_latest_decode(server, stem)
+        reply, first = _reply(base, _body(args.model, _FIRST))
+        records.append(first)
         print("unloading model", flush=True)
         server.restart()
-        _reply(
+        _text, second = _reply(
             base,
             _body(
                 args.model,
@@ -57,9 +59,9 @@ def main(argv: list[str] | None = None) -> int:
                 ],
             ),
         )
-        _wait_latest_decode(server, stem)
+        records.append(second)
         problems = prefix_problems(
-            parse_requests(pipeline_log(server.log.text(), stem)),
+            parse_requests(usage_log(records)),
             preserve_thinking=args.preserve_thinking == "on",
         )
     finally:
@@ -83,7 +85,7 @@ def _body(model: str, content: str | list[dict[str, str]]) -> dict[str, Any]:
     }
 
 
-def _reply(base: str, body: dict[str, Any]) -> str:
+def _reply(base: str, body: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     request = urllib.request.Request(
         f"{base}/responses",
         data=json.dumps(body).encode(),
@@ -98,7 +100,31 @@ def _reply(base: str, body: dict[str, Any]) -> str:
         raise SystemExit(f"HTTP {exc.code} {detail}") from exc
     text = _output_text(payload)
     print(text, flush=True)
-    return text
+    usage = payload.get("usage") if isinstance(payload, dict) else None
+    return text, _record(usage if isinstance(usage, dict) else {})
+
+
+def _record(usage: dict[str, Any]) -> dict[str, Any]:
+    """One turn, in the shape ``usage_log`` reads."""
+    details = usage.get("input_tokens_details")
+    if not isinstance(details, dict):
+        details = {}
+    vision = usage.get("vision")
+    timings = usage.get("timings")
+    return {
+        "prompt_tokens": _count(usage.get("input_tokens")),
+        "completion_tokens": _count(usage.get("output_tokens")),
+        "cached_tokens": _count(details.get("cached_tokens")),
+        "prefix_load_tokens": _count(details.get("prefix_load_tokens")),
+        "vision": vision if isinstance(vision, list) else [],
+        "timings": timings if isinstance(timings, dict) else {},
+    }
+
+
+def _count(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return 0
+    return value
 
 
 def _output_text(body: object) -> str:

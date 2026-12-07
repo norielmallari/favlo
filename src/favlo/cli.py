@@ -204,6 +204,7 @@ def serving_runtime(name: str, requested: str | None = None, root: Path | None =
 
 def _help(names: Sequence[str]) -> str:
     lines = ["usage: favlo serve [--non-interactive]"]
+    lines.append("       favlo pair")
     lines.append("       favlo web")
     lines.append("       favlo media --pipeline <id> [key=value ...]")
     lines.extend(f"       favlo --{name} [args]" for name in names)
@@ -211,6 +212,7 @@ def _help(names: Sequence[str]) -> str:
     lines.append("  serve                  listen on this terminal")
     lines.append("  serve --non-interactive")
     lines.append("                         start the server daemon and exit")
+    lines.append("  pair                   approve this machine on Account")
     lines.append("  web                    start the API and the Expo app")
     lines.append("  media --pipeline <id>  run one media pipeline on a listening serve")
     width = max((len(name) for name in names), default=0)
@@ -347,6 +349,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         from favlo.listener import serve_main
 
         return int(serve_main(args[1:]))
+    if args[0] == "pair":
+        from favlo.device_client import main as pair_main
+
+        return int(pair_main(args[1:]))
     if args[0] == "web":
         from favlo.web_host import main as web_main
 

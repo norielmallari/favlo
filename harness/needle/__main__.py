@@ -16,18 +16,9 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import sys
-import time
 from pathlib import Path
 
-from harness.benchmarks.serve import Request, Server
-from harness.file_session import (
-    format_request,
-    format_summary,
-    parse_requests,
-    pipeline_log,
-    printed_requests,
-)
+from harness.benchmarks.serve import Request, Server, listed_kv
 from harness.needle.haystack import FILE_NAME, generate
 from harness.needle.loop import run_needle
 
@@ -79,7 +70,7 @@ def main(argv: list[str] | None = None) -> int:
         server = Server(args.max_memory, pipeline=stem)
         server.start()
         print(
-            f"kv {selection.kv_cache} mtp {args.mtp} depth {args.mtp_depth} "
+            f"kv {listed_kv(server.port, args.model)} mtp {args.mtp} depth {args.mtp_depth} "
             f"thinking {args.thinking} mode {args.mode}",
             flush=True,
         )
@@ -95,7 +86,6 @@ def main(argv: list[str] | None = None) -> int:
                 mode=args.mode,
             )
         )
-        _print_rates(server.log, stem)
     finally:
         if server is not None:
             server.stop()
@@ -131,22 +121,6 @@ def _prepare(workspace: Path, text: str) -> None:
                 child.rmdir()
     workspace.mkdir(parents=True, exist_ok=True)
     (workspace / FILE_NAME).write_text(text, encoding="utf-8")
-
-
-def _print_rates(log: object, model: str) -> None:
-    text = getattr(log, "text", None)
-    if not callable(text):
-        return
-    deadline = time.monotonic() + 2
-    requests = printed_requests(parse_requests(pipeline_log(text(), model)))
-    while time.monotonic() < deadline:
-        requests = printed_requests(parse_requests(pipeline_log(text(), model)))
-        if requests and requests[-1].decode:
-            break
-        time.sleep(0.05)
-    for index, request in enumerate(requests, start=1):
-        print(format_request(index, request), flush=True)
-    print(format_summary(requests, 0), flush=True)
 
 
 if __name__ == "__main__":

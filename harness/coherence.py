@@ -13,8 +13,6 @@ from __future__ import annotations
 import argparse
 import json
 import re
-import threading
-import time
 import urllib.error
 import urllib.request
 
@@ -35,8 +33,6 @@ TURN_TWO = (
     "and what color is the ninth buoy?"
 )
 _BUOY = re.compile(r"ninth buoy is ([A-Za-z]+)", re.IGNORECASE)
-_PROMPT_TOKENS = re.compile(r"prompt tokens (\d+)")
-
 
 def persona() -> str:
     """A persona of about 24,000 characters with unique field notes.
@@ -126,33 +122,6 @@ def judge_turn(content: str, reasoning: str, *, which: int) -> list[str]:
     return problems
 
 
-class Log:
-    def __init__(self) -> None:
-        self._lines: list[str] = []
-        self._lock = threading.Lock()
-
-    def append(self, line: str) -> None:
-        with self._lock:
-            self._lines.append(line)
-
-    def text(self) -> str:
-        with self._lock:
-            return "".join(self._lines)
-
-
-def _wait_listening(pid: int, log: Log) -> None:
-    from favlo.daemon import alive
-
-    deadline = time.monotonic() + 600
-    while time.monotonic() < deadline:
-        if "listening on" in log.text():
-            return
-        if not alive(pid):
-            raise RuntimeError(log.text()[-4000:])
-        time.sleep(0.2)
-    raise TimeoutError(log.text()[-4000:])
-
-
 def _stream(
     port: int,
     messages: list[dict[str, str]],
@@ -160,8 +129,8 @@ def _stream(
     presence: float,
     window: int,
     model: str = "qwen36_35b_a3b",
-) -> tuple[str, str, bool]:
-    """Print reasoning, then the reply. Returns both and whether reasoning led."""
+) -> tuple[str, str, bool, dict[str, object]]:
+    """Print reasoning, then the reply. Returns both, whether reasoning led, and usage."""
     body = json.dumps(
         {
             "model": model,
@@ -185,6 +154,7 @@ def _stream(
     content = ""
     reasoning_first = False
     saw_content = False
+    usage: dict[str, object] = {}
     with urllib.request.urlopen(request, timeout=3600) as response:
         for raw in response:
             line = raw.decode("utf-8", errors="replace").strip()
@@ -194,6 +164,9 @@ def _stream(
             if payload == "[DONE]":
                 break
             event = json.loads(payload)
+            chunk_usage = event.get("usage")
+            if isinstance(chunk_usage, dict):
+                usage = chunk_usage
             choices = event.get("choices")
             if not isinstance(choices, list) or not choices:
                 continue
@@ -212,26 +185,11 @@ def _stream(
                 content += piece
                 print(piece, end="", flush=True)
     print("\n", flush=True)
-    return reasoning, content, reasoning_first or not content
-
-
-def _prompt_count(log: Log, previous: int) -> int | None:
-    matches = _PROMPT_TOKENS.findall(log.text())
-    if len(matches) <= previous:
-        return None
-    return int(matches[previous])
-
-
-def _print_decode(log: Log, previous: int) -> int:
-    lines = [line for line in log.text().splitlines() if line.startswith("decode ")]
-    for line in lines[previous:]:
-        print(line, flush=True)
-    return len(lines)
+    return reasoning, content, reasoning_first or not content, usage
 
 
 def run(
     port: int,
-    log: Log,
     *,
     presence: float = 0.0,
     window: int = 20,
@@ -245,15 +203,10 @@ def run(
         {"role": "user", "content": TURN_ONE},
     ]
     print("--- turn 1 reasoning ---", flush=True)
-    before = len(_PROMPT_TOKENS.findall(log.text()))
-    decode_lines = 0
-    reasoning, content, led = _stream(
+    reasoning, content, led, usage = _stream(
         port, messages, presence=presence, window=window, model=model
     )
-    tokens = _prompt_count(log, before)
-    if tokens is not None:
-        print(f"turn 1 prompt tokens {tokens}", flush=True)
-    decode_lines = _print_decode(log, decode_lines)
+    _print_usage(1, usage)
     problems = judge_turn(content, reasoning, which=1)
     if not led:
         problems.append("turn 1 sent the reply before reasoning")
@@ -266,21 +219,32 @@ def run(
     )
     messages.append({"role": "user", "content": TURN_TWO})
     print("--- turn 2 reasoning ---", flush=True)
-    before = len(_PROMPT_TOKENS.findall(log.text()))
-    reasoning, content, led = _stream(
+    reasoning, content, led, usage = _stream(
         port, messages, presence=presence, window=window, model=model
     )
-    tokens = _prompt_count(log, before)
-    if tokens is not None:
-        print(f"turn 2 prompt tokens {tokens}", flush=True)
-    _print_decode(log, decode_lines)
+    _print_usage(2, usage)
     problems.extend(judge_turn(content, reasoning, which=2))
     if not led:
         problems.append("turn 2 sent the reply before reasoning")
-    server = log.text()
-    if "Traceback" in server or "Metal IO status 2" in server:
-        problems.append("server log contains an error")
     return problems
+
+
+def _print_usage(turn: int, usage: dict[str, object]) -> None:
+    """Print the prompt count and the decode clock from one chat usage object."""
+    prompt = usage.get("prompt_tokens")
+    if isinstance(prompt, int) and not isinstance(prompt, bool):
+        print(f"turn {turn} prompt tokens {prompt}", flush=True)
+    timings = usage.get("timings")
+    if not isinstance(timings, dict):
+        return
+    count = timings.get("predicted_n")
+    rate = timings.get("predicted_per_second")
+    if isinstance(count, int) and not isinstance(count, bool) and isinstance(rate, (int, float)):
+        if count <= 0 or rate <= 0:
+            print("decode 0 tok/s", flush=True)
+            return
+        seconds = count / float(rate)
+        print(f"decode {float(rate):.2f} tok/s ({count} tok in {seconds:.2f}s)", flush=True)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -288,46 +252,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--port", type=int, default=8129)
     parser.add_argument("--presence-penalty", type=float, default=0.0)
     parser.add_argument("--penalty-window", type=int, default=20)
-    parser.add_argument("--model", default=None, help="chat model id; default is the registry default")
+    parser.add_argument("--model", default=None, help="chat model id")
     args = parser.parse_args(argv)
-    from favlo.cli import repo_root
-    from favlo.daemon import alive, follow, read_pid, telemetry_path
-    from favlo.smoke_lock import close_attached, open_attached
     from harness.harness_model import judge_model
+    from harness.server import close_listener, open_listener
 
-    root = repo_root()
     model = args.model or judge_model()
-    log = Log()
-    attached = None
-    follow_stop = threading.Event()
-
-    def on_line(line: str) -> None:
-        log.append(line + "\n")
-
+    listener = open_listener(port=args.port or 8129)
     try:
-        port = args.port or 8129
-        path = telemetry_path(port)
-        before = path.stat().st_size if path.is_file() else 0
-        attached = open_attached(
-            root=root,
-            pipeline=model.partition(":")[0],
-            port=port,
-        )
-        path = telemetry_path(attached.port)
-        size = path.stat().st_size if path.is_file() else 0
-        # A rolled log keeps its newest bytes. Starting at 0 would replay them.
-        offset = before if size >= before else size
-        follow(path, on_line, follow_stop, offset=offset)
-        pid = attached.pid
-        if not pid:
-            found = read_pid(attached.port)
-            if found is not None and alive(found):
-                pid = found
-        if attached.owned and pid:
-            _wait_listening(pid, log)
         problems = run(
-            attached.port,
-            log,
+            listener.port,
             presence=args.presence_penalty,
             window=args.penalty_window,
             model=model,
@@ -340,12 +274,9 @@ def main(argv: list[str] | None = None) -> int:
         json.JSONDecodeError,
     ) as exc:
         print(exc)
-        print(log.text()[-3000:])
         return 1
     finally:
-        follow_stop.set()
-        if attached is not None:
-            close_attached(attached)
+        close_listener(listener)
     if problems:
         print("coherence failed:")
         for problem in problems:

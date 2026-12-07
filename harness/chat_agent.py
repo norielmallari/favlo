@@ -129,8 +129,10 @@ def reply_parts(response: Any) -> tuple[str, str]:
     return "".join(reasoning).strip(), "".join(text).strip()
 
 
-async def run_scenario(base_url: str, model: str, scenario: Scenario) -> list[str]:
-    """Run one conversation. Problems are returned; the caller prints them."""
+async def run_scenario(
+    base_url: str, model: str, scenario: Scenario
+) -> tuple[list[str], list[RequestRate]]:
+    """Run one conversation. Problems and the usage rates are returned."""
     from agent_framework import Agent
 
     from favlo.chat_client import close_chat_client, open_chat_client
@@ -147,6 +149,7 @@ async def run_scenario(base_url: str, model: str, scenario: Scenario) -> list[st
         default_options=options,
     )
     problems: list[str] = []
+    requests: list[RequestRate] = []
     session = agent.create_session()
     try:
         for index, prompt in enumerate(scenario.turns, start=1):
@@ -158,8 +161,11 @@ async def run_scenario(base_url: str, model: str, scenario: Scenario) -> list[st
             if not text:
                 problems.append(f"turn {index} returned no reply")
     finally:
+        from harness.turn_usage import rates_from_client
+
+        requests = rates_from_client(client)
         await close_chat_client(client)
-    return problems
+    return problems, requests
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -182,11 +188,9 @@ def main(argv: list[str] | None = None) -> int:
     failed = False
     try:
         for scenario in chosen:
-            mark = log_mark(_log_text())
             chat_model = thinking_model(model) if scenario.thinking else model
             print(f"scenario {scenario.name} model {chat_model}", flush=True)
-            problems = asyncio.run(run_scenario(base_url, model, scenario))
-            requests = requests_since(mark, _log_text())
+            problems, requests = asyncio.run(run_scenario(base_url, model, scenario))
             for index, request in enumerate(requests, start=1):
                 hit = "miss" if request.missed else str(request.prefix_hit)
                 print(

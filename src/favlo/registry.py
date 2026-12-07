@@ -1205,6 +1205,7 @@ def _object(
         "root": folder,
         "pipeline": _pipeline_name(entry, folder),
         "loaded": resident == folder,
+        "kv_cache": str(entry.get("kv_cache") or "f16"),
     }
     cap = _max_prompt_tokens(entry)
     if cap is not None:

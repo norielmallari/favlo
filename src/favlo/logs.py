@@ -29,6 +29,7 @@ DEFAULT_VOICE_TTL_SECONDS = 24 * 60 * 60
 DEFAULT_EMBEDDINGS_TTL_SECONDS = 60
 DEFAULT_BULK_DEBOUNCE_SECONDS = 60
 DEFAULT_HEARTBEAT_SECONDS = 5 * 60
+DEFAULT_DEVICE_API = "https://api.favlo.studio"
 _SETTINGS_NAME = "settings.json"
 _LOG_NAME = "favlo.log"
 
@@ -145,6 +146,7 @@ def _default_settings() -> dict[str, Any]:
         "embeddings_ttl_seconds": DEFAULT_EMBEDDINGS_TTL_SECONDS,
         "heartbeat_seconds": DEFAULT_HEARTBEAT_SECONDS,
         "bulk_debounce_seconds": DEFAULT_BULK_DEBOUNCE_SECONDS,
+        "device_api": DEFAULT_DEVICE_API,
         "pipeline_roots": [],
     }
 

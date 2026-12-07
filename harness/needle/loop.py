@@ -142,6 +142,13 @@ async def run_needle(
                 tools=[read_tool(workspace, reads)],
                 default_options=options,
             )
+        from harness.file_session import format_request, format_summary
+        from harness.turn_usage import rates_from_client
+
+        requests = rates_from_client(client)
+        for index, request in enumerate(requests, start=1):
+            print(format_request(index, request), flush=True)
+        print(format_summary(requests, 0), flush=True)
     finally:
         await close_chat_client(client)
     print(

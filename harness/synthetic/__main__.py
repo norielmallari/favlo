@@ -14,14 +14,14 @@ its decode time.
 from __future__ import annotations
 
 import argparse
-import time
 import uuid
 
-from harness.benchmarks.serve import Server
-from harness.file_session import RequestRate, format_request, parse_requests, printed_requests
+from harness.benchmarks.serve import Server, listed_kv
+from harness.file_session import format_request, parse_requests
 from harness.synthetic.loop import run_complete
 from harness.synthetic.prompt import chat_encode, user_text
 from harness.synthetic.rate import end_to_end, measured_problems
+from harness.turn_usage import usage_log
 
 _DEFAULT_TOKENS = (512, 1024, 4096, 10000)
 _WARMUP_TOKENS = 64
@@ -100,36 +100,37 @@ def main(argv: list[str] | None = None) -> int:
     try:
         server.start()
         print(
-            f"kv {selection.kv_cache} mtp {args.mtp} depth {args.mtp_depth} "
+            f"kv {listed_kv(server.port, args.model)} mtp {args.mtp} depth {args.mtp_depth} "
             f"thinking {args.thinking} decode {args.decode} nonce {nonce}",
             flush=True,
         )
-        mark = _log_size()
         if warmup:
-            run_complete(
-                server,
-                args.model,
-                warmup,
-                thinking=thinking,
-                mtp=args.mtp == "on",
-                mtp_depth=args.mtp_depth,
-                decode=_WARMUP_DECODE,
+            warmed = _one_rate(
+                run_complete(
+                    server,
+                    args.model,
+                    warmup,
+                    thinking=thinking,
+                    mtp=args.mtp == "on",
+                    mtp_depth=args.mtp_depth,
+                    decode=_WARMUP_DECODE,
+                )
             )
-            warmed, mark = _finished_since(mark, args.warmup)
-            if warmed:
+            if warmed is not None:
                 print(f"warmup {format_request(1, warmed)}", flush=True)
         problems: list[str] = []
         for index, (length, text) in enumerate(prompts, start=1):
-            run_complete(
-                server,
-                args.model,
-                text,
-                thinking=thinking,
-                mtp=args.mtp == "on",
-                mtp_depth=args.mtp_depth,
-                decode=args.decode,
+            request = _one_rate(
+                run_complete(
+                    server,
+                    args.model,
+                    text,
+                    thinking=thinking,
+                    mtp=args.mtp == "on",
+                    mtp_depth=args.mtp_depth,
+                    decode=args.decode,
+                )
             )
-            request, mark = _finished_since(mark, length)
             if request is None:
                 problems.append(f"prompt {length} produced no rate")
                 continue
@@ -146,45 +147,14 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
-def _log_size() -> int:
-    path = _log_file()
-    if not path.is_file():
-        return 0
-    return path.stat().st_size
-
-
-def _finished_since(mark: int, tokens: int) -> tuple[RequestRate | None, int]:
-    """The finished request of ``tokens`` written after ``mark``.
-
-    A rolled log is read from the start. A request of another length is not
-    this prompt.
-    """
-    deadline = time.monotonic() + 2
-    found, size = _read_finished(mark, tokens)
-    while time.monotonic() < deadline and found is None:
-        time.sleep(0.05)
-        found, size = _read_finished(mark, tokens)
-    return found, size
-
-
-def _read_finished(mark: int, tokens: int) -> tuple[RequestRate | None, int]:
-    path = _log_file()
-    if not path.is_file():
-        return None, 0
-    size = path.stat().st_size
-    offset = mark if size >= mark else 0
-    text = path.read_bytes()[offset:].decode("utf-8", errors="replace")
-    parsed = printed_requests(parse_requests(text))
-    matched = [request for request in parsed if request.decode and request.prompt_tokens == tokens]
-    if not matched:
-        return None, size
-    return matched[-1], size
-
-
-def _log_file():
-    from favlo.logs import favlo_home, log_path
-
-    return log_path(favlo_home())
+def _one_rate(record: dict[str, object] | None):
+    """The request the usage object describes, or None when the response omitted it."""
+    if not isinstance(record, dict):
+        return None
+    parsed = parse_requests(usage_log([record]))
+    if not parsed:
+        return None
+    return parsed[-1]
 
 
 if __name__ == "__main__":

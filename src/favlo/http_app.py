@@ -122,6 +122,9 @@ def serve(args: Any, state: dict[str, Any]) -> int:
             handle.server_address = sockets[0].getsockname()
         state["server"] = handle
         _log(f"listening on http://{args.host}:{handle.server_address[1]}")
+        from favlo.device_client import watch
+
+        watch(args, state, _log)
         await task
 
     try:
@@ -798,6 +801,10 @@ def _run_once(
             return
         if kind in {"chat", "responses"} and _client_left(wire):
             return
+        if kind in {"chat", "responses"}:
+            from favlo.request_meter import reset
+
+            reset()
         try:
             call(reply, runtime, body, selection, args, state)
         except KeyError as exc:
@@ -819,6 +826,10 @@ def _run_once(
             if not reply.started and not _client_left(wire):
                 reply.json(500, {"error": {"message": str(exc), "type": type(exc).__name__}})
     finally:
+        if kind in {"chat", "responses"}:
+            from favlo.request_meter import finish
+
+            finish()
         try:
             if park_embed and (embed_child is not None or drop_embed):
                 park_embed_child(

@@ -35,7 +35,7 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 from agent_framework import Agent, tool
 from pydantic import Field
@@ -567,6 +567,22 @@ def _disk_mark() -> str:
     return tail
 
 
+def _client_requests(agent: Any) -> list[RequestRate]:
+    """Rates on the agent client. An empty list is a run that has not finished a turn."""
+    from harness.turn_usage import rates_from_client
+
+    return rates_from_client(getattr(agent, "client", None))
+
+
+def _requests_after(agent: Any, before: int) -> list[RequestRate]:
+    """Rates after one run. ``before`` is the count already recorded on this client."""
+    requests = _client_requests(agent)
+    if len(requests) <= before:
+        message = "the response did not include usage"
+        raise TimeoutError(message)
+    return requests
+
+
 def _model_requests(log: Log, model: str) -> list[RequestRate]:
     """Parse this run's request rates for ``model``. Older lines in the log stay out."""
     text = log_since(_disk_log(), log.mark)
@@ -739,11 +755,11 @@ async def run_file_agent(
                 first_rel = rel
             task["path"] = rel
             print(f"turn {turn + 1} read {SHARED_PACKAGE.as_posix()}/{rel}", flush=True)
-            before_requests = len(_model_requests(log, model))
+            before_requests = len(_client_requests(agent))
             stream = agent.run(read_prompt(rel), stream=True, session=session)
             async for update in stream:
                 printer.take(update)
-            requests = _wait_requests(log, before_requests, server, model=model)
+            requests = _requests_after(agent, before_requests)
             for row, request in enumerate(requests[seen:], start=seen + 1):
                 print(format_request(row, request), flush=True)
             seen = len(requests)
@@ -834,8 +850,8 @@ def _spawn(
         port=port,
         max_memory=max_memory,
     )
-    pid = attached.pid or 0
-    if pid <= 0:
+    pid = (attached.pid or 0) if attached.owned else 0
+    if attached.owned and pid <= 0:
         found = read_pid(attached.port)
         if found is not None and alive(found):
             pid = found
@@ -881,7 +897,7 @@ async def _replay_first(
     second time, and that longer prompt is not this boundary.
     """
     print(f"replay {SHARED_PACKAGE.as_posix()}/{path}", flush=True)
-    before = len(_model_requests(log, model))
+    before = len(_client_requests(agent))
     stream = agent.run(
         read_prompt(path),
         stream=True,
@@ -889,7 +905,7 @@ async def _replay_first(
     )
     async for update in stream:
         printer.take(update)
-    requests = _wait_requests(log, before, server, model=model)
+    requests = _requests_after(agent, before)
     # The tool round's second call is the file analysis. The boundary load is
     # the first call, the same short read as the opening request.
     return requests[before]
@@ -938,7 +954,7 @@ async def _replay_rewritten(
 ) -> RequestRate:
     """One more turn after an earlier user message was shortened."""
     print("replay rewritten user message", flush=True)
-    before = len(_model_requests(log, model))
+    before = len(_client_requests(agent))
     stream = agent.run(
         "Name one file you read.",
         stream=True,
@@ -946,7 +962,7 @@ async def _replay_rewritten(
     )
     async for update in stream:
         printer.take(update)
-    requests = _wait_requests(log, before, server, model=model)
+    requests = _requests_after(agent, before)
     return requests[before]
 
 
@@ -964,7 +980,7 @@ async def _replay_continued(
     load. The tool round's later call is the analysis.
     """
     print("replay continued session", flush=True)
-    before = len(_model_requests(log, model))
+    before = len(_client_requests(agent))
     stream = agent.run(
         "Name the file you read.",
         stream=True,
@@ -972,7 +988,7 @@ async def _replay_continued(
     )
     async for update in stream:
         printer.take(update)
-    requests = _wait_requests(log, before, server, model=model)
+    requests = _requests_after(agent, before)
     return requests[before]
 
 

@@ -123,8 +123,8 @@ def _sampling_card(row: dict[str, object], model_id: str) -> dict[str, object]:
     raise RuntimeError(message)
 
 
-def fetch_sampling(port: int, model_id: str) -> dict[str, object]:
-    """``sampling`` from ``GET /v1/models`` for one registry id."""
+def fetch_models(port: int) -> list[object]:
+    """Rows from ``GET /v1/models``."""
     http = urllib.request.Request(f"http://127.0.0.1:{port}/v1/models", method="GET")
     with urllib.request.urlopen(http, timeout=30) as response:
         payload = json.loads(response.read().decode("utf-8"))
@@ -132,7 +132,30 @@ def fetch_sampling(port: int, model_id: str) -> dict[str, object]:
     if not isinstance(rows, list):
         message = "GET /v1/models did not return data"
         raise RuntimeError(message)
-    return select_sampling(rows, model_id)
+    return rows
+
+
+def fetch_sampling(port: int, model_id: str) -> dict[str, object]:
+    """``sampling`` from ``GET /v1/models`` for one registry id."""
+    return select_sampling(fetch_models(port), model_id)
+
+
+def listed_kv(port: int, model_id: str) -> str:
+    """``kv_cache`` from ``GET /v1/models`` for one registry id."""
+    stem = model_id.partition(":")[0]
+    chosen: dict[str, object] | None = None
+    for row in fetch_models(port):
+        if not isinstance(row, dict):
+            continue
+        row_id = row.get("id")
+        if row_id == model_id or row.get("pipeline") == stem or row_id == stem:
+            chosen = row
+            if row_id == model_id:
+                break
+    if chosen is None:
+        return "unset"
+    kv = chosen.get("kv_cache")
+    return kv if isinstance(kv, str) and kv else "unset"
 
 
 def completion_body(
@@ -245,7 +268,9 @@ class Server:
         )
         self.port = attached.port
         self.owned = attached.owned
-        self.pid = attached.pid
+        self.pid = attached.pid if attached.owned else None
+        if not self.owned:
+            return
         if not self.pid:
             found = read_pid(self.port)
             if found is not None and alive(found):

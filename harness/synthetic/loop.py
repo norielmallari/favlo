@@ -39,14 +39,21 @@ async def complete(
     mtp: bool,
     mtp_depth: int,
     decode: int,
-) -> None:
-    """Send one user message and wait until the listener finishes it."""
+) -> dict[str, object] | None:
+    """Send one user message and return the usage the listener reported."""
     chat_model = card_model_id(model, thinking=thinking)
     client = open_chat_client(chat_model, f"http://127.0.0.1:{server.port}/v1")
     options = agent_options(thinking=thinking, mtp=mtp, mtp_depth=mtp_depth, decode=decode)
     agent = Agent(client=client, name="synthetic")
     try:
         await agent.run(text, options=options)
+        recorded = getattr(client, "turn_usage", None)
+        if not isinstance(recorded, list):
+            return None
+        for item in reversed(recorded):
+            if isinstance(item, dict):
+                return item
+        return None
     finally:
         await close_chat_client(client)
 
@@ -60,8 +67,8 @@ def run_complete(
     mtp: bool,
     mtp_depth: int,
     decode: int,
-) -> None:
-    asyncio.run(
+) -> dict[str, object] | None:
+    return asyncio.run(
         complete(
             server,
             model,

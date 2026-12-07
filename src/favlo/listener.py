@@ -160,12 +160,16 @@ def serve(args: Any) -> int:
     }
     if memory_home:
         state["memory_home"] = Path(memory_home)
+    state["device_stop"] = threading.Event()
     try:
         return _run_until_stopped(args, state, shutdown)
     except KeyboardInterrupt:
         _log("shutting down")
         return 0
     finally:
+        stop = state.get("device_stop")
+        if isinstance(stop, threading.Event):
+            stop.set()
         if not shutdown.closing:
             _release(state, args, shutdown)
 

@@ -61,6 +61,9 @@ def _prompt_details(source: object, prompt: int | None) -> dict[str, int]:
     raw, filled = _fields(source, _PROMPT_FIELDS)
     if "text_tokens" not in raw and prompt is not None:
         filled["text_tokens"] = max(0, prompt - filled["audio_tokens"] - filled["image_tokens"])
+    loaded = _count(raw.get("prefix_load_tokens"))
+    if loaded is not None:
+        filled["prefix_load_tokens"] = loaded
     return filled
 
 

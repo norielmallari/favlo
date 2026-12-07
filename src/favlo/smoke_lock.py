@@ -231,7 +231,11 @@ def open_attached(
         else:
             print(f"reuse {host}:{port}", flush=True)
             attached = Attached(host=host, port=port, owned=False, pid=pid)
-    if pipeline and unload_if_changed(root=root, pipeline=pipeline, host=host, port=port):
+    if (
+        attached.owned
+        and pipeline
+        and unload_if_changed(root=root, pipeline=pipeline, host=host, port=port)
+    ):
         print(f"unloaded {pipeline}", flush=True)
     return attached
 
