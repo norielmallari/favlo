@@ -195,7 +195,7 @@ class Live:
                     "type": "reasoning",
                     "id": self.reasoning_id,
                     "status": "completed",
-                    "summary": [],
+                    "summary": [{"type": "summary_text", "text": self.reasoning}],
                     "content": [{"type": "reasoning_text", "text": self.reasoning}],
                     "encrypted_content": self.reasoning,
                 }
@@ -400,7 +400,7 @@ class Live:
                     "type": "reasoning",
                     "id": self.reasoning_id,
                     "status": "completed",
-                    "summary": [],
+                    "summary": [{"type": "summary_text", "text": self.reasoning}],
                     "content": [{"type": "reasoning_text", "text": self.reasoning}],
                     "encrypted_content": self.reasoning,
                 },

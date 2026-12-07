@@ -389,7 +389,7 @@ def _write(
                 "type": "reasoning",
                 "id": reasoning_id,
                 "status": "completed",
-                "summary": [],
+                "summary": [{"type": "summary_text", "text": reasoning}],
                 "content": [{"type": "reasoning_text", "text": reasoning}],
                 "encrypted_content": reasoning,
             }

@@ -213,6 +213,20 @@ def test_stream_sends_reasoning_before_the_reply() -> None:
         if event["type"] == "response.output_text.delta"
     )
     assert reason_at < text_at
+    live.finish(
+        prompt_tokens=1,
+        completion_tokens=2,
+        prefill_seconds=0.1,
+        decode_seconds=0.1,
+        sampled_tokens=2,
+        capped=False,
+    )
+    done = next(
+        event["item"]
+        for event in reply.events
+        if event["type"] == "response.output_item.done" and event["item"]["type"] == "reasoning"
+    )
+    assert done["summary"] == [{"type": "summary_text", "text": "plan the step"}]
     assert growth("plan", "plan the") == " the"
     assert growth("planX", "plan the") == " the"
 
