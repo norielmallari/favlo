@@ -24,7 +24,7 @@ The chat client in `src/favlo/chat_client.py` passes those fields through. It do
 
 `present` rebuilds one transcript and removes `store` and `previous_response_id` before this package reads the body. This package encodes `input`. It does not call `remember`. `finish_turn` keeps the Response this package wrote.
 
-A client that resends user and assistant messages has those copies dropped by `present`. A new user message and a `function_call_output` stay. An image already in the chain stays once. An unknown `previous_response_id` starts a new chain. An unknown `conversation` fails the turn. `conversation` and `previous_response_id` are not set together. Instructions ride on the current body. A gallery sidecar caption stays `store: false`.
+A client that resends user and assistant messages has those copies dropped by `present`. A new user message and a `function_call_output` stay. A replayed image stays once. A new message keeps its image. An unknown `previous_response_id` starts a new chain. An unknown `conversation` fails the turn. `conversation` and `previous_response_id` are not set together. Instructions ride on the current body. A gallery sidecar caption stays `store: false`.
 
 `on_open` is the work that already sits outside the try. The base method assigns `runtime._stop` from `reply.stopped`. A subclass that adds open work calls `super`. `prepare` is empty. No served language class overrides it. `on_finish` always runs after `prepare` and clears `runtime._stop`. Hooks are called directly. Do not swallow a hook exception.
 

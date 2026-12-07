@@ -6,9 +6,9 @@ This module rebuilds one transcript, the same input a ``store`` false client
 would replay, and that transcript is what ``handle_responses`` encodes. The
 pipeline does not read ``store`` or ``previous_response_id``.
 
-A Microsoft Agent Framework client sends the previous id and also resends user
-and assistant messages. Those copies are dropped. A new user message and a
-``function_call_output`` stay. An image that is already in the chain stays once.
+A client that also resends the transcript has those copies dropped. A new
+user message stays, including one that asks the same question again. A
+``function_call_output`` stays. A replayed image stays once.
 
 The chain lives in the listener process. A missing id starts a new chain
 instead of failing the turn. A restart of ``favlo serve`` drops the chain.
@@ -159,17 +159,19 @@ def _input_list(raw: Any) -> list[Any]:
 
 
 def _unsent(stored: list[Any], fresh: Any) -> list[Any]:
-    """Client items that are not already in the stored transcript.
+    """Fresh items that are not a replay of the stored transcript.
 
-    The Agent Framework resends user and assistant messages along with
-    ``previous_response_id``. A second copy would embed an image again.
+    A resent transcript repeats items already stored. Those copies are dropped.
+    One new item is the next turn, even when it repeats an earlier question.
+    A tool result stays even when an earlier turn used the same call id.
     """
+    items = _input_list(fresh)
+    if len(items) == 1 and not _tool_result(items[0]):
+        return items
     counts: Counter[tuple[Any, ...]] = Counter(_item_key(item) for item in stored)
     kept: list[Any] = []
-    for item in _input_list(fresh):
-        # A tool result is new even when an earlier turn used the same call id
-        # and the same text. Dropping it leaves two calls in one assistant turn.
-        if isinstance(item, dict) and item.get("type") == "function_call_output":
+    for item in items:
+        if _tool_result(item):
             kept.append(item)
             continue
         key = _item_key(item)
@@ -178,6 +180,10 @@ def _unsent(stored: list[Any], fresh: Any) -> list[Any]:
             continue
         kept.append(item)
     return kept
+
+
+def _tool_result(item: Any) -> bool:
+    return isinstance(item, dict) and item.get("type") == "function_call_output"
 
 
 def _item_key(item: Any) -> tuple[Any, ...]:

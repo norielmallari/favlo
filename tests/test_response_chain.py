@@ -98,6 +98,51 @@ def test_a_replayed_image_stays_once_and_a_tool_result_stays() -> None:
     assert kinds[-2:] == ["function_call_output", "message"]
 
 
+def test_a_repeated_question_stays() -> None:
+    image = {
+        "type": "input_image",
+        "image_url": "data:image/png;base64,aaaa",
+        "detail": "auto",
+    }
+    user = {
+        "type": "message",
+        "role": "user",
+        "content": [
+            {"type": "input_text", "text": "Describe the picture."},
+            image,
+        ],
+    }
+    state: dict[str, object] = {}
+    remember(
+        state,
+        {"input": [user], "store": True},
+        {
+            "id": "resp_one",
+            "object": "response",
+            "output": [
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": "A horse"}],
+                }
+            ],
+        },
+    )
+    presented, _turn = present(
+        {"input": [user], "previous_response_id": "resp_one", "store": True},
+        state,
+    )
+    images = [
+        part
+        for item in presented["input"]
+        if isinstance(item, dict)
+        for part in item.get("content") or []
+        if isinstance(part, dict) and part.get("type") == "input_image"
+    ]
+    assert len(images) == 2
+    assert presented["input"][-1] == user
+
+
 def test_a_repeated_tool_result_stays() -> None:
     result = {
         "type": "function_call_output",
