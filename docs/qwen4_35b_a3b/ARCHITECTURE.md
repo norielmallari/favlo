@@ -12,7 +12,7 @@ The design report is Qwen Team, *On the Design of Qwen3.8-Next Architecture* (ar
 - `experts/images.bin` is every routed expert, layer order then the MTP block, expert 0 through 255. An fp4 image is the gate-up plane then the down plane, codes then E8M0 scales. An fp8 image is the same order. `widths.bin` is one byte per expert, 4 or 8. `offsets.bin` is the byte offset of that image. Open `pread`s `images.bin` the same way and indexes it with those offsets.
 - `ngram.bin` is one fp8 row of 128 values and its 4 scale bytes, stride 132. It is not mapped at open. A request reads each missing row at its own offset, with read-ahead off, and a host cache keeps rows that still fit after the full key cache is reserved.
 - `vision.bin` and `mtp.bin` use the resident alignment and are `pread` when a request uses that file.
-- `--expert-fp8 20` promotes `floor(20 * experts / 100)` experts, the ones with the largest fp4 relative RMS. The score is the max of the gate-up and down planes.
+- `--expert-fp8 20` promotes `floor(20 * experts / 100)` experts, the ones with the largest fp4 relative RMS. The score is the max of the gate-up and down planes. `--promote firing` uses that same count and ranks by the total prefill and decode hits in the firing log. An equal count keeps the lower layer, then the lower expert index. The MTP block is absent from that log, so those experts stay fp4 while a language expert has more hits.
 
 ## Forward
 

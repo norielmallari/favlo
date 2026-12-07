@@ -26,7 +26,7 @@ from qwen4_35b_a3b.portable.context import (
 )
 from qwen4_35b_a3b.portable.layout import RowCache, coalesce_rows, pread_into, pread_rows, read_rows
 from qwen4_35b_a3b.portable.prefix import pack_planes, unpack_planes
-from qwen4_35b_a3b.portable.quantize import fp8_expert_count
+from qwen4_35b_a3b.portable.quantize import fp8_expert_count, promote_hits
 from qwen4_35b_a3b.portable.sampling import VARIANTS
 from qwen4_35b_a3b.portable.stream import Live, growth, suppress_trace, trace_open
 
@@ -59,6 +59,20 @@ def test_ngram_stride_matches_fp8_row() -> None:
 
 def test_fp8_expert_share() -> None:
     assert fp8_expert_count(41 * 256, 20) == 2099
+    assert fp8_expert_count(41 * 256, 50) == 5248
+
+
+def test_firing_promote_keeps_the_lower_index() -> None:
+    planes = [
+        (0, "model.language_model.layers.0", "gate", "down"),
+        (1, "mtp.layers.0", "gate", "down"),
+    ]
+    hits = np.zeros((40, 256), np.uint64)
+    hits[0, 1] = 5
+    hits[0, 3] = 5
+    hits[0, 2] = 9
+    chosen = promote_hits(planes, 2, hits)
+    assert chosen == {(0, 2), (0, 1)}
 
 
 def test_coalesce_and_pread_rows(tmp_path) -> None:

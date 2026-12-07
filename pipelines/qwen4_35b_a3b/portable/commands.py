@@ -15,10 +15,18 @@ def main(argv: list[str]) -> int:
     pack.add_argument("--src", type=Path, required=True)
     pack.add_argument("--output", type=Path)
     pack.add_argument("--expert-fp8", type=int, default=20)
+    pack.add_argument("--promote", choices=("error", "firing"), default="error")
+    pack.add_argument("--firing", type=Path)
     args = parser.parse_args(argv)
     if args.command == "quantize":
         output = args.output or default_output(args.src, args.expert_fp8)
-        quantize(args.src, output, expert_fp8=args.expert_fp8)
+        quantize(
+            args.src,
+            output,
+            expert_fp8=args.expert_fp8,
+            promote=args.promote,
+            firing=args.firing,
+        )
         print(output, flush=True)
         return 0
     return 2

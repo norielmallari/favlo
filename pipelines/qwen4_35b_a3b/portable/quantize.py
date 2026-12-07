@@ -1,7 +1,8 @@
 """Pack a Qwen4 BF16 checkout into sequential SSD files.
 
-Routed experts are fp4, except the ``--expert-fp8`` share with the worst
-fp4 restoration, which is stored as fp8. The n-gram table is fp8 with the
+Routed experts are fp4, except the ``--expert-fp8`` share stored as fp8.
+The default share is the worst fp4 restoration. ``--promote firing`` ranks
+the same count by hits in a firing log. The n-gram table is fp8 with the
 scale bytes beside each row. Language projections are fp8, one E8M0 scale
 per 32 values along K. The embedding, the shared-expert gate, the indexer,
 and the remaining vectors stay fp16. ``pread`` opens ``resident.bin`` and
@@ -12,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 from pathlib import Path
 
 import numpy as np
@@ -30,6 +32,7 @@ from qwen4_35b_a3b.portable.source import Shard
 
 PIPELINE = "qwen4_35b_a3b"
 EXPERT_COUNT = 256
+LANGUAGE_LAYERS = 40
 
 
 def _role(name: str) -> str:
@@ -131,33 +134,97 @@ def _pack_matrix(values: np.ndarray, bits: int) -> bytes:
     return codes.tobytes() + scales.tobytes()
 
 
-def quantize(src: Path, output: Path, *, expert_fp8: int = 20) -> Path:
+def hit_matrix(path: Path) -> np.ndarray:
+    """Sum prefill and decode hits. Shape is ``(40, 256)``."""
+    totals = np.zeros((LANGUAGE_LAYERS, EXPERT_COUNT), np.uint64)
+    db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    try:
+        rows = db.execute(
+            "SELECT layer, prefill, decode FROM layer_hits "
+            "JOIN request ON request.id = layer_hits.request_id "
+            "WHERE request.complete = 1"
+        )
+        for layer, prefill, decode in rows:
+            if layer < 0 or layer >= LANGUAGE_LAYERS:
+                continue
+            both = np.frombuffer(prefill, dtype=np.uint32).astype(np.uint64)
+            both += np.frombuffer(decode, dtype=np.uint32).astype(np.uint64)
+            if both.size != EXPERT_COUNT:
+                message = f"layer {layer} hit vector length {both.size} is not {EXPERT_COUNT}"
+                raise ValueError(message)
+            totals[int(layer)] += both
+    finally:
+        db.close()
+    return totals
+
+
+def promote_hits(
+    planes: list[tuple[int, str, str, str]],
+    count: int,
+    hits: np.ndarray,
+) -> set[tuple[int, int]]:
+    """Highest hits. An equal count keeps the lower layer, then the lower index.
+
+    The MTP block is not in the log, so those experts score zero.
+    """
+    ranked: list[tuple[int, int, int]] = []
+    for slot, key, _gate, _down in planes:
+        language = not key.startswith("mtp.")
+        layer = int(key.rsplit(".", 1)[-1])
+        for index in range(EXPERT_COUNT):
+            total = 0
+            if language and 0 <= layer < hits.shape[0]:
+                total = int(hits[layer, index])
+            ranked.append((total, slot, index))
+    ranked.sort(key=lambda item: (-item[0], item[1], item[2]))
+    return {(slot, index) for _hits, slot, index in ranked[:count]}
+
+
+def quantize(
+    src: Path,
+    output: Path,
+    *,
+    expert_fp8: int = 20,
+    promote: str = "error",
+    firing: Path | None = None,
+    alias: str | None = PIPELINE,
+) -> Path:
     """Write the pack and register it. ``src`` is the BF16 snapshot."""
     if not 0 <= expert_fp8 <= 100:
         message = "expert fp8 percent must be from 0 through 100"
+        raise ValueError(message)
+    if promote not in {"error", "firing"}:
+        message = "promote must be error or firing"
         raise ValueError(message)
     catalog = _catalog(src)
     located = _paths(catalog)
     planes = _expert_planes(catalog)
     total = len(planes) * EXPERT_COUNT
-    promote = fp8_expert_count(total, expert_fp8)
-    needed = _estimate_bytes(catalog, promote, total)
+    promote_count = fp8_expert_count(total, expert_fp8)
+    needed = _estimate_bytes(catalog, promote_count, total)
     output.parent.mkdir(parents=True, exist_ok=True)
     free = free_bytes(output)
     if free < needed:
         message = f"need {needed / 1024**3:.1f} GiB free, {free / 1024**3:.1f} GiB free"
         raise OSError(message)
     output.mkdir(parents=True, exist_ok=True)
-    scores = _score_pass(located, planes)
-    chosen = _promote(scores, promote)
+    if promote == "firing":
+        if firing is None:
+            message = "firing promote needs a firing log"
+            raise ValueError(message)
+        chosen = promote_hits(planes, promote_count, hit_matrix(firing))
+    else:
+        scores = _score_pass(located, planes)
+        chosen = _promote(scores, promote_count)
     manifest = _write_pass(located, planes, chosen, output, expert_fp8)
+    manifest["promote"] = promote
     manifest_path = output / "manifest.json"
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
     _copy_tokenizer(src, output)
     register_quantized(
         output.name,
         source=src,
-        alias=PIPELINE,
+        alias=alias,
         directory=output,
         pipeline=PIPELINE,
         runtime="portable",
