@@ -631,6 +631,38 @@ kernel void rmsnorm_f16(
     }
 }
 
+// Every head of one attention norm, in place. Same sum and gain as rmsnorm_f16.
+kernel void rmsnorm_heads(
+    device half* data [[buffer(0)]],
+    device const half* gain [[buffer(1)]],
+    constant uint& width [[buffer(2)]],
+    constant float& eps [[buffer(3)]],
+    uint head [[threadgroup_position_in_grid]],
+    uint lane [[thread_position_in_threadgroup]],
+    uint lanes [[threads_per_threadgroup]])
+{
+    uint base = head * width;
+    float sum = 0.0f;
+    for (uint i = lane; i < width; i += lanes) {
+        float value = float(data[base + i]);
+        sum += value * value;
+    }
+    threadgroup float scratch[256];
+    scratch[lane] = sum;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint step = lanes / 2u; step > 0u; step >>= 1u) {
+        if (lane < step) {
+            scratch[lane] += scratch[lane + step];
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    float scale = rsqrt(scratch[0] / float(width) + eps);
+    for (uint i = lane; i < width; i += lanes) {
+        float value = float(data[base + i]) * scale;
+        data[base + i] = half(value * (1.0f + float(gain[i])));
+    }
+}
+
 kernel void cast_f32_f16(
     device const float* src [[buffer(0)]],
     device half* dst [[buffer(1)]],
@@ -702,6 +734,55 @@ kernel void gdn_token(
     *(device float4*)rec = next;
     device const half* q = query + head * 128u + col;
     float4 query_v = float4(float(q[0]), float(q[1]), float(q[2]), float(q[3]));
+    float acc = simd_sum(dot(next, query_v));
+    if (lane == 0u) {
+        out[head * 128u + row] = half(acc);
+    }
+}
+
+// Decode recurrence. Query and key L2, the head repeat, and the decay live in this
+// kernel. Query scale is 1/sqrt(128). The half store matches l2_heads.
+kernel void gdn_fused(
+    device float* state [[buffer(0)]],
+    device const half* qkv [[buffer(1)]],
+    device const half* proj_a [[buffer(2)]],
+    device const half* proj_b [[buffer(3)]],
+    device const half* log_a [[buffer(4)]],
+    device const half* bias [[buffer(5)]],
+    device half* out [[buffer(6)]],
+    constant uint& slot [[buffer(7)]],
+    uint lane [[thread_index_in_simdgroup]],
+    uint2 tgid [[threadgroup_position_in_grid]])
+{
+    uint row = tgid.x;
+    uint head = tgid.y;
+    uint source = head >> 1u;
+    uint col = lane * 4u;
+    device const half* query_row = qkv + source * 128u + col;
+    device const half* key_row = qkv + 2048u + source * 128u + col;
+    float4 query_raw = float4(float(query_row[0]), float(query_row[1]), float(query_row[2]), float(query_row[3]));
+    float4 key_raw = float4(float(key_row[0]), float(key_row[1]), float(key_row[2]), float(key_row[3]));
+    float query_scale = rsqrt(simd_sum(dot(query_raw, query_raw)) + 1e-6f) * 0.0883883476f;
+    float key_scale = rsqrt(simd_sum(dot(key_raw, key_raw)) + 1e-6f);
+    float4 query_v = float4(
+        float(half(query_raw.x * query_scale)),
+        float(half(query_raw.y * query_scale)),
+        float(half(query_raw.z * query_scale)),
+        float(half(query_raw.w * query_scale)));
+    float4 step = float4(
+        float(half(key_raw.x * key_scale)),
+        float(half(key_raw.y * key_scale)),
+        float(half(key_raw.z * key_scale)),
+        float(half(key_raw.w * key_scale)));
+    float shifted = clamp(float(proj_a[head]) + float(bias[head]), -20.0f, 20.0f);
+    float alpha = exp(-exp(float(log_a[head])) * log(1.0f + exp(shifted)));
+    float gain = 1.0f / (1.0f + exp(-float(proj_b[head])));
+    device float* rec = state + ((ulong)(slot * 32u + head) * 16384u) + row * 128u + col;
+    float4 stored = *(device const float4*)rec;
+    float pred = simd_sum(alpha * dot(stored, step));
+    float error = float(qkv[4096u + head * 128u + row]) - pred;
+    float4 next = alpha * stored + (gain * error) * step;
+    *(device float4*)rec = next;
     float acc = simd_sum(dot(next, query_v));
     if (lane == 0u) {
         out[head * 128u + row] = half(acc);
@@ -870,6 +951,33 @@ kernel void conv4(
         acc += float(weight[gid * 4 + tap]) * float(history[tap * width + gid]);
     }
     out[gid] = half(acc);
+}
+
+// Conv, the history roll, and SiLU. The roll keeps the pre-activation half.
+kernel void conv_silu(
+    device half* current [[buffer(0)]],
+    device half* history [[buffer(1)]],
+    device const half* weight [[buffer(2)]],
+    constant uint& width [[buffer(3)]],
+    uint gid [[thread_position_in_grid]])
+{
+    if (gid >= width) {
+        return;
+    }
+    half raw = current[gid];
+    float value = float(raw);
+    float acc = float(weight[gid * 4u + 3u]) * value;
+    acc += float(weight[gid * 4u]) * float(history[gid]);
+    acc += float(weight[gid * 4u + 1u]) * float(history[width + gid]);
+    acc += float(weight[gid * 4u + 2u]) * float(history[2u * width + gid]);
+    half mid = history[width + gid];
+    half newest = history[2u * width + gid];
+    history[gid] = mid;
+    history[width + gid] = newest;
+    history[2u * width + gid] = raw;
+    half linear = half(acc);
+    float opened = float(linear);
+    current[gid] = half(opened / (1.0f + exp(-opened)));
 }
 
 kernel void swiglu_experts(
@@ -2151,6 +2259,7 @@ kernel void gemv_fp8_half(
     device const uchar* row_scales = scales + (ulong)row0 * blocks;
     threadgroup half staged[2048];
     float4 acc = float4(0.0f);
+    float4 acc2 = float4(0.0f);
     for (uint base = 0u; base < inner; base += 2048u) {
         uint n = min(2048u, inner - base);
         for (uint i = tid; i < n; i += 256u) {
@@ -2159,7 +2268,40 @@ kernel void gemv_fp8_half(
         threadgroup_barrier(mem_flags::mem_threadgroup);
         if (live) {
             uint slice_words = n >> 2u;
-            for (uint i = lane; i < slice_words; i += 32u) {
+            uint i = lane;
+            for (; i + 32u < slice_words; i += 64u) {
+                uint k = base + (i << 2u);
+                uint local = i << 2u;
+                uint block = k >> 5u;
+                float a0 = float(staged[local]);
+                float a1 = float(staged[local + 1u]);
+                float a2 = float(staged[local + 2u]);
+                float a3 = float(staged[local + 3u]);
+                uint w0 = *(device const uint*)(rows + k);
+                uint w1 = *(device const uint*)(rows + inner + k);
+                uint w2 = *(device const uint*)(rows + inner * 2u + k);
+                uint w3 = *(device const uint*)(rows + inner * 3u + k);
+                acc.x = fma(qwen4_fp8_dot4(w0, QWEN4_E8M0_LUT[row_scales[block]], a0, a1, a2, a3), 1.0f, acc.x);
+                acc.y = fma(qwen4_fp8_dot4(w1, QWEN4_E8M0_LUT[row_scales[blocks + block]], a0, a1, a2, a3), 1.0f, acc.y);
+                acc.z = fma(qwen4_fp8_dot4(w2, QWEN4_E8M0_LUT[row_scales[blocks * 2u + block]], a0, a1, a2, a3), 1.0f, acc.z);
+                acc.w = fma(qwen4_fp8_dot4(w3, QWEN4_E8M0_LUT[row_scales[blocks * 3u + block]], a0, a1, a2, a3), 1.0f, acc.w);
+                uint k2 = k + 128u;
+                uint local2 = local + 128u;
+                uint block2 = k2 >> 5u;
+                float b0 = float(staged[local2]);
+                float b1 = float(staged[local2 + 1u]);
+                float b2 = float(staged[local2 + 2u]);
+                float b3 = float(staged[local2 + 3u]);
+                uint v0 = *(device const uint*)(rows + k2);
+                uint v1 = *(device const uint*)(rows + inner + k2);
+                uint v2 = *(device const uint*)(rows + inner * 2u + k2);
+                uint v3 = *(device const uint*)(rows + inner * 3u + k2);
+                acc2.x = fma(qwen4_fp8_dot4(v0, QWEN4_E8M0_LUT[row_scales[block2]], b0, b1, b2, b3), 1.0f, acc2.x);
+                acc2.y = fma(qwen4_fp8_dot4(v1, QWEN4_E8M0_LUT[row_scales[blocks + block2]], b0, b1, b2, b3), 1.0f, acc2.y);
+                acc2.z = fma(qwen4_fp8_dot4(v2, QWEN4_E8M0_LUT[row_scales[blocks * 2u + block2]], b0, b1, b2, b3), 1.0f, acc2.z);
+                acc2.w = fma(qwen4_fp8_dot4(v3, QWEN4_E8M0_LUT[row_scales[blocks * 3u + block2]], b0, b1, b2, b3), 1.0f, acc2.w);
+            }
+            for (; i < slice_words; i += 32u) {
                 uint k = base + (i << 2u);
                 uint local = i << 2u;
                 uint block = k >> 5u;
@@ -2180,6 +2322,7 @@ kernel void gemv_fp8_half(
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
     if (live) {
+        acc += acc2;
         acc.x = simd_sum(acc.x);
         acc.y = simd_sum(acc.y);
         acc.z = simd_sum(acc.z);
@@ -3114,8 +3257,10 @@ kernel void vision_gelu_tanh(
 {
     float value = values[gid];
     float cube = value + 0.044715f * value * value * value;
-    float inner = tanh(0.7978845608028654f * cube);
-    values[gid] = 0.5f * value * (1.0f + inner);
+    float inner = 0.7978845608028654f * cube;
+    // tanh overflows to NaN once exp(2x) leaves float32. The tails are saturated.
+    float saturated = clamp(inner, -10.0f, 10.0f);
+    values[gid] = 0.5f * value * (1.0f + tanh(saturated));
 }
 
 // Pack real rows into a 64-row-padded half matrix. The pad rows stay zero.

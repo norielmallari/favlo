@@ -98,10 +98,10 @@ def _tower(
     pad = (patches + 63) // 64 * 64
     buffers = _VisionBuffers(engine, patches, pad)
     try:
-        _store(buffers.pixels, pixels)
-        _store(buffers.pos, pos)
-        _store(buffers.cos, cos)
-        _store(buffers.sin, sin)
+        _upload(buffers.pixels, pixels)
+        _upload(buffers.pos, pos)
+        _upload(buffers.cos, cos)
+        _upload(buffers.sin, sin)
         command, encoder = engine.lib.encode()
         held: list[Any] = []
         _linear(
@@ -139,7 +139,7 @@ class _VisionBuffers:
         wide = pad * MERGE_DIM
         self.hidden = self._alloc(engine, patches * HIDDEN * 4)
         self.normed = self._alloc(engine, patches * HIDDEN * 4)
-        self.packed = self._alloc(engine, patches * HIDDEN * 3 * 4)
+        self.packed = self._alloc(engine, patches * INTER * 4)
         self.wide = self._alloc(engine, wide * 4)
         self.half = self._alloc(engine, wide * 2)
         self.q = self._alloc(engine, patches * HIDDEN * 4)
@@ -287,7 +287,7 @@ def _bind(encoder, held, engine, name: str, buffers, uniforms) -> None:
         encoder.setBytes_length_atIndex_(raw, 4, len(buffers) + offset)
 
 
-def _store(handle, values: np.ndarray) -> None:
+def _upload(handle, values: np.ndarray) -> None:
     weights.store(handle, 0, np.ascontiguousarray(values, dtype=np.float32).tobytes())
 
 

@@ -575,15 +575,8 @@ class Engine:
         self._copy(self.wide, self.proj_a, 32)
         self._linear_from((self.extra, 0), prefix + "linear_attn.in_proj_b.weight")
         self._copy(self.wide, self.proj_b, 32)
-        self._conv(prefix + "linear_attn.conv1d.weight", slot, 8192)
-        self._roll(self.qkv, slot, 8192)
-        self._threads("silu_f16", (self.extra, self.qkv), 8192)
-        self._gates(prefix)
-        self._l2((self.qkv, 0), 16, 128, 0.0883883476)
-        self._l2((self.qkv, 2048 * 2), 16, 128, 1.0)
-        self._repeat((self.qkv, 0), self.query, 128, 2, 32)
-        self._repeat((self.qkv, 2048 * 2), self.keyr, 128, 2, 32)
-        self._gdn_heads(slot)
+        self._conv_silu(prefix + "linear_attn.conv1d.weight", slot, 8192)
+        self._gdn_fused(prefix, slot)
         gain, gain_at, _shape = self.weight(prefix + "linear_attn.norm.weight")
         self._norm_mul(self.half, gain, gain_at, 32, 128)
         self._threads("sigmoid_mul", (self.half, self.gate), 4096)
@@ -1090,6 +1083,18 @@ class Engine:
         encoder.setBytes_length_atIndex_(factor, 4, 2)
         encoder.dispatchThreads_threadsPerThreadgroup_(_size(_HIDDEN), _size(256))
 
+    def _conv_silu(self, name: str, slot: int, width: int) -> None:
+        handle, offset, _shape = self.weight(name)
+        encoder = self.encoder
+        encoder.setComputePipelineState_(self.lib.pipelines["conv_silu"])
+        bind(encoder, 0, self.qkv)
+        bind(encoder, 1, self.conv, slot * 3 * width * 2)
+        bind(encoder, 2, handle, offset)
+        span = ctypes.c_uint32(width)
+        self.held.append(span)
+        encoder.setBytes_length_atIndex_(span, 4, 3)
+        encoder.dispatchThreads_threadsPerThreadgroup_(_size(width), _size(256))
+
     def _conv(self, name: str, slot: int, width: int) -> None:
         handle, offset, _shape = self.weight(name)
         history = slot * 3 * width * 2
@@ -1103,6 +1108,21 @@ class Engine:
         self.held.append(span)
         encoder.setBytes_length_atIndex_(span, 4, 4)
         encoder.dispatchThreads_threadsPerThreadgroup_(_size(width), _size(256))
+
+    def _gdn_fused(self, prefix: str, slot: int) -> None:
+        log_a, log_at, _shape = self.weight(prefix + "linear_attn.A_log")
+        bias, bias_at, _shape = self.weight(prefix + "linear_attn.dt_bias")
+        encoder = self.encoder
+        encoder.setComputePipelineState_(self.lib.pipelines["gdn_fused"])
+        bind(encoder, 0, self.gdn)
+        bind(encoder, 1, self.qkv)
+        bind(encoder, 2, self.proj_a)
+        bind(encoder, 3, self.proj_b)
+        bind(encoder, 4, log_a, log_at)
+        bind(encoder, 5, bias, bias_at)
+        bind(encoder, 6, self.half)
+        self.lib._uints(encoder, 7, (slot,), self.held)
+        encoder.dispatchThreadgroups_threadsPerThreadgroup_(_size(128, 32), _size(32))
 
     def _gdn_heads(self, slot: int) -> None:
         encoder = self.encoder
@@ -1241,10 +1261,16 @@ class Engine:
         encoder.dispatchThreads_threadsPerThreadgroup_(_size(16 * 256), _size(256))
 
     def _norm_heads(self, data, gain, gain_at: int, heads: int, dim: int) -> None:
-        for head in range(heads):
-            at = head * dim * 2
-            self._norm(data, at, gain, gain_at, dim)
-            self._copy(self.half, (data, at), dim)
+        encoder = self.encoder
+        encoder.setComputePipelineState_(self.lib.pipelines["rmsnorm_heads"])
+        bind(encoder, 0, data)
+        bind(encoder, 1, gain, gain_at)
+        width = ctypes.c_uint32(dim)
+        eps = ctypes.c_float(1e-6)
+        self.held.extend((width, eps))
+        encoder.setBytes_length_atIndex_(width, 4, 2)
+        encoder.setBytes_length_atIndex_(eps, 4, 3)
+        encoder.dispatchThreadgroups_threadsPerThreadgroup_(_size(heads), _size(256))
 
     def _norm_mul(self, data, gain, gain_at: int, heads: int, dim: int) -> None:
         encoder = self.encoder

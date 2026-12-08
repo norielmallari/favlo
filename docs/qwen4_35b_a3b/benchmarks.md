@@ -21,15 +21,15 @@ A dropped connection unloads the resident model and sends the same request again
 The smoke is the first 30 rows of each set, in file order.
 
 <!-- smoke-ifeval -->
-not run
+- ifeval: n=30  prompt strict 0.800  prompt loose 0.867  instruction strict 0.867  instruction loose 0.911
 <!-- /smoke-ifeval -->
 
 <!-- smoke-gsm8k -->
-not run
+- gsm8k: n=30  25/30  0.833
 <!-- /smoke-gsm8k -->
 
 <!-- smoke-humaneval -->
-not run
+- humaneval: n=30  30/30  1.000
 <!-- /smoke-humaneval -->
 
 <!-- smoke-mtp-on-ifeval -->
@@ -61,15 +61,15 @@ not run
 The sample is the first 100 rows of each set, in file order.
 
 <!-- sample-ifeval -->
-- ifeval: n=100  prompt strict 0.730  prompt loose 0.760  instruction strict 0.816  instruction loose 0.834
+not run
 <!-- /sample-ifeval -->
 
 <!-- sample-gsm8k -->
-- gsm8k: n=100  93/100  0.930
+not run
 <!-- /sample-gsm8k -->
 
 <!-- sample-humaneval -->
-- humaneval: n=100  79/100  0.790
+not run
 <!-- /sample-humaneval -->
 
 ## Full
