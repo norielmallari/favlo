@@ -80,6 +80,10 @@ def chat_to_responses(body: dict[str, Any]) -> dict[str, Any]:
         translated["temperature"] = body["temperature"]
     if body.get("top_p") is not None:
         translated["top_p"] = body["top_p"]
+    if body.get("min_p") is not None:
+        translated["min_p"] = body["min_p"]
+    if body.get("repetition_penalty") is not None:
+        translated["repetition_penalty"] = body["repetition_penalty"]
     if "store" in body:
         translated["store"] = body["store"]
     if "preserve_thinking" in body:

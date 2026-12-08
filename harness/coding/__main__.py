@@ -3,7 +3,8 @@
 The model id is the pipeline name. ``--thinking on`` is the default and sets
 ``reasoning.effort`` to ``medium``. ``--thinking off`` sets it to ``none``.
 Sampling stays on the selected model id. ``--mtp``
-sends the draft flag. Omitted, that flag is off. ``--mtp-depth`` is the draft
+sends the draft flag. Omitted, that flag is off. The default matrix does not
+pass ``--mtp``. ``--mtp-depth`` is the draft
 length, three when omitted. ``--vision`` is off unless set. When it is set,
 the first chat is the horse still. A cached still is read from disk. A later
 request must reuse that result.
@@ -23,13 +24,12 @@ reasoning blob fails the run. A prefix reload is
 Each request's server prefill and decode lines are the thinking series. The
 harness reuses ``127.0.0.1:8129``.
 
-    uv run python -m harness.coding --model qwen38-27b
-    uv run python -m harness.coding --model qwen38-27b --mtp on
-    uv run python -m harness.coding --model qwen38-27b --vision --thinking on
-    uv run python -m harness.coding --model qwen38-27b --vision --thinking off
-    uv run python -m harness.coding --model qwen38-27b --vision --thinking off --store on
-    uv run python -m harness.coding --model qwen38-27b --thinking on --preserve-thinking on
-    uv run python -m harness.coding --model qwen38-27b --thinking off --preserve-thinking off
+The default matrix, one cell at a time, is vision on and off when the pipeline
+embeds an image, thinking off and on when both cards exist, store off and on,
+and preserve-thinking off and on when the checkpoint has that switch.
+
+    uv run python -m harness.coding --model example-model --thinking off --store off --preserve-thinking off
+    uv run python -m harness.coding --model example-model --vision --thinking on --store on --preserve-thinking on
 """
 
 from __future__ import annotations

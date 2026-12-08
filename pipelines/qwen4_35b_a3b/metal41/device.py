@@ -52,6 +52,7 @@ _NAMES = (
     "argmax_final",
     "sample_nucleus",
     "presence_f32",
+    "repetition_f32",
     "ban_logit",
     "bias_logits",
     "swiglu",

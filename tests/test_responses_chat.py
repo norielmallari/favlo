@@ -6,6 +6,19 @@ from favlo.reply import MemoryReply
 from favlo.responses import ChatWire, ResponseWire, chat_to_responses, response_to_chat, template_messages
 
 
+def test_chat_forwards_min_p_and_repetition_penalty() -> None:
+    translated = chat_to_responses(
+        {
+            "model": "example-model",
+            "messages": [{"role": "user", "content": "hi"}],
+            "min_p": 0.05,
+            "repetition_penalty": 1.05,
+        }
+    )
+    assert translated["min_p"] == 0.05
+    assert translated["repetition_penalty"] == 1.05
+
+
 def test_wires_expose_started_and_payload() -> None:
     for wire_cls in (ChatWire, ResponseWire):
         inner = MemoryReply(model_id="example-model")

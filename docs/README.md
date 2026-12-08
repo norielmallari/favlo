@@ -70,6 +70,7 @@ The public tree under `docs/` is **as-built** detail. The process and the write 
 | [qwen4_35b_a3b/research/coding-text-half.md](qwen4_35b_a3b/research/coding-text-half.md) | Qwen4-35B-A3B text coding agent on half keys and values |
 | [qwen4_35b_a3b/research/file-agent-half.md](qwen4_35b_a3b/research/file-agent-half.md) | Qwen4-35B-A3B instruct file agent on half keys and values |
 | [qwen4_35b_a3b/research/synthetic-prompt-half.md](qwen4_35b_a3b/research/synthetic-prompt-half.md) | Qwen4-35B-A3B cold 512, 1024, 4096, and 10000-token prompts on the fp8-e20 and fp8-e50 packs with half keys and values |
+| [qwen4_35b_a3b/research/needle-page-half.md](qwen4_35b_a3b/research/needle-page-half.md) | Qwen4-35B-A3B page needle at 65536 tokens on the fp8-e50 pack with half keys and values |
 | [qwen35_4b/README.md](qwen35_4b/README.md) | Qwen3.5-4B language pipeline |
 | [qwen35_4b/references.md](qwen35_4b/references.md) | Papers and specifications for the Qwen3.5-4B pipeline |
 | [qwen35_4b/ceilings.md](qwen35_4b/ceilings.md) | Qwen3.5-4B kernel ceilings |

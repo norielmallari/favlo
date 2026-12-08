@@ -98,6 +98,7 @@ class Engine:
         self.past = [_EOS, _EOS]
         self.rows: dict[int, int] = {}
         self.counts = self._buf(_VOCAB * 4, zero=True)
+        self.repeat = self._buf(_VOCAB * 4, zero=True)
         self.picked = self._buf(4)
         self.sample_v = self._buf(256 * 4)
         self.sample_i = self._buf(256 * 4)
@@ -1301,6 +1302,9 @@ class Engine:
         encoder.dispatchThreads_threadsPerThreadgroup_(_size(count), _size(256))
 
     def _encode_sample(self, sampler: dict) -> None:
+        repetition = float(sampler.get("repetition_penalty") or 1.0)
+        if repetition > 0.0 and repetition != 1.0:
+            self._repetition(repetition)
         presence = float(sampler.get("presence") or 0.0)
         if presence:
             self._presence(presence)
@@ -1310,10 +1314,14 @@ class Engine:
         if temperature <= 0.0:
             self._argmax()
             return
-        top_k = min(max(int(sampler.get("top_k") or 20), 1), 32)
-        top_p = float(sampler.get("top_p") or 1.0)
+        raw_k = sampler.get("top_k")
+        top_k = 32 if raw_k is None else int(raw_k)
+        top_k = min(max(top_k, 1), 32)
+        raw_p = sampler.get("top_p")
+        top_p = 1.0 if raw_p is None else float(raw_p)
+        min_p = float(sampler.get("min_p") or 0.0)
         seed = (int(sampler.get("seed") or 1) + self.sample_at) & 0xFFFFFFFF
-        self._nucleus(top_k, temperature, top_p, seed)
+        self._nucleus(top_k, temperature, top_p, seed, min_p)
 
     def _ban(self, token: int) -> None:
         if not 0 <= token < _VOCAB:
@@ -1325,6 +1333,27 @@ class Engine:
         self.held.append(index)
         encoder.setBytes_length_atIndex_(index, 4, 1)
         encoder.dispatchThreads_threadsPerThreadgroup_(_size(32), _size(32))
+
+    def mark_repeat(self, ids: list[int]) -> None:
+        """Mark each prompt token once. Later draws apply the repetition penalty to it."""
+        mask = bytearray(_VOCAB * 4)
+        for token in ids:
+            token = int(token)
+            if 0 <= token < _VOCAB:
+                mask[token * 4] = 1
+        weights.store(self.repeat, 0, bytes(mask))
+
+    def _repetition(self, penalty: float) -> None:
+        encoder = self.encoder
+        encoder.setComputePipelineState_(self.lib.pipelines["repetition_f32"])
+        bind(encoder, 0, self.floats)
+        bind(encoder, 1, self.repeat)
+        factor = ctypes.c_float(penalty)
+        count = ctypes.c_uint32(_VOCAB)
+        self.held.extend((factor, count))
+        encoder.setBytes_length_atIndex_(factor, 4, 2)
+        encoder.setBytes_length_atIndex_(count, 4, 3)
+        encoder.dispatchThreads_threadsPerThreadgroup_(_size(_VOCAB), _size(256))
 
     def _presence(self, presence: float) -> None:
         encoder = self.encoder
@@ -1357,7 +1386,7 @@ class Engine:
         encoder.setBytes_length_atIndex_(groups, 4, 3)
         encoder.dispatchThreadgroups_threadsPerThreadgroup_(_size(1), _size(256))
 
-    def _nucleus(self, top_k: int, temperature: float, top_p: float, seed: int) -> None:
+    def _nucleus(self, top_k: int, temperature: float, top_p: float, seed: int, min_p: float) -> None:
         encoder = self.encoder
         encoder.setComputePipelineState_(self.lib.pipelines["sample_nucleus"])
         bind(encoder, 0, self.floats)
@@ -1368,6 +1397,7 @@ class Engine:
             ctypes.c_float(temperature),
             ctypes.c_float(top_p),
             ctypes.c_uint32(seed),
+            ctypes.c_float(min_p),
         )
         self.held.extend(values)
         for index, value in enumerate(values):
@@ -1384,3 +1414,4 @@ class Engine:
         at = token * 4
         value = int.from_bytes(weights.load(self.counts, at, 4), "little") + 1
         weights.store(self.counts, at, value.to_bytes(4, "little"))
+        weights.store(self.repeat, at, (1).to_bytes(4, "little"))

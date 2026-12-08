@@ -18,6 +18,7 @@ from favlo.registry import (
     refuse_conflicting_destination,
     register_quantized,
     resolve,
+    sampler_for,
     save_registry,
     served_model_objects,
     set_alias,
@@ -68,7 +69,7 @@ def test_unknown_suffix_names_the_registered_ids(tmp_path) -> None:
 def test_default_llm_id_uses_the_registry_row(tmp_path) -> None:
     _record(tmp_path, "packed")
     add_model("packed", alias="short", root=tmp_path, pipeline=PIPELINE, runtime="metal41")
-    assert default_llm_id(tmp_path) == "short:instruct"
+    assert default_llm_id(tmp_path) == "short:thinking"
     data = load_registry(tmp_path)
     data["default"] = "short:thinking"
     save_registry(data, tmp_path)
@@ -179,7 +180,7 @@ def test_choose_complete_lists_models_when_default_is_unset(tmp_path) -> None:
     _record(tmp_path, "two")
     add_model("two", alias="second", root=tmp_path, pipeline=PIPELINE, runtime="metal41")
     data = load_registry(tmp_path)
-    assert data["default"] == "one:instruct"
+    assert data["default"] == "one:thinking"
     data["extra"] = {"kept": True}
     save_registry(data, tmp_path)
     first, again = choose_complete(model=None, record=None, root=tmp_path, pipeline=PIPELINE)
@@ -241,7 +242,7 @@ def test_a_second_pipeline_is_listed_without_a_default(tmp_path) -> None:
     add_model(small, alias="qwen36_35b_a3b", root=tmp_path, pipeline="qwen36_35b_a3b", runtime="metal41")
     add_model(dense, alias="qwen38_27b", root=tmp_path, pipeline="qwen38_27b", runtime="metal41")
     data = load_registry(tmp_path)
-    assert data["default"] == "qwen36_35b_a3b:instruct"
+    assert data["default"] == "qwen36_35b_a3b:thinking"
     assert resolve("qwen36_35b_a3b", root=tmp_path).folder == small
     assert resolve("qwen36_35b_a3b", root=tmp_path).pipeline == "qwen36_35b_a3b"
     selected = resolve("qwen38_27b", root=tmp_path)
@@ -281,7 +282,7 @@ def test_quantize_registration_refuses_a_different_source(tmp_path) -> None:
         runtime="metal41",
     )
     stored = load_registry(tmp_path)
-    assert stored["default"] == "short:instruct"
+    assert stored["default"] == "short:thinking"
     assert list(stored["models"]) == ["packed"]
     register_quantized(
         "packed",
@@ -310,6 +311,8 @@ def test_registration_copies_the_pipeline_card(tmp_path) -> None:
     assert bare.variants is not None
     assert bare.variants["thinking"]["presence_penalty"] == 1.5
     assert bare.variants["instruct"]["presence_penalty"] == 1.5
+    assert sampler_for(bare)["presence_penalty"] == 1.5
+    assert sampler_for(resolve("packed:instruct", root=tmp_path))["temperature"] == 0.7
 
 
 def test_qwen36_registration_uses_that_pipeline_card(tmp_path) -> None:
@@ -343,6 +346,24 @@ def test_qwen36_registration_uses_that_pipeline_card(tmp_path) -> None:
     assert "reasoning_effort" not in forced.sampling
     assert forced.reasoning_effort == "none"
     assert forced.sampling["presence_penalty"] == 1.5
+
+
+def test_optional_sampler_fields_round_trip(tmp_path) -> None:
+    _record(tmp_path, "packed")
+    add_model("packed", alias="flash", root=tmp_path, pipeline=PIPELINE, runtime="metal41")
+    data = load_registry(tmp_path)
+    row = data["models"]["packed"]["variants"]["instruct"]
+    row["min_p"] = 0.05
+    row["repetition_penalty"] = 1.05
+    save_registry(data, tmp_path)
+    chosen = resolve("flash:instruct", root=tmp_path)
+    assert chosen.sampling is not None
+    assert chosen.sampling["min_p"] == 0.05
+    assert chosen.sampling["repetition_penalty"] == 1.05
+    bare = resolve("flash", root=tmp_path)
+    assert bare.variants is not None
+    assert bare.variants["instruct"]["min_p"] == 0.05
+    assert "min_p" not in bare.variants["thinking"]
 
 
 def test_a_row_without_directory_opens_the_models_folder(tmp_path) -> None:

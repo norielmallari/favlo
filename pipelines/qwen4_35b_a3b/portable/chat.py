@@ -221,9 +221,13 @@ def encode_chat(
     enable_thinking: bool,
     reasoning_effort: str | None = None,
     *,
-    preserve_thinking: bool = False,
+    preserve_thinking: bool = True,
 ) -> list[int]:
-    """Token ids for one chat. The tokenizer is loaded once per checkpoint."""
+    """Token ids for one chat. The tokenizer is loaded once per checkpoint.
+
+    An omitted ``preserve_thinking`` keeps earlier traces, matching the
+    checkpoint template.
+    """
     chat = _CHATS.get(root)
     if chat is None:
         chat = Chat(root)

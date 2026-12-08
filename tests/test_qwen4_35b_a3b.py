@@ -247,6 +247,38 @@ def test_effort_names_are_the_card_levels() -> None:
     assert instruct["presence_penalty"] == 1.5
 
 
+def test_sampler_reads_the_registry_variant() -> None:
+    from types import SimpleNamespace
+
+    from qwen4_35b_a3b.portable.turn import _sampler
+
+    stored = {
+        "temperature": 0.85,
+        "top_p": 0.95,
+        "top_k": 20,
+        "presence_penalty": 0.0,
+        "min_p": 0.05,
+        "repetition_penalty": 1.05,
+    }
+    selection = SimpleNamespace(
+        sampling=None,
+        variant=None,
+        default_variant="draw",
+        variants={"draw": stored},
+    )
+    drawn = _sampler(selection, {})
+    assert drawn["temperature"] == 0.85
+    assert drawn["min_p"] == 0.05
+    assert drawn["repetition_penalty"] == 1.05
+    bare = SimpleNamespace(sampling=None, variant=None, default_variant=None, variants=None)
+    with pytest.raises(LookupError, match="sampling card"):
+        _sampler(bare, {})
+    cleared = _sampler(selection, {"temperature": 0.2, "min_p": 0.0, "repetition_penalty": 1.0})
+    assert cleared["temperature"] == 0.2
+    assert cleared["min_p"] == 0.0
+    assert cleared["repetition_penalty"] == 1.0
+
+
 def test_thinking_stays_open_until_reasoning_text() -> None:
     assert trace_open("")
     assert trace_open("\n")
@@ -457,3 +489,97 @@ def test_stopped_request_does_not_write_the_firing_log(tmp_path, monkeypatch) ->
     finish_request(runtime, SimpleNamespace(folder="example-pack"), complete=False)
     idle_heartbeat(runtime)
     assert not (tmp_path / "firing.sqlite").exists()
+
+
+def test_a_later_turn_shares_the_prompt_boundary() -> None:
+    from favlo.registry import resolve
+    from qwen4_35b_a3b.portable.chat import encode_chat
+
+    try:
+        root = resolve("qwen4_35b_a3b").path
+    except LookupError:
+        pytest.skip("packed record is not installed")
+    if not (root / "tokenizer.json").is_file() and not (root / "tokenizer-compat" / "tokenizer.json").is_file():
+        pytest.skip("packed record is not installed")
+    first = [{"role": "user", "content": "Describe the picture."}]
+    follow = [
+        *first,
+        {
+            "role": "assistant",
+            "reasoning_content": "The horse is running.",
+            "content": "The picture shows a horse running.",
+        },
+        {"role": "user", "content": "Build ledger.py."},
+    ]
+    for thinking in (True, False):
+        prompt = encode_chat(root, first, None, thinking, preserve_thinking=False)
+        nxt = encode_chat(root, follow, None, thinking, preserve_thinking=False)
+        assert nxt[: len(prompt)] == prompt
+    kept_prompt = encode_chat(root, first, None, True, preserve_thinking=True)
+    kept = encode_chat(root, follow, None, True, preserve_thinking=True)
+    assert kept[: len(kept_prompt)] == kept_prompt
+
+
+def test_prompt_boundary_is_pinned_before_the_reply() -> None:
+    from pathlib import Path
+    from qwen4_35b_a3b.portable.turn import _keep_boundary, _keep_prefix
+
+    class Store:
+        def __init__(self) -> None:
+            self.pinned = None
+
+        def pin(self, path) -> None:
+            self.pinned = path
+
+    class Session:
+        def __init__(self) -> None:
+            self.notes: list[list[int]] = []
+            self.store = Store()
+            self.tokens: list[int] = []
+
+        def note(self, tokens) -> None:
+            self.tokens = list(tokens)
+            self.notes.append(list(tokens))
+
+        def flush(self):
+            return Path("boundary.bin")
+
+    session = Session()
+    _keep_boundary(session, None, [1, 2, 3])
+    _keep_prefix(session, None, [1, 2, 3], [4])
+    assert session.notes == [[1, 2, 3], [1, 2, 3, 4]]
+    assert session.store.pinned == Path("boundary.bin")
+
+
+def test_omitted_preserve_thinking_keeps_earlier_traces() -> None:
+    from types import SimpleNamespace
+
+    from qwen4_35b_a3b.portable.sampling import PRESERVE_THINKING
+    from qwen4_35b_a3b.portable.turn import _preserve
+
+    assert PRESERVE_THINKING is True
+    assert _preserve({}, SimpleNamespace()) is True
+    assert _preserve({}, SimpleNamespace(preserve_thinking=False)) is False
+    assert _preserve({"preserve_thinking": False}, SimpleNamespace(preserve_thinking=True)) is False
+
+
+def test_setup_writes_preserve_thinking(tmp_path) -> None:
+    from favlo.registry import load_registry, register_quantized
+    from qwen4_35b_a3b.portable.quantize import record_preserve_thinking
+
+    folder = tmp_path / "models" / "packed"
+    folder.mkdir(parents=True)
+    (folder / "manifest.json").write_text(json.dumps({"complete": True}))
+    source = tmp_path / "bf16"
+    source.mkdir()
+    register_quantized(
+        "packed",
+        source=source,
+        alias=None,
+        directory=folder,
+        root=tmp_path,
+        pipeline="qwen4_35b_a3b",
+        runtime="portable",
+    )
+    record_preserve_thinking("packed", root=tmp_path)
+    assert load_registry(tmp_path)["models"]["packed"]["preserve_thinking"] is True

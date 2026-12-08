@@ -7,7 +7,6 @@ import re
 import time
 
 from favlo.console import format_rate
-from qwen4_35b_a3b.portable.progress import begin_decode, end_phase, note_decode
 from favlo.prefix import (
     PrefixSession,
     PrefixStore,
@@ -15,6 +14,7 @@ from favlo.prefix import (
     checkpoint_digest,
     default_prefix_dir,
 )
+from favlo.registry import sampler_for
 from favlo.responses import (
     function_tools,
     new_id,
@@ -27,7 +27,7 @@ from qwen4_35b_a3b.metal41.engine import Engine
 from qwen4_35b_a3b.portable.chat import Chat, named_effort
 from qwen4_35b_a3b.portable.context import CONTEXT_CAP
 from qwen4_35b_a3b.portable.prefix import Adapter
-from qwen4_35b_a3b.portable.sampling import VARIANTS
+from qwen4_35b_a3b.portable.progress import begin_decode, end_phase, note_decode
 from qwen4_35b_a3b.portable.stream import Live, growth, held_suffix, suppress_trace
 from qwen4_35b_a3b.portable.vision import image_bytes, install
 
@@ -37,7 +37,6 @@ _STOP = {248044, 248046}
 def run_turn(reply, runtime, body: dict, selection, args) -> None:
     console = getattr(args, "console_ui", None)
     effort = _effort(body, selection)
-    card = VARIANTS["instruct"] if effort == "off" else VARIANTS["thinking"]
     preserve = _preserve(body, selection)
     chat = Chat(runtime.record.root)
     messages, tools, images = _messages(body)
@@ -64,7 +63,7 @@ def run_turn(reply, runtime, body: dict, selection, args) -> None:
         console.note("cache", hit=cached)
         if loaded:
             console.note("prefix_load", tokens=cached)
-    sampler = _sampler(card, selection, body)
+    sampler = _sampler(selection, body)
     if console is not None:
         console.note("prompt", tokens=len(prompt))
     started = time.perf_counter()
@@ -80,6 +79,10 @@ def run_turn(reply, runtime, body: dict, selection, args) -> None:
     prefill_seconds = max(time.perf_counter() - started, 1e-3)
     if progress is not None:
         console.end(progress, format_rate("prefill", fresh, prefill_seconds))
+    _keep_boundary(session, console, prompt)
+    repetition = float(sampler.get("repetition_penalty") or 1.0)
+    if repetition > 0.0 and repetition != 1.0:
+        engine.mark_repeat(prompt)
     if console is not None:
         console.note("context", tokens=int(engine.ctx))
     limit = min(_limit(body), max(0, CONTEXT_CAP - int(engine.kv_len)))
@@ -301,22 +304,31 @@ def _mtp_depth(body: dict, selection) -> int:
     return depth if depth > 0 else 1
 
 
-def _sampler(card: dict, selection, body: dict) -> dict:
-    overrides = dict(getattr(selection, "sampling", None) or {})
-    for name in ("temperature", "top_p", "top_k", "presence_penalty"):
-        if body.get(name) is not None:
-            overrides[name] = body[name]
+def _sampler(selection, body: dict) -> dict:
+    card = dict(sampler_for(selection))
+    for field in (
+        "temperature",
+        "top_p",
+        "top_k",
+        "presence_penalty",
+        "min_p",
+        "repetition_penalty",
+    ):
+        if body.get(field) is not None:
+            card[field] = body[field]
 
-    def pick(name: str, cast):
-        if name in overrides and overrides[name] is not None:
-            return cast(overrides[name])
-        return cast(card[name])
+    def pick(field: str, cast, default=None):
+        if field in card and card[field] is not None:
+            return cast(card[field])
+        return default
 
     return {
         "temperature": pick("temperature", float),
         "presence": pick("presence_penalty", float),
         "top_k": pick("top_k", int),
         "top_p": pick("top_p", float),
+        "min_p": pick("min_p", float, 0.0),
+        "repetition_penalty": pick("repetition_penalty", float, 1.0),
     }
 
 
@@ -636,21 +648,34 @@ def _usage(prompt: int, completion: int, cached: int, loaded: bool) -> dict:
     return usage
 
 
+def _keep_boundary(session, console, prompt: list[int]) -> None:
+    """Store the prompt once its last token is on the device, and pin that file.
+
+    A later turn that drops historical reasoning still matches this prefix.
+    The pin keeps it when the reply file is written afterward.
+    """
+    session.note(list(prompt))
+    path = _flush_prefix(session, console)
+    if path is not None:
+        session.store.pin(path)
+
+
 def _keep_prefix(session, console, prompt: list[int], tokens: list[int]) -> None:
-    """Write the prefix after the reply. Decode does not wait on the copy."""
+    """Write the applied tokens after the reply. Decode does not wait on the copy."""
     session.note(list(prompt) + list(tokens))
     _flush_prefix(session, console)
 
 
-def _flush_prefix(session, console) -> None:
+def _flush_prefix(session, console):
     try:
         path = session.flush()
     except OSError:
         if console is not None:
             console.note("prefix_store_failed", error="write failed")
-        return
+        return None
     if path is not None and console is not None:
         console.note("prefix_store", tokens=len(session.tokens))
+    return path
 
 
 def _scratch(body: dict) -> str | None:

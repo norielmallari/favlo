@@ -7,3 +7,4 @@ This package is the Qwen4-35B-A3B language pipeline. It does not import another 
 - ``ngram.bin`` stays on SSD. A request reads only the rows its token ids name, and a host cache keeps the ones that still fit.
 - ``vision.bin`` and ``mtp.bin`` are read when that request needs them.
 - The packed folder belongs on the SSD that holds ``~/.favlo/models``.
+- Registration copies ``sampling.py`` onto the registry row and writes ``preserve_thinking`` true. The checkpoint template keeps earlier traces when that field is omitted. A completion reads the row. A sampling field on the request replaces that field for the call. The request path does not read ``VARIANTS``.

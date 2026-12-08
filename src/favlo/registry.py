@@ -22,6 +22,7 @@ from typing import Any, NoReturn
 from favlo.logs import favlo_home
 
 _CARD_FIELDS = ("temperature", "top_p", "top_k", "presence_penalty")
+_OPTIONAL_CARD_FIELDS = ("min_p", "repetition_penalty")
 DEFAULT_CONTEXT_LENGTH = 131072
 
 
@@ -712,21 +713,15 @@ def _is_served_model_entry(
 
 
 def _language_variant(entry: dict[str, Any]) -> str:
+    """The row's ``default_variant``. The suffix names are not ranked."""
     variants = entry.get("variants")
     if not isinstance(variants, dict) or not variants:
         message = "language model row has no variants"
         raise LookupError(message)
-    if "instruct" in variants:
-        return "instruct"
-    if "thinking" in variants:
-        return "thinking"
     default = entry.get("default_variant")
-    if isinstance(default, str) and default in variants and default in _LANGUAGE_VARIANTS:
+    if isinstance(default, str) and default in variants:
         return default
-    for name in ("high", "low", "none"):
-        if name in variants:
-            return name
-    message = "language model row has no chat variant"
+    message = "language model row has no default variant"
     raise LookupError(message)
 
 
@@ -1302,7 +1297,7 @@ def _card_fields(raw: Any, pipeline: str) -> dict[str, float | int]:
     if not set(_CARD_FIELDS).issubset(keys):
         message = f"{pipeline} CARD must set {', '.join(_CARD_FIELDS)}"
         raise ValueError(message)
-    extra = keys - set(_CARD_FIELDS)
+    extra = keys - set(_CARD_FIELDS) - set(_OPTIONAL_CARD_FIELDS)
     if extra:
         message = f"{pipeline} CARD has unknown fields: {', '.join(sorted(extra))}"
         raise ValueError(message)
@@ -1342,7 +1337,7 @@ def pipeline_sampling(
         if not set(_CARD_FIELDS).issubset(keys):
             message = f"{pipeline} {name} row must set {', '.join(_CARD_FIELDS)}"
             raise ValueError(message)
-        extra = keys - set(_CARD_FIELDS) - {"reasoning_effort"}
+        extra = keys - set(_CARD_FIELDS) - set(_OPTIONAL_CARD_FIELDS) - {"reasoning_effort"}
         if extra:
             message = f"{pipeline} {name} row has unknown fields: {', '.join(sorted(extra))}"
             raise ValueError(message)
@@ -1352,6 +1347,7 @@ def pipeline_sampling(
             "top_k": int(row["top_k"]),
             "presence_penalty": float(row["presence_penalty"]),
         }
+        card.update(_optional_fields(row))
         effort = row.get("reasoning_effort")
         if isinstance(effort, str) and effort.strip():
             card["reasoning_effort"] = effort.strip().lower()
@@ -1426,6 +1422,72 @@ def _sampling_fields(card: dict[str, Any]) -> dict[str, float | int]:
             out[key] = int(value)
         else:
             out[key] = float(value)
+    out.update(_optional_fields(card))
+    return out
+
+
+def sampler_for(selection: Any) -> dict[str, float | int]:
+    """Numeric sampler fields stored for this selection.
+
+    A set ``sampling`` dict is that card. Otherwise the card is ``variants``
+    at ``variant``, or at ``default_variant`` when the id named no suffix.
+    A missing card fails. This does not read ``sampling.py``.
+    """
+    stored = getattr(selection, "sampling", None)
+    if isinstance(stored, dict) and stored:
+        return _sampling_fields(stored)
+    variants = getattr(selection, "variants", None)
+    name = getattr(selection, "variant", None)
+    if not isinstance(name, str) or not name:
+        name = getattr(selection, "default_variant", None)
+    if isinstance(variants, dict) and isinstance(name, str):
+        row = variants.get(name)
+        if isinstance(row, dict) and row:
+            return _sampling_fields(row)
+    message = "registry row has no sampling card"
+    raise LookupError(message)
+
+
+def sampler_at(path: Path, *, root: Path | None = None) -> dict[str, float | int]:
+    """The default sampler for the row whose record is ``path``."""
+    from types import SimpleNamespace
+
+    data = load_registry(root)
+    wanted = path.expanduser().resolve()
+    for folder, entry in data["models"].items():
+        try:
+            stored = stored_directory(entry, folder, root).expanduser().resolve()
+        except OSError:
+            continue
+        if stored != wanted:
+            continue
+        return sampler_for(
+            SimpleNamespace(
+                sampling=_row_sampler(entry),
+                variant=None,
+                variants=_stored_variants(entry),
+                default_variant=_default_variant(entry),
+            )
+        )
+    message = "registry row has no sampling card"
+    raise LookupError(message)
+
+
+def _optional_fields(card: dict[str, Any]) -> dict[str, float]:
+    """Min-p and repetition penalty when a card sets them. Absent means unset."""
+    out: dict[str, float] = {}
+    if "min_p" in card and card["min_p"] is not None:
+        value = float(card["min_p"])
+        if value < 0.0 or value > 1.0:
+            message = "min_p must be between 0 and 1"
+            raise ValueError(message)
+        out["min_p"] = value
+    if "repetition_penalty" in card and card["repetition_penalty"] is not None:
+        value = float(card["repetition_penalty"])
+        if value <= 0.0:
+            message = "repetition_penalty must be positive"
+            raise ValueError(message)
+        out["repetition_penalty"] = value
     return out
 
 

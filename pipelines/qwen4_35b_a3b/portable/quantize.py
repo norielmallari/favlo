@@ -230,7 +230,19 @@ def quantize(
         runtime="portable",
         kv_cache="half",
     )
+    record_preserve_thinking(output.name)
     return output
+
+
+def record_preserve_thinking(name: str, *, root: Path | None = None) -> None:
+    """Write the template default. An omitted flag keeps earlier traces."""
+    from favlo.registry import load_registry, save_registry
+    from qwen4_35b_a3b.portable.sampling import PRESERVE_THINKING
+
+    data = load_registry(root)
+    row = data["models"][name]
+    row["preserve_thinking"] = PRESERVE_THINKING
+    save_registry(data, root)
 
 
 def default_output(src: Path, expert_fp8: int) -> Path:

@@ -2545,6 +2545,22 @@ kernel void attend_split(
     }
 }
 
+// CTRL repetition penalty, once per token that has already appeared.
+// A positive logit is divided by the penalty. A negative logit is multiplied.
+kernel void repetition_f32(
+    device float* logits [[buffer(0)]],
+    device const uint* seen [[buffer(1)]],
+    constant float& penalty [[buffer(2)]],
+    constant uint& count [[buffer(3)]],
+    uint gid [[thread_position_in_grid]])
+{
+    if (gid >= count || seen[gid] == 0u || penalty == 1.0f || penalty <= 0.0f) {
+        return;
+    }
+    float value = logits[gid];
+    logits[gid] = value < 0.0f ? value * penalty : value / penalty;
+}
+
 // Subtract the presence penalty where the token has already been drawn.
 kernel void presence_f32(
     device float* logits [[buffer(0)]],
@@ -2663,6 +2679,7 @@ kernel void sample_nucleus(
     constant float& temperature [[buffer(4)]],
     constant float& top_p [[buffer(5)]],
     constant uint& seed [[buffer(6)]],
+    constant float& min_p [[buffer(7)]],
     uint lane [[thread_index_in_threadgroup]],
     uint lanes [[threads_per_threadgroup]])
 {
@@ -2752,6 +2769,25 @@ kernel void sample_nucleus(
         kept += 1u;
         if (mass >= top_p) {
             break;
+        }
+    }
+    // Min-p after top-p. The floor is that fraction of the top share. Equality stays.
+    if (min_p > 0.0f && kept > 1u) {
+        float floor = min_p * kept_p[0];
+        uint next = 1u;
+        for (uint i = 1u; i < kept; ++i) {
+            if (kept_p[i] >= floor) {
+                kept_p[next] = kept_p[i];
+                kept_i[next] = kept_i[i];
+                next += 1u;
+            }
+        }
+        if (next < kept) {
+            kept = next;
+            mass = 0.0f;
+            for (uint i = 0u; i < kept; ++i) {
+                mass += kept_p[i];
+            }
         }
     }
     uint state = seed == 0u ? 1u : seed;

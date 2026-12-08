@@ -82,10 +82,10 @@ A Microsoft Agent Framework agent reads `src/favlo` until `prompt tokens` reache
 
 ### Coding agent
 
-Thinking. `enable_thinking` true.
+The default matrix is [harness/coding/AGENTS.md](harness/coding/AGENTS.md). When the pipeline embeds an image, each cell runs with vision and without it. When both cards exist, each cell runs thinking off and thinking on. Store runs off and on. When the base model has a preserve-thinking switch, each cell runs that flag off and on. MTP is not part of the default matrix. Add it only when the operator asks.
 
 ```text
-uv run python -m harness.coding --model <pipeline>
+uv run python -m favlo.smoke_lock attach --pipeline <pipeline> --command coding -- uv run python -m harness.coding --model <pipeline> --thinking off --store off --preserve-thinking off
 ```
 
-The model writes `ledger.py`. The suite that decides the pass lives outside the workspace. Exit 0 is a pass. The command prints each request's `prefill` and `decode` line with the context that request reached. Those lines are the thinking-card series.
+The model writes `ledger.py`. The suite that decides the pass lives outside the workspace. Exit 0 on every cell is a pass. The command prints each request's `prefill` and `decode` line with the context that request reached.
