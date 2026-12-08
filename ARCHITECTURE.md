@@ -171,7 +171,7 @@ docs/                   as-built notes; see docs/README.md
 ```
 
 - Probe, matmul, kernels, bf16, complete, and quantize stay on that pipeline's flag (`favlo --qwen38_27b quantize`, and the same flag for the other commands), and the listener runs one request.
-- A language-model pipeline does not fuse a whole layer into one kernel, while an image, video, music, or voice pipeline may place several kernels of one generation in one command buffer and may fuse those kernels.
+- An image, video, music, or voice pipeline may place several kernels of one generation in one command buffer and may fuse those kernels.
 - Prefill, decode, and the calibration prefill are Metal shaders, a missing kernel stays missing, and the Neural Engine may run a module.
 
 ## Commands

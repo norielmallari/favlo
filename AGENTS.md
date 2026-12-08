@@ -48,7 +48,7 @@ A seam task may edit `language_pipeline.py`, `embeddings_pipeline.py`, `media_pi
 
 Adding a model adds `pipelines/<model>/metal41/`, the runtime package, a `docs/<model>/` note, `pipelines/<model>/AGENTS.md`, and one row in the runtime table. Load bootstrap-new-model before creating one. Load prefix-caching before wiring a package to the shared prefix store.
 
-The listener runs one request. A language-model package does not fuse a whole layer. An image, video, music, or voice package may place several kernels of one generation in one command buffer and may fuse those kernels. The Neural Engine may run a module. A missing Metal kernel stays missing. It is not replaced by a host GEMV, a CPU matmul, or any other stand-in forward.
+The listener runs one request. An image, video, music, or voice package may place several kernels of one generation in one command buffer and may fuse those kernels. The Neural Engine may run a module. A missing Metal kernel stays missing. It is not replaced by a host GEMV, a CPU matmul, or any other stand-in forward.
 
 ## Open items
 
