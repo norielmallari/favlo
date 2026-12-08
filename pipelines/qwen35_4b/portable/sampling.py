@@ -84,42 +84,11 @@ def requested_thinking(body: dict[str, Any]) -> bool | None:
     return None
 
 
-_SAMPLING_KEYS = ("temperature", "top_p", "top_k", "presence_penalty")
-
-
-def _sampling_fields(card: dict[str, Any]) -> dict[str, float | int]:
-    """Numeric sampler fields only. ``reasoning_effort`` stays off this dict."""
-    out: dict[str, float | int] = {}
-    for key in _SAMPLING_KEYS:
-        if key not in card:
-            continue
-        value = card[key]
-        if key == "top_k":
-            out[key] = int(value)
-        else:
-            out[key] = float(value)
-    return out
-
-
 def sampling_card(selection: Any) -> dict[str, float | int]:
-    """The sampling row for the selected id."""
-    variant = getattr(selection, "variant", None) if selection is not None else None
-    stored = getattr(selection, "sampling", None) if selection is not None else None
-    if isinstance(variant, str) and variant in VARIANTS:
-        name = variant
-        if isinstance(stored, dict) and stored:
-            return _sampling_fields(stored)
-    else:
-        name = getattr(selection, "default_variant", None) if selection is not None else None
-        name = name if isinstance(name, str) and name in VARIANTS else DEFAULT_VARIANT
-        if isinstance(stored, dict) and stored and variant is None:
-            return _sampling_fields(stored)
-    cards = getattr(selection, "variants", None) if selection is not None else None
-    source = cards if isinstance(cards, dict) else VARIANTS
-    card = source.get(name) if isinstance(source, dict) else None
-    if not isinstance(card, dict):
-        card = VARIANTS[name]
-    return _sampling_fields(card)
+    """Numeric sampler fields from the registry selection."""
+    from favlo.registry import sampler_for
+
+    return sampler_for(selection)
 
 
 def thinking_for(selection: Any, requested: str | bool | None) -> bool:

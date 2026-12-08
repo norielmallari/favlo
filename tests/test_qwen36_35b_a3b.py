@@ -2083,7 +2083,7 @@ def test_effort_opens_thinking_without_changing_the_card() -> None:
     assert instruct_card["temperature"] == 0.7
     stored = SimpleNamespace(
         variant="thinking",
-        sampling=None,
+        sampling={"temperature": 1.0, "top_p": 0.95, "top_k": 20, "presence_penalty": 1.5},
         variants=None,
         default_variant="thinking",
         enable_thinking=True,
@@ -2093,47 +2093,30 @@ def test_effort_opens_thinking_without_changing_the_card() -> None:
     assert open_think is True
 
 
-def test_omitted_sampling_uses_the_pipeline_card() -> None:
-    from types import SimpleNamespace
-
+def test_sampling_comes_from_the_selection() -> None:
     from qwen36_35b_a3b.portable.chat import _presence, _sampling
     from qwen36_35b_a3b.portable.sampling import mode_card
 
-    thinking, card = mode_card(None, None)
-    assert thinking is True
-    assert card is not None
-    assert card["presence_penalty"] == 1.5
-    closed, still_default = mode_card(None, False)
-    assert closed is False
-    assert still_default is not None
-    assert still_default["temperature"] == 1.0
+    with pytest.raises(LookupError, match="sampling card"):
+        mode_card(None, None)
+    card = {"temperature": 0.4, "top_p": 0.5, "top_k": 8, "presence_penalty": 0.2}
     named = SimpleNamespace(
-        variant="thinking",
-        sampling=None,
+        variant="draw",
+        sampling=card,
         variants=None,
         default_variant="thinking",
         enable_thinking=None,
+        reasoning_effort="high",
     )
-    off, off_card = mode_card(named, False)
-    assert off is False
-    assert off_card is not None
-    assert off_card["temperature"] == 1.0
-    instruct = SimpleNamespace(
-        variant="instruct",
-        sampling={"temperature": 0.7, "top_p": 0.8, "top_k": 20, "presence_penalty": 1.5},
-        variants=None,
-        default_variant="thinking",
-        enable_thinking=None,
-    )
-    open_think, instruct_card = mode_card(instruct, True)
-    assert open_think is True
-    assert instruct_card["temperature"] == 0.7
-
-    assert _sampling({}, True, None) == (1.0, 0.95, 20)
-    assert _presence({}, True, None) == 1.5
-    assert _sampling({}, False, None) == (1.0, 0.95, 20)
-    assert _presence({}, False, None) == 1.5
-    assert _presence({"presence_penalty": 0}, True, None) == 0.0
+    thinking, drawn = mode_card(named, None)
+    assert thinking is True
+    assert drawn["temperature"] == 0.4
+    assert _sampling({}, True, drawn) == (0.4, 0.5, 8)
+    assert _presence({}, True, drawn) == 0.2
+    assert _sampling({"temperature": 0.1}, True, drawn) == (0.1, 0.5, 8)
+    assert _presence({"presence_penalty": 0}, True, drawn) == 0.0
+    with pytest.raises(LookupError, match="sampling card"):
+        _sampling({}, True, None)
 
 
 def test_kernels_match_the_host_formulas() -> None:

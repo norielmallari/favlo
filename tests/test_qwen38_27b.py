@@ -306,7 +306,7 @@ def test_resolve_effort_maps_onto_the_template_set() -> None:
 
     instruct = SimpleNamespace(
         variant="instruct",
-        sampling=None,
+        sampling={"temperature": 0.7, "top_p": 0.8, "top_k": 20, "presence_penalty": 1.5},
         variants=None,
         default_variant="thinking",
         enable_thinking=False,
@@ -321,7 +321,7 @@ def test_resolve_effort_maps_onto_the_template_set() -> None:
     omitted, _card = mode_card(
         SimpleNamespace(
             variant=None,
-            sampling=None,
+            sampling={"temperature": 1.0, "top_p": 0.95, "top_k": 20, "presence_penalty": 0.0},
             variants=None,
             default_variant="thinking",
             enable_thinking=True,

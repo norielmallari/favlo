@@ -99,7 +99,7 @@ def test_effort_opens_thinking_without_changing_the_card() -> None:
 
     stored = SimpleNamespace(
         variant="thinking",
-        sampling=None,
+        sampling={"temperature": 0.55, "top_p": 0.95, "top_k": 20, "presence_penalty": 1.5},
         variants=None,
         default_variant="thinking",
         enable_thinking=True,
@@ -107,23 +107,23 @@ def test_effort_opens_thinking_without_changing_the_card() -> None:
     )
     open_think, thinking_card = mode_card(stored, _request_effort({}))
     assert open_think is True
-    assert thinking_card["temperature"] == 1.0
+    assert thinking_card["temperature"] == 0.55
 
     bare = SimpleNamespace(
         variant=None,
         sampling=None,
-        variants=None,
-        default_variant="thinking",
+        variants={"draw": {"temperature": 0.33, "top_p": 0.9, "top_k": 8, "presence_penalty": 0.0}},
+        default_variant="draw",
         enable_thinking=None,
         reasoning_effort=None,
     )
     default_open, default_card = mode_card(bare, _request_effort({}))
     assert default_open is True
-    assert default_card["temperature"] == 1.0
+    assert default_card["temperature"] == 0.33
 
     row_closed = SimpleNamespace(
         variant="thinking",
-        sampling=None,
+        sampling={"temperature": 1.0, "top_p": 0.95, "top_k": 20, "presence_penalty": 1.5},
         variants=None,
         default_variant="thinking",
         enable_thinking=False,

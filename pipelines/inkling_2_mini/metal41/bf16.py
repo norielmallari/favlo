@@ -169,36 +169,10 @@ def quantize(
     return output
 
 
-def source_variants() -> dict[str, dict[str, float | int | str]]:
-    """Sampler for a folder quantized from a BF16 source.
-
-    Temperature 1, top-p 0.95, top-k 64, and presence penalty 0. Instruct
-    uses minimal effort. Thinking keeps the row default.
-    """
-    card: dict[str, float | int | str] = {
-        "temperature": 1.0,
-        "top_p": 0.95,
-        "top_k": 64,
-        "presence_penalty": 0.0,
-    }
-    instruct = dict(card)
-    instruct["reasoning_effort"] = "minimal"
-    return {"thinking": card, "instruct": instruct}
-
-
 def _register(folder: Path, source: Path) -> None:
-    from favlo.registry import load_registry, save_registry
     from inkling_2_mini.metal41.commands import register_folder
 
     register_folder(folder, alias=None, source=source)
-    template = source / "chat_template.jinja"
-    text = template.read_text() if template.is_file() else ""
-    if "reason_mods" not in text:
-        return
-    data = load_registry()
-    row = data["models"][folder.name]
-    row["variants"] = source_variants()
-    save_registry(data)
 
 
 def _import_sidecars(src: Path, dest: Path) -> None:

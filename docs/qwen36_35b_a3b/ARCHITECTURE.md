@@ -143,13 +143,13 @@ uv run python -c 'from favlo.smoke_lock import unload_model; unload_model()'
 | `max_prompt_tokens` | listing | A positive integer. The usage prompt cap. Registration leaves the key off. The next completion reads the file. The served window stays 131072. |
 | `pipeline_default` | omitted model | `true` on one row of this pipeline. Enabling it clears the mark on the other rows of this pipeline. |
 
-- `variants` accepts only `thinking` and `instruct`.
-- A third name is listed and does not select its own card.
-- A request still overrides one sampling field for that call.
+- A suffix stored on the row selects that card. A suffix the row does not store is an unknown model.
+- The request reads that card. It does not fill a rate from `sampling.py`.
+- A request sampling field replaces that field for the call.
 - Changing the effort does not swap the card.
 
 - The file key `default` is the id harnesses and `favlo web` use when none is named.
-- The first language registration writes `qwen36_35b_a3b:instruct`.
+- The first language registration writes `qwen36_35b_a3b:thinking`.
 - A stored value stays until it is replaced.
 
 - `pipeline`, `runtime`, `directory`, `source`, and `pipeline_root` are the row's identity.

@@ -34,7 +34,7 @@ A new abstract method on `LanguagePipeline` updates every served language packag
 
 Registration copies `VARIANTS` and `DEFAULT_VARIANT` from this package's `sampling.py`. The public model id is the row's alias when it stores one, otherwise the folder. `GET /v1/models` and `resolve` use that public id only. Listed ids are the public id and each registered suffix. The packed folder name is not a request id when the row has an alias.
 
-Each card sets `temperature`, `top_p`, `top_k`, and `presence_penalty`. It may set `reasoning_effort`. Choosing a suffix loads that card onto `Selection.sampling` and, when present, that card's `reasoning_effort`. A bare id uses `DEFAULT_VARIANT`. The request body still overrides sampling fields one by one. Changing effort does not swap the sampling card. Do not infer thinking from the suffix spelling. Read the stored `reasoning_effort`, or the request.
+Each card sets `temperature`, `top_p`, `top_k`, and `presence_penalty`. It may set `reasoning_effort`. Choosing a suffix loads that card onto `Selection.sampling` and, when present, that card's `reasoning_effort`. A bare id uses the row's `default_variant`. The request reads that row and does not read `VARIANTS`. A sampling field on the request replaces that field for the call. Changing effort does not swap the sampling card. Do not infer thinking from the suffix spelling. Read the stored `reasoning_effort`, or the request.
 
 `reasoning.effort` on the Responses body wins when the request sets it. Chat Completions `reasoning_effort` and `enable_thinking` map onto it. Accept every listed OpenAI effort: `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. Map an unsupported name to the next higher supported value, then to the next lower.
 

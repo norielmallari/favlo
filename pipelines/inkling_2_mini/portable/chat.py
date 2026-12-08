@@ -18,6 +18,7 @@ from jinja2 import Environment
 from tokenizers import Tokenizer
 
 from favlo.language_pipeline import LanguagePipeline
+from favlo.registry import sampler_for
 from favlo.responses import (
     RequestError,
     format_instruction,
@@ -32,7 +33,6 @@ from favlo.responses import (
 from inkling_2_mini.portable import markup
 from inkling_2_mini.portable.closed import RequestClosed
 from inkling_2_mini.portable.sampling import (
-    CARD,
     DEFAULT_THINKING,
     DEFAULT_VARIANT,
     VARIANTS,
@@ -321,20 +321,16 @@ def _requested_effort(body: dict[str, Any]) -> str | float | int | None:
 
 
 def _card(selection: Any) -> dict[str, Any]:
-    sampling = getattr(selection, "sampling", None) if selection is not None else None
-    if isinstance(sampling, dict):
-        return sampling
-    if DEFAULT_VARIANT and DEFAULT_VARIANT in VARIANTS:
-        return dict(VARIANTS[DEFAULT_VARIANT])
-    return dict(CARD)
+    return sampler_for(selection)
 
 
-def _number(body: dict[str, Any], card: dict[str, Any], key: str, default: float) -> float:
+def _number(body: dict[str, Any], card: dict[str, Any], key: str) -> float:
     if body.get(key) is not None:
         return float(body[key])
     if card.get(key) is not None:
         return float(card[key])
-    return default
+    message = f"registry row has no {key}"
+    raise LookupError(message)
 
 
 def _required_name(body: dict[str, Any]) -> str | None:
@@ -554,10 +550,10 @@ def _respond(
     effort = _effort(prepared, selection)
     thinking = template_effort(effort) != 0.0
     card = _card(selection)
-    temperature = _number(prepared, card, "temperature", 1.0)
-    top_p = _number(prepared, card, "top_p", 1.0)
-    top_k = int(_number(prepared, card, "top_k", 0))
-    presence = _number(prepared, card, "presence_penalty", 0.0)
+    temperature = _number(prepared, card, "temperature")
+    top_p = _number(prepared, card, "top_p")
+    top_k = int(_number(prepared, card, "top_k"))
+    presence = _number(prepared, card, "presence_penalty")
     messages, _saw = template_messages(prepared)
     extra = format_instruction(prepared)
     if extra:

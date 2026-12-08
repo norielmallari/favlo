@@ -15,7 +15,6 @@ from inkling_2_mini.metal41.bf16 import (
     projection_image,
     promote_count,
     promoted_mask,
-    source_variants,
 )
 from inkling_2_mini.metal41.layout import EXPERTS, HIDDEN, INTERMEDIATE
 from inkling_2_mini.metal41.weights import safetensor_files
@@ -61,18 +60,6 @@ def test_a_short_gap_stays_one_read() -> None:
         ("w2", 2, 2, 1, 0, 50),
     ]
     assert len(_grouped_windows(other)) == 2
-
-
-def test_source_card_matches_the_published_sampler() -> None:
-    card = source_variants()
-    assert card["thinking"] == {
-        "temperature": 1.0,
-        "top_p": 0.95,
-        "top_k": 64,
-        "presence_penalty": 0.0,
-    }
-    assert card["instruct"]["reasoning_effort"] == "minimal"
-    assert card["instruct"]["top_k"] == 64
 
 
 def test_sidecars_leave_the_weight_in_the_source(tmp_path: Path) -> None:

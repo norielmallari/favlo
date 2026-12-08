@@ -32,13 +32,7 @@ from favlo.responses import (
     web_search_context,
 )
 from qwen38_27b.portable.closed import RequestClosed
-from qwen38_27b.portable.sampling import (
-    DEFAULT_VARIANT,
-    VARIANTS,
-    mode_card,
-    resolve_effort,
-    template_effort,
-)
+from qwen38_27b.portable.sampling import mode_card, resolve_effort, template_effort
 from qwen38_27b.portable.tools import (
     StreamText,
     function_has_parameters,
@@ -389,14 +383,16 @@ def _sampling(
 ) -> tuple[float, float, int]:
     """Card values unless the request sets the field. Temperature 0 is an argmax."""
     del thinking
-    card = variant if variant is not None else VARIANTS[DEFAULT_VARIANT]
+    if not isinstance(variant, dict):
+        message = "registry row has no sampling card"
+        raise LookupError(message)
     temperature = body.get("temperature")
     top_p = body.get("top_p")
     top_k = body.get("top_k")
     return (
-        float(card["temperature"]) if temperature is None else float(temperature),
-        float(card["top_p"]) if top_p is None else float(top_p),
-        int(card["top_k"]) if top_k is None else int(top_k),
+        float(variant["temperature"]) if temperature is None else float(temperature),
+        float(variant["top_p"]) if top_p is None else float(top_p),
+        int(variant["top_k"]) if top_k is None else int(top_k),
     )
 
 
@@ -405,10 +401,10 @@ def _presence(body: dict[str, Any], thinking: bool, variant: dict[str, Any] | No
     if penalty is not None:
         return float(penalty)
     del thinking
-    card = variant if variant is not None else VARIANTS[DEFAULT_VARIANT]
-    if "presence_penalty" in card:
-        return float(card["presence_penalty"])
-    return float(VARIANTS[DEFAULT_VARIANT]["presence_penalty"])
+    if not isinstance(variant, dict) or "presence_penalty" not in variant:
+        message = "registry row has no presence_penalty"
+        raise LookupError(message)
+    return float(variant["presence_penalty"])
 
 
 def _frequency(body: dict[str, Any]) -> float:

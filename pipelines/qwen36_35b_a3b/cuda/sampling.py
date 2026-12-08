@@ -68,11 +68,12 @@ def thinking_on(effort: str | None) -> bool:
     return resolved != "none"
 
 
-def mode_card(name: str | None, cards: dict[str, Any] | None = None) -> dict[str, Any]:
-    """The named variant, or the default when the name is empty."""
-    source = cards if isinstance(cards, dict) else VARIANTS
-    chosen = name if isinstance(name, str) and name in source else DEFAULT_VARIANT
-    card = source.get(chosen)
-    if not isinstance(card, dict):
-        card = VARIANTS[DEFAULT_VARIANT]
-    return dict(card)
+def mode_card(selection: Any, requested: str | None) -> tuple[bool, dict[str, float | int]]:
+    """Thinking flag and the registry sampling card for this selection."""
+    from favlo.registry import sampler_for
+
+    effort = resolve_effort(requested)
+    if effort is None:
+        stored = getattr(selection, "reasoning_effort", None)
+        effort = resolve_effort(stored if isinstance(stored, str) else None)
+    return thinking_on(effort), sampler_for(selection)

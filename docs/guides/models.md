@@ -56,7 +56,7 @@ The official checkpoint is `ACE-Step/acestep-v15-xl-turbo`. `setup` downloads th
 
 ## Default chat model
 
-`~/.favlo/models/registry.json` may set top-level `"default"` to a variant id such as `qwen36_35b_a3b:instruct`. The first registered language model writes that field to its instruct variant when it is still unset. Agent harnesses and Favlo web read it when no model is chosen.
+`~/.favlo/models/registry.json` may set top-level `"default"` to a variant id such as `qwen36_35b_a3b:thinking`. The first registered language model writes that field to its `default_variant` when it is still unset. Agent harnesses and Favlo web read it when no model is chosen.
 
 The same file may set `"embeddings"` to one embeddings folder id. The first registered row whose pipeline defines `handle_embed` fills an empty key. A later read fills a key that is still empty and saves it. `POST /v1/embeddings` uses that folder when the body omits `model`.
 

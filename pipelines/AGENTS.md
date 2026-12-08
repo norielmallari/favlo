@@ -74,7 +74,9 @@ A served language model inherits `LanguagePipeline`. A language-pipeline setup c
 
 ### Sampling
 
-The card in `sampling.py` is the checkpoint's published sampling. It names the efforts that card lists, and the temperature, top-p, top-k, and presence it publishes for each. The request body overrides one field at a time. An effort the card does not name maps onto a named effort. A penalty the card leaves at identity is not applied a second time.
+`sampling.py` is the checkpoint card. Registration copies it onto the registry row, and that copy is the only read of the package card. A completion reads the row on the selection: `sampling` when it is set, otherwise `variants` at `variant` or `default_variant`. A suffix is a key in that row. The request path does not branch on `thinking` or `instruct`, and it does not fill a missing rate from `sampling.py`. A missing card fails the request. `sampler_for` is that read.
+
+A sampling field on the request body replaces that field for the call. The row is unchanged. Changing effort does not swap the card. An effort the card does not name maps onto a named effort. A penalty the card leaves at identity is not applied a second time.
 
 ### Algorithms
 

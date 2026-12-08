@@ -75,24 +75,10 @@ def requested_thinking(body: dict[str, Any]) -> bool | None:
 
 
 def sampling_card(selection: Any) -> dict[str, float | int]:
-    """The sampling row for the selected id. The suffix does not change thinking."""
-    variant = getattr(selection, "variant", None) if selection is not None else None
-    stored = getattr(selection, "sampling", None) if selection is not None else None
-    if isinstance(variant, str) and variant in VARIANTS:
-        name = variant
-        if isinstance(stored, dict) and stored:
-            return dict(stored)
-    else:
-        name = getattr(selection, "default_variant", None) if selection is not None else None
-        name = name if isinstance(name, str) and name in VARIANTS else DEFAULT_VARIANT
-        if isinstance(stored, dict) and stored and variant is None:
-            return dict(stored)
-    cards = getattr(selection, "variants", None) if selection is not None else None
-    source = cards if isinstance(cards, dict) else VARIANTS
-    card = source.get(name) if isinstance(source, dict) else None
-    if not isinstance(card, dict):
-        card = VARIANTS[name]
-    return dict(card)
+    """Numeric sampler fields from the registry selection."""
+    from favlo.registry import sampler_for
+
+    return sampler_for(selection)
 
 
 def thinking_for(selection: Any, requested: str | bool | None) -> bool:

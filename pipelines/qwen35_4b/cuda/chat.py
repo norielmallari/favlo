@@ -496,6 +496,17 @@ def _request_effort(body: dict[str, Any]) -> str | None:
     return effort.strip().lower()
 
 
+def _request_sampler(body: dict[str, Any], card: dict[str, float | int]) -> dict[str, float | int]:
+    """The registry card, with each sampling field the request set replaced."""
+    drawn = dict(card)
+    for key in ("temperature", "top_p", "presence_penalty"):
+        if body.get(key) is not None:
+            drawn[key] = float(body[key])
+    if body.get("top_k") is not None:
+        drawn["top_k"] = int(body["top_k"])
+    return drawn
+
+
 def _mtp_body(prepared: dict[str, Any]) -> dict[str, Any]:
     body: dict[str, Any] = {}
     if "favlo:mtp" in prepared:
@@ -598,11 +609,7 @@ def _respond(
         search_body["tools"] = list(prepared.get("tools") or []) + search_tools
 
     thinking, card = mode_card(selection, _request_effort(prepared))
-    card = dict(card)
-    if prepared.get("temperature") is not None:
-        card["temperature"] = float(prepared["temperature"])
-    if prepared.get("top_p") is not None:
-        card["top_p"] = float(prepared["top_p"])
+    card = _request_sampler(prepared, card)
     mtp_fields = _mtp_body(prepared)
     try:
         mtp = _mtp_flag(mtp_fields, selection)

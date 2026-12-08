@@ -72,12 +72,12 @@ uv run python -c 'from favlo.smoke_lock import unload_model; unload_model()'
 
 - A `reasoning_effort` stored on the selected card wins over the row field.
 - Registration leaves both cards without that key. The row field is what an omitted request uses.
-- `variants` accepts only `thinking` and `instruct`. A third name is listed and does not select its own card.
-- A request temperature or top-p replaces the card for that call.
-- Top-k and the presence penalty stay on the card.
+- A suffix stored on the row selects that card. A suffix the row does not store is an unknown model.
+- The request reads that card. It does not fill a rate from `sampling.py`.
+- A request sampling field replaces that field for the call.
 
 - The file key `default` is the id harnesses and `favlo web` use when none is named.
-- The first language registration writes `qwen38_27b:instruct`.
+- The first language registration writes `qwen38_27b:thinking`.
 - A stored value stays until it is replaced.
 
 `pipeline`, `runtime`, `directory`, `source`, and `pipeline_root` are the row's identity.

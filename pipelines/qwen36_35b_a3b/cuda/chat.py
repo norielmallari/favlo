@@ -27,7 +27,7 @@ from favlo.responses import (
 )
 from qwen36_35b_a3b.cuda.closed import RequestClosed
 from qwen36_35b_a3b.cuda.layout import CONTEXT_CAP, EOS, IM_END
-from qwen36_35b_a3b.cuda.sampling import mode_card, resolve_effort, thinking_on
+from qwen36_35b_a3b.cuda.sampling import mode_card
 
 
 def _stream_text():
@@ -90,11 +90,7 @@ class Pipeline(LanguagePipeline):
         prepared = prepare_request(body, state)
         if _has_image(prepared):
             raise RequestError("an image part is not served by this CUDA opening")
-        card = mode_card(getattr(selection, "variant", None), getattr(selection, "sampling", None))
-        effort = resolve_effort(_effort(prepared))
-        if effort is None:
-            effort = resolve_effort(card.get("reasoning_effort"))
-        thinking = thinking_on(effort)
+        thinking, card = mode_card(selection, _effort(prepared))
         messages, _saw = template_messages(prepared)
         search, note = web_search_context(prepared)
         if note:
@@ -103,10 +99,16 @@ class Pipeline(LanguagePipeline):
         prompt = encode_chat(runtime.root, messages, tools, thinking)
         if len(prompt) > CONTEXT_CAP:
             raise RequestError("prompt is past the context window")
-        temperature = float(prepared.get("temperature", card["temperature"]))
-        top_p = float(prepared.get("top_p", card["top_p"]))
-        top_k = int(card["top_k"])
-        presence = float(prepared.get("presence_penalty", card["presence_penalty"]))
+        temperature = float(
+            card["temperature"] if prepared.get("temperature") is None else prepared["temperature"]
+        )
+        top_p = float(card["top_p"] if prepared.get("top_p") is None else prepared["top_p"])
+        top_k = int(card["top_k"] if prepared.get("top_k") is None else prepared["top_k"])
+        presence = float(
+            card["presence_penalty"]
+            if prepared.get("presence_penalty") is None
+            else prepared["presence_penalty"]
+        )
         frequency = float(prepared.get("frequency_penalty", 0.0) or 0.0)
         limit = _limit(prepared, len(prompt))
         fill = bool(prepared.get("favlo:fill_decode"))
