@@ -94,6 +94,22 @@ def load_registry(root: Path | None = None) -> dict[str, Any]:
     return data
 
 
+def model_ttl_override(folder: str | None, root: Path | None = None) -> int | None:
+    """Seconds stored on the row, or None when that row leaves the wait to settings.
+
+    Zero closes when the request returns. A missing, negative, or non-integer value is absent.
+    """
+    if not isinstance(folder, str) or not folder:
+        return None
+    entry = load_registry(root)["models"].get(folder)
+    if not isinstance(entry, dict) or "ttl_seconds" not in entry or entry["ttl_seconds"] is None:
+        return None
+    value = entry["ttl_seconds"]
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return None
+    return value
+
+
 def save_registry(data: dict[str, Any], root: Path | None = None) -> None:
     path = registry_path(root)
     path.parent.mkdir(parents=True, exist_ok=True)

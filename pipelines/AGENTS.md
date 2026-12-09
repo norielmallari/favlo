@@ -46,7 +46,7 @@ A fence, a `setBytes` pointer, and any other object the encoder names stay reach
 
 ### Model switch
 
-One chat or media package is resident. A request that names a different folder or package closes that runtime before the next one opens. The same folder stays resident, including when the request spells that public id with hyphens instead of underscores. A spelling that matches more than one row stays unknown.
+One chat or media package is resident. A request that names a different folder or package closes that runtime before the next one opens. The same folder stays resident until `model_ttl_seconds` after the request that used it returns (default 900; `0` closes when the request returns), including when the request spells that public id with hyphens instead of underscores. The row's `ttl_seconds` replaces that wait when the row sets it. A row that omits the field uses the settings value. A paused media job leaves the wait unarmed. A spelling that matches more than one row stays unknown.
 
 `close` returns only after that package's device memory is released. That includes its key/value cache, prefill workspace, decode path, command queue, and open record. A prefix flush may finish first. After `close` returns, the previous runtime holds no Metal buffer. Retire in-flight command buffers before that release. A command that still holds a span keeps the release from finishing.
 

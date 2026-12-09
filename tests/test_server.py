@@ -961,6 +961,257 @@ def test_an_embedding_child_stays_warm_for_the_ttl_window(monkeypatch) -> None:
     assert state.get("embed_cache") is None
 
 
+def _idle_timers() -> tuple[list[SimpleNamespace], Any]:
+    timers: list[SimpleNamespace] = []
+
+    def fake_timer(interval, function):
+        timer = SimpleNamespace(interval=interval, function=function, cancelled=False)
+
+        def cancel() -> None:
+            timer.cancelled = True
+
+        timer.cancel = cancel
+        timer.start = lambda: None
+        timers.append(timer)
+        return timer
+
+    return timers, fake_timer
+
+
+def test_the_resident_closes_after_its_idle_ttl(monkeypatch) -> None:
+    from favlo.pipelines import arm_resident_ttl
+
+    runtime = _Runtime()
+    state = {
+        "runtime": runtime,
+        "record": "packed",
+        "pipeline": "qwen4_35b_a3b",
+        "lock": threading.Lock(),
+    }
+    timers, fake_timer = _idle_timers()
+    monkeypatch.setattr("favlo.pipelines.threading.Timer", fake_timer)
+    monkeypatch.setattr("favlo.pipelines.resident_ttl_seconds", lambda folder: 900)
+    arm_resident_ttl(state, _args())
+    assert len(timers) == 1
+    assert timers[0].interval == 900
+    assert runtime.closed is False
+    timers[0].function()
+    assert runtime.closed is True
+    assert state["runtime"] is None
+
+
+def test_a_stale_idle_timer_leaves_the_next_model(monkeypatch) -> None:
+    from favlo.pipelines import arm_resident_ttl, cancel_resident_ttl
+
+    runtime = _Runtime()
+    state = {
+        "runtime": runtime,
+        "record": "packed",
+        "pipeline": "qwen4_35b_a3b",
+        "lock": threading.Lock(),
+    }
+    timers, fake_timer = _idle_timers()
+    monkeypatch.setattr("favlo.pipelines.threading.Timer", fake_timer)
+    monkeypatch.setattr("favlo.pipelines.resident_ttl_seconds", lambda folder: 900)
+    arm_resident_ttl(state, _args())
+    expire = timers[0].function
+    state["record"] = "other"
+    expire()
+    assert runtime.closed is False
+    cancel_resident_ttl(state)
+    expire()
+    assert runtime.closed is False
+    assert state["runtime"] is runtime
+
+
+def test_zero_model_ttl_closes_when_the_request_returns(monkeypatch) -> None:
+    from favlo.pipelines import arm_resident_ttl
+
+    runtime = _Runtime()
+    state = {
+        "runtime": runtime,
+        "record": "packed",
+        "pipeline": "qwen4_35b_a3b",
+        "lock": threading.Lock(),
+    }
+    monkeypatch.setattr("favlo.pipelines.resident_ttl_seconds", lambda folder: 0)
+    arm_resident_ttl(state, _args())
+    assert runtime.closed is True
+    assert state["runtime"] is None
+
+
+def test_a_busy_request_defers_the_idle_close(monkeypatch) -> None:
+    from favlo.pipelines import arm_resident_ttl
+
+    runtime = _Runtime()
+    lock = threading.Lock()
+    lock.acquire()
+    state = {
+        "runtime": runtime,
+        "record": "packed",
+        "pipeline": "qwen4_35b_a3b",
+        "lock": lock,
+    }
+    timers, fake_timer = _idle_timers()
+    monkeypatch.setattr("favlo.pipelines.threading.Timer", fake_timer)
+    monkeypatch.setattr("favlo.pipelines.resident_ttl_seconds", lambda folder: 0)
+    try:
+        arm_resident_ttl(state, _args())
+        assert runtime.closed is False
+        assert timers[0].interval == 1.0
+    finally:
+        lock.release()
+    timers[0].function()
+    assert runtime.closed is True
+
+
+def test_resident_ttl_prefers_the_registry_row(monkeypatch, tmp_path) -> None:
+    from favlo.pipelines import resident_ttl_seconds
+
+    monkeypatch.setattr("favlo.logs.favlo_home", lambda: tmp_path)
+    monkeypatch.setattr("favlo.registry.favlo_home", lambda: tmp_path)
+    models = tmp_path / "models"
+    models.mkdir()
+    (models / "registry.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "models": {
+                    "packed": {"ttl_seconds": 120},
+                    "plain": {"pipeline": "qwen4_35b_a3b"},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / "settings.json").write_text(
+        json.dumps({"model_ttl_seconds": 30}),
+        encoding="utf-8",
+    )
+    assert resident_ttl_seconds("packed") == 120
+    assert resident_ttl_seconds("plain") == 30
+    assert resident_ttl_seconds("other") == 30
+    assert resident_ttl_seconds(None) == 30
+    (tmp_path / "settings.json").write_text("{}", encoding="utf-8")
+    assert resident_ttl_seconds("plain") == 900
+
+
+def test_a_finished_request_arms_the_resident_idle_timer(monkeypatch) -> None:
+    from favlo.http_app import _run_once
+
+    resident = _Runtime()
+    resident.counts = {}
+    state = _embed_state(resident)
+
+    def handle_image(reply, runtime, body, selection, args, request_state) -> None:
+        del runtime, body, selection, args, request_state
+        reply.json(200, {"data": []})
+
+    module = SimpleNamespace(handle_image=handle_image)
+    state["module"] = module
+    timers, fake_timer = _idle_timers()
+
+    def fail_reload(*args, **kwargs):
+        del args, kwargs
+        raise AssertionError("reload")
+
+    monkeypatch.setattr("favlo.pipelines.threading.Timer", fake_timer)
+    monkeypatch.setattr("favlo.pipelines.resident_ttl_seconds", lambda folder: 90)
+    monkeypatch.setattr("favlo.pipelines.start_pipeline", fail_reload)
+    monkeypatch.setattr(
+        "favlo.registry.resolve",
+        lambda model, resident=None: _selection("qwen", "qwen36_35b_a3b"),
+    )
+    monkeypatch.setattr("favlo.pipelines.pipeline_module", lambda selection: module)
+    args = _args()
+    args.lazy = True
+    reply = _embed_reply()
+    _run_once(
+        args,
+        state,
+        "image",
+        "application/json",
+        b'{"model": "qwen", "prompt": "a horse"}',
+        reply,
+    )
+    assert reply.status == 200
+    assert resident.closed is False
+    assert len(timers) == 1
+    assert timers[0].interval == 90
+    timers[0].function()
+    assert resident.closed is True
+
+
+def test_a_yielded_media_slice_does_not_arm_the_idle_timer(monkeypatch) -> None:
+    from favlo.http_app import _run_once
+
+    resident = _Runtime()
+    resident.counts = {}
+    state = _embed_state(resident)
+    state["resident_ttl_disarmed"] = True
+    timers, fake_timer = _idle_timers()
+    monkeypatch.setattr("favlo.pipelines.threading.Timer", fake_timer)
+    monkeypatch.setattr("favlo.http_app.foreground_busy", lambda state: True)
+    args = _args()
+    args.lazy = True
+    _run_once(args, state, "image", "application/json", b"{}", _embed_reply())
+    assert timers == []
+    assert state["resident_ttl_disarmed"] is True
+    assert resident.closed is False
+
+
+def test_an_embedding_request_leaves_the_resident_idle_timer(monkeypatch) -> None:
+    from favlo.http_app import _run_once
+    from favlo.pipelines import arm_resident_ttl
+
+    resident = _Runtime()
+    resident.counts = {}
+    state = _embed_state(resident)
+    timers, fake_timer = _idle_timers()
+    monkeypatch.setattr("favlo.pipelines.threading.Timer", fake_timer)
+    monkeypatch.setattr("favlo.pipelines.resident_ttl_seconds", lambda folder: 900)
+    arm_resident_ttl(state, _args())
+    armed = timers[0]
+
+    def handle_embed(reply, runtime, body, selection, args, request_state) -> None:
+        del body, selection, args, request_state
+        reply.json(200, {"object": "list", "data": []})
+
+    def start(selection, args, schedule=None, *, waits_for_memory=True):
+        del args, schedule, waits_for_memory
+        child = _Runtime()
+        child.counts = {}
+        child.selection = selection
+        child.proxy = SimpleNamespace(handle_embed=handle_embed)
+        return child
+
+    monkeypatch.setattr("favlo.pipelines.start_pipeline", start)
+    monkeypatch.setattr(
+        "favlo.registry.resolve",
+        lambda model, resident=None: _selection("bge-m3-int8", "bge_m3"),
+    )
+    monkeypatch.setattr(
+        "favlo.pipelines.pipeline_module",
+        lambda selection: SimpleNamespace(handle_embed=handle_embed),
+    )
+    monkeypatch.setattr("favlo.logs.embeddings_ttl_seconds", lambda settings=None: 60)
+    args = _args()
+    args.lazy = True
+    reply = _embed_reply()
+    _run_once(
+        args,
+        state,
+        "embed",
+        "application/json",
+        b'{"model": "bge-m3-int8", "input": "bridge"}',
+        reply,
+    )
+    assert reply.status == 200
+    assert armed.cancelled is False
+    assert resident.closed is False
+    assert state["runtime"] is resident
+
+
 def test_a_warm_embedding_child_is_reused_within_ttl(monkeypatch) -> None:
     from favlo.http_app import _run_once
 

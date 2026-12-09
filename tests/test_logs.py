@@ -10,8 +10,10 @@ from favlo.console import Console
 from favlo.logs import (
     DEFAULT_LOG_MAX_BYTES,
     configured_thinking_budget,
+    DEFAULT_MODEL_TTL_SECONDS,
     ensure_settings,
     bulk_debounce_seconds,
+    model_ttl_seconds,
     heartbeat_seconds,
     install_rolling_stdio,
     load_settings,
@@ -33,6 +35,16 @@ def test_a_missing_settings_file_uses_one_mebibyte(tmp_path) -> None:
     settings_path(tmp_path).write_text(json.dumps(stored), encoding="utf-8")
     assert log_max_bytes(ensure_settings(tmp_path)) == 4096
     assert json.loads(settings_path(tmp_path).read_text(encoding="utf-8"))["log_max_bytes"] == 4096
+
+
+def test_model_ttl_defaults_to_fifteen_minutes(tmp_path) -> None:
+    assert DEFAULT_MODEL_TTL_SECONDS == 15 * 60
+    assert model_ttl_seconds({}) == 900
+    assert model_ttl_seconds({"model_ttl_seconds": 0}) == 0
+    assert model_ttl_seconds({"model_ttl_seconds": -5}) == 900
+    assert model_ttl_seconds({"model_ttl_seconds": "nope"}) == 900
+    assert model_ttl_seconds({}, override=30) == 30
+    assert ensure_settings(tmp_path)["model_ttl_seconds"] == 900
 
 
 def test_bulk_debounce_defaults_to_sixty_seconds() -> None:

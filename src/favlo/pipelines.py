@@ -24,9 +24,11 @@ _HOLDS = ("image_hold", "video_hold", "music_hold", "voice_hold")
 class Pipelines:
     """Runtimes opened in this process.
 
-    One chat or media model stays resident. An embeddings process can sit
-    beside it without waiting on the memory hold or ``wait_released``, and
-    stays warm for ``embeddings_ttl_seconds`` after a request.
+    One chat or media model stays resident until ``model_ttl_seconds`` after
+    the request that used it returns. A registry row's ``ttl_seconds``
+    replaces that wait. An embeddings process can sit beside it without
+    waiting on the memory hold or ``wait_released``, and stays warm for
+    ``embeddings_ttl_seconds`` after a request.
     """
 
     def __init__(self) -> None:
@@ -113,6 +115,7 @@ class Pipelines:
             if child is not None and child not in runtimes:
                 runtimes.append(child)
         cancel_embed_ttl(state)
+        cancel_resident_ttl(state)
         state.pop("embed_cache", None)
         resident_owners = _owners(state.get("memory_owners"))
         for runtime in runtimes:
@@ -430,7 +433,9 @@ def install_runtime(state: dict[str, Any], args: Any, selection: Any) -> None:
 
     The same folder and pipeline stay resident until that pipeline's sources
     are newer than the worker. A newer tree closes the worker and opens again.
+    The idle close waits until this request returns.
     """
+    cancel_resident_ttl(state)
     resident = state.get("runtime")
     same = (
         resident is not None
@@ -495,6 +500,8 @@ def install_runtime(state: dict[str, Any], args: Any, selection: Any) -> None:
 def _clear_resident(state: dict[str, Any], args: Any) -> str | None:
     """Close the resident pipeline without touching a parked embeddings child."""
     from favlo.listener import _log
+
+    cancel_resident_ttl(state)
 
     old = state.get("runtime")
     owners = state.get("memory_owners")
@@ -616,6 +623,104 @@ def cancel_embed_ttl(state: dict[str, Any]) -> None:
     timer = state.pop("embed_ttl_timer", None)
     if timer is not None:
         timer.cancel()
+
+
+_RESIDENT_TTL_RETRY_SECONDS = 1.0
+
+
+def cancel_resident_ttl(state: dict[str, Any]) -> None:
+    """Cancel a pending idle close. A stale callback sees the generation change."""
+    timer = state.pop("resident_ttl_timer", None)
+    if timer is not None:
+        timer.cancel()
+    state["resident_ttl_gen"] = int(state.get("resident_ttl_gen") or 0) + 1
+    state["resident_ttl_disarmed"] = True
+
+
+def resident_ttl_seconds(folder: str | None) -> int:
+    """Idle seconds for the resident folder.
+
+    ``ttl_seconds`` on that row wins. A row that omits it, and a folder with
+    no row, use ``model_ttl_seconds``.
+    """
+    from favlo.logs import model_ttl_seconds
+    from favlo.registry import model_ttl_override
+
+    override = None
+    try:
+        override = model_ttl_override(folder)
+    except (OSError, ValueError):
+        override = None
+    return model_ttl_seconds(override=override)
+
+
+def arm_resident_ttl(state: dict[str, Any], args: Any) -> None:
+    """Start the idle close for the resident chat or media process.
+
+    A row's ``ttl_seconds`` wins. A row that omits it uses ``model_ttl_seconds``.
+    Zero closes now. A paused or yielded media job does not call this.
+    """
+    cancel_resident_ttl(state)
+    try:
+        folder = state.get("record")
+        pipeline = state.get("pipeline")
+        if state.get("runtime") is None or not isinstance(folder, str) or not folder:
+            return
+        if not isinstance(pipeline, str):
+            pipeline = None
+        ttl = resident_ttl_seconds(folder)
+        generation = state.get("resident_ttl_gen")
+        if ttl <= 0:
+            _release_resident_idle(state, args, folder, pipeline, generation)
+            return
+        _start_resident_ttl(state, args, folder, pipeline, generation, float(ttl))
+    finally:
+        state["resident_ttl_disarmed"] = False
+
+
+def _start_resident_ttl(
+    state: dict[str, Any],
+    args: Any,
+    folder: str,
+    pipeline: str | None,
+    generation: Any,
+    delay: float,
+) -> None:
+    def _expire() -> None:
+        _release_resident_idle(state, args, folder, pipeline, generation)
+
+    timer = threading.Timer(delay, _expire)
+    timer.daemon = True
+    state["resident_ttl_timer"] = timer
+    timer.start()
+
+
+def _release_resident_idle(
+    state: dict[str, Any],
+    args: Any,
+    folder: str,
+    pipeline: str | None,
+    generation: Any,
+) -> None:
+    """Close the resident when it is still the folder that armed this wait."""
+    if state.get("resident_ttl_gen") != generation:
+        return
+    lock: threading.Lock = state.setdefault("lock", threading.Lock())
+    if not lock.acquire(blocking=False):
+        _start_resident_ttl(
+            state, args, folder, pipeline, generation, _RESIDENT_TTL_RETRY_SECONDS
+        )
+        return
+    try:
+        if state.get("resident_ttl_gen") != generation:
+            return
+        if state.get("record") != folder or state.get("pipeline") != pipeline:
+            return
+        if state.get("runtime") is None or state.get("unload"):
+            return
+        drop_runtime(state, args)
+    finally:
+        lock.release()
 
 
 def release_embed_cache(state: dict[str, Any], args: Any) -> None:

@@ -16,7 +16,10 @@ reported as a pipeline failure. An embedding opens beside the resident model
 without waiting on a memory hold or ``wait_released``, and closes when the
 request returns. Image, video, music, and voice run on the MCP queue. The
 handler instance chooses the media or bulk deque. The manager opens the
-runtime that serves the request.
+runtime that serves the request. That chat or media process closes
+``model_ttl_seconds`` after the request returns, or after the registry
+row's ``ttl_seconds`` when the row sets one. An embeddings process keeps
+its own warm window.
 """
 
 from __future__ import annotations
@@ -40,6 +43,7 @@ from favlo.pipelines import (
     admission,
     admission_epoch,
     admit,
+    arm_resident_ttl,
     close_embed,
     park_embed_child,
     release_embed_cache,
@@ -641,30 +645,34 @@ def _run_media(
         return
     epoch = admission_epoch(state)
     state["media_queue"] = queue
-    while True:
-        ticket = admit(state, queue)
-        if ticket is None:
-            _leave_cleared(reply)
-            return
-        try:
-            if admission_epoch(state) != epoch:
+    try:
+        while True:
+            ticket = admit(state, queue)
+            if ticket is None:
                 _leave_cleared(reply)
                 return
-            state["media_yield"] = False
-            _run_once(args, state, kind, content_type, raw, reply)
-            if admission_epoch(state) != epoch:
-                _discard_output(state, reply.payload)
-                _leave_cleared(reply)
+            try:
+                if admission_epoch(state) != epoch:
+                    _leave_cleared(reply)
+                    return
+                state["media_yield"] = False
+                _run_once(args, state, kind, content_type, raw, reply)
+                if admission_epoch(state) != epoch:
+                    _discard_output(state, reply.payload)
+                    _leave_cleared(reply)
+                    return
+                if state["cancel"].is_set():
+                    _discard_output(state, reply.payload)
+                    return
+                if state.get("media_yield") or _paused(state, reply):
+                    _mark_paused(state)
+                    continue
                 return
-            if state["cancel"].is_set():
-                _discard_output(state, reply.payload)
-                return
-            if state.get("media_yield") or _paused(state, reply):
-                _mark_paused(state)
-                continue
-            return
-        finally:
-            release_admission(state, ticket)
+            finally:
+                release_admission(state, ticket)
+    finally:
+        if state.get("resident_ttl_disarmed"):
+            arm_resident_ttl(state, args)
 
 
 def _run_once(
@@ -703,14 +711,17 @@ def _run_once(
     embed_child = None
     drop_embed = False
     park_embed = False
+    yielded = False
     try:
         if kind in {"chat", "responses"} and _client_left(wire):
             return
         if kind in _MEDIA_KINDS and foreground_busy(state):
             state["media_yield"] = True
+            yielded = True
             return
         if kind in _MEDIA_KINDS and state.get("media_queue") == "bulk" and media_busy(state):
             state["media_yield"] = True
+            yielded = True
             return
         if kind in _MEDIA_KINDS:
             _clear_paused(state)
@@ -857,6 +868,13 @@ def _run_once(
                 lock.release()
         if opened and kind != "embed":
             _schedule_pipeline_heartbeat(module, runtime, selection)
+        if (
+            kind != "embed"
+            and state.get("resident_ttl_disarmed")
+            and not yielded
+            and not _paused(state, reply)
+        ):
+            arm_resident_ttl(state, args)
         if not reply.started and not state.get("media_yield") and not _client_left(wire):
             reply.json(
                 500,

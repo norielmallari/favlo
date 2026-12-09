@@ -13,6 +13,7 @@ from favlo.registry import (
     load_registry,
     model_objects,
     model_props,
+    model_ttl_override,
     one_model,
     pipeline_has_vision,
     refuse_conflicting_destination,
@@ -64,6 +65,25 @@ def test_unknown_suffix_names_the_registered_ids(tmp_path) -> None:
     with pytest.raises(LookupError, match="short") as raised:
         resolve("short:draft", root=tmp_path)
     assert "packed" not in str(raised.value)
+
+
+def test_a_row_ttl_overrides_when_it_is_set(tmp_path) -> None:
+    _record(tmp_path, "packed")
+    add_model("packed", alias="short", root=tmp_path, pipeline=PIPELINE, runtime="metal41")
+    assert model_ttl_override("packed", tmp_path) is None
+    data = load_registry(tmp_path)
+    data["models"]["packed"]["ttl_seconds"] = 120
+    save_registry(data, tmp_path)
+    assert model_ttl_override("packed", tmp_path) == 120
+    data["models"]["packed"]["ttl_seconds"] = 0
+    save_registry(data, tmp_path)
+    assert model_ttl_override("packed", tmp_path) == 0
+    data["models"]["packed"]["ttl_seconds"] = True
+    save_registry(data, tmp_path)
+    assert model_ttl_override("packed", tmp_path) is None
+    data["models"]["packed"]["ttl_seconds"] = -3
+    save_registry(data, tmp_path)
+    assert model_ttl_override("packed", tmp_path) is None
 
 
 def test_default_llm_id_uses_the_registry_row(tmp_path) -> None:

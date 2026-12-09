@@ -27,6 +27,7 @@ DEFAULT_IMAGE_TTL_SECONDS = 5 * 24 * 60 * 60
 DEFAULT_MUSIC_TTL_SECONDS = 24 * 60 * 60
 DEFAULT_VOICE_TTL_SECONDS = 24 * 60 * 60
 DEFAULT_EMBEDDINGS_TTL_SECONDS = 60
+DEFAULT_MODEL_TTL_SECONDS = 15 * 60
 DEFAULT_BULK_DEBOUNCE_SECONDS = 60
 DEFAULT_HEARTBEAT_SECONDS = 5 * 60
 DEFAULT_DEVICE_API = "https://api.favlo.studio"
@@ -125,6 +126,26 @@ def embeddings_ttl_seconds(settings: dict[str, Any] | None = None) -> int:
     return ttl
 
 
+def model_ttl_seconds(
+    settings: dict[str, Any] | None = None, *, override: int | None = None
+) -> int:
+    """Seconds the resident stays after the request that used it. Default 15 minutes.
+
+    ``override`` is the registry row's ``ttl_seconds``. Zero closes when the request returns.
+    """
+    if override is not None:
+        return override
+    source = load_settings(favlo_home()) if settings is None else settings
+    value = source.get("model_ttl_seconds", DEFAULT_MODEL_TTL_SECONDS)
+    try:
+        ttl = int(value)
+    except (TypeError, ValueError):
+        return DEFAULT_MODEL_TTL_SECONDS
+    if ttl < 0:
+        return DEFAULT_MODEL_TTL_SECONDS
+    return ttl
+
+
 def _ttl_seconds(settings: dict[str, Any], key: str, default: int) -> int:
     value = settings.get(key, default)
     try:
@@ -144,6 +165,7 @@ def _default_settings() -> dict[str, Any]:
         "music_ttl_seconds": DEFAULT_MUSIC_TTL_SECONDS,
         "voice_ttl_seconds": DEFAULT_VOICE_TTL_SECONDS,
         "embeddings_ttl_seconds": DEFAULT_EMBEDDINGS_TTL_SECONDS,
+        "model_ttl_seconds": DEFAULT_MODEL_TTL_SECONDS,
         "heartbeat_seconds": DEFAULT_HEARTBEAT_SECONDS,
         "bulk_debounce_seconds": DEFAULT_BULK_DEBOUNCE_SECONDS,
         "device_api": DEFAULT_DEVICE_API,
