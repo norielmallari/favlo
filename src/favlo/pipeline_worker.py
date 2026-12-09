@@ -583,6 +583,7 @@ def _selection_payload(selection: Any) -> dict[str, Any]:
         "resident_percent": selection.resident_percent,
         "max_prompt_tokens": selection.max_prompt_tokens,
         "context_length": selection.context_length,
+        "max_tokens": getattr(selection, "max_tokens", None),
         "mtp": bool(getattr(selection, "mtp", False)),
         "mtp_depth": int(getattr(selection, "mtp_depth", 3) or 3),
         "variants": selection.variants,
@@ -811,6 +812,11 @@ def _open(
         resident_percent=resident if isinstance(resident, int | float) else None,
         max_prompt_tokens=prompt_limit if isinstance(prompt_limit, int) else None,
         context_length=int(raw.get("context_length") or 131072),
+        max_tokens=(
+            raw["max_tokens"]
+            if isinstance(raw.get("max_tokens"), int) and not isinstance(raw.get("max_tokens"), bool) and raw["max_tokens"] >= 0
+            else None
+        ),
         mtp=bool(raw.get("mtp")),
         mtp_depth=int(raw["mtp_depth"]) if isinstance(raw.get("mtp_depth"), int) and not isinstance(raw.get("mtp_depth"), bool) and raw["mtp_depth"] >= 1 else 3,
         variants=raw.get("variants") if isinstance(raw.get("variants"), dict) else None,

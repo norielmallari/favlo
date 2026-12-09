@@ -48,6 +48,7 @@ class Selection:
     resident_percent: float | None
     max_prompt_tokens: int | None
     context_length: int = DEFAULT_CONTEXT_LENGTH
+    max_tokens: int | None = None
     mtp: bool = False
     mtp_depth: int = 3
     variants: dict[str, dict[str, Any]] | None = None
@@ -303,7 +304,6 @@ def register_quantized(
                 current["alias"] = alias
             if max_prompt_tokens is not None:
                 current["max_prompt_tokens"] = max_prompt_tokens
-                current.pop("max_tokens", None)
             ctx = card_context_length(pipeline, runtime=runtime, pipeline_root=stored_root)
             if ctx is not None:
                 current["context_length"] = ctx
@@ -616,6 +616,34 @@ def _context_length(entry: dict[str, Any]) -> int:
     if isinstance(stored, int) and not isinstance(stored, bool) and stored > 0:
         return stored
     return DEFAULT_CONTEXT_LENGTH
+
+
+def _output_tokens(
+    entry: dict[str, Any],
+    stored: dict[str, dict[str, Any]],
+    variant: str | None,
+    default: str | None,
+) -> int | None:
+    """Completion cap from the selected variant, else the row. Absent means uncapped."""
+    names: list[str] = []
+    if isinstance(variant, str) and variant:
+        names.append(variant)
+    elif isinstance(default, str) and default:
+        names.append(default)
+    for name in names:
+        card = stored.get(name)
+        if isinstance(card, dict) and "max_tokens" in card and card["max_tokens"] is not None:
+            return _token_cap(card.get("max_tokens"))
+    if "max_tokens" in entry and entry["max_tokens"] is not None:
+        return _token_cap(entry.get("max_tokens"))
+    return None
+
+
+def _token_cap(raw: Any) -> int:
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw < 0:
+        message = "max_tokens must be a non-negative integer"
+        raise ValueError(message)
+    return raw
 
 
 def _max_prompt_tokens(entry: dict[str, Any]) -> int | None:
@@ -1170,6 +1198,7 @@ def _selection(
         resident_percent=None if percent is None else float(percent),
         max_prompt_tokens=_max_prompt_tokens(entry),
         context_length=_context_length(entry),
+        max_tokens=_output_tokens(entry, stored, variant, default),
         mtp=mtp_pair(entry)[0],
         mtp_depth=mtp_pair(entry)[1],
         variants=stored,

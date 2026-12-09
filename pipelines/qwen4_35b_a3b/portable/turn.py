@@ -85,7 +85,10 @@ def run_turn(reply, runtime, body: dict, selection, args) -> None:
         engine.mark_repeat(prompt)
     if console is not None:
         console.note("context", tokens=int(engine.ctx))
-    limit = min(_limit(body), max(0, CONTEXT_CAP - int(engine.kv_len)))
+    named = _limit(body, selection)
+    room = max(0, CONTEXT_CAP - int(engine.kv_len))
+    limit = room if named is None else max(0, min(named, room))
+    hit_cap = named is not None and named <= room
     stops = _stops(body)
     fill = bool(body.get("favlo:fill_decode"))
     model = str(getattr(selection, "requested_id", "") or "qwen4_35b_a3b")
@@ -141,7 +144,7 @@ def run_turn(reply, runtime, body: dict, selection, args) -> None:
             if not fill and _hit_stop(decoded, stops):
                 break
             if len(produced) >= limit:
-                capped = True
+                capped = hit_cap
                 break
             _arm_trace(sampler, chat, thinking, shown, len(produced))
             token = engine.decode(token, sampler)
@@ -332,15 +335,24 @@ def _sampler(selection, body: dict) -> dict:
     }
 
 
-def _limit(body: dict) -> int:
-    raw = body.get("max_output_tokens")
-    if raw is None:
-        raw = body.get("max_tokens")
+def _limit(body: dict, selection) -> int | None:
+    """Request cap, otherwise the registry. None does not cap the completion."""
+    for key in ("max_output_tokens", "max_tokens"):
+        if key not in body or body[key] is None:
+            continue
+        counted = _count(body[key])
+        if counted is not None:
+            return counted
+    return _count(getattr(selection, "max_tokens", None))
+
+
+def _count(raw) -> int | None:
+    if isinstance(raw, bool) or raw is None:
+        return None
     try:
-        limit = int(raw)
+        return int(raw)
     except (TypeError, ValueError):
-        return 1024
-    return limit if limit > 0 else 1024
+        return None
 
 
 def _stops(body: dict) -> list[str]:

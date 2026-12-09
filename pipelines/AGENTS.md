@@ -32,6 +32,10 @@ A missing kernel stays missing. A host GEMV or a CPU matmul is not a stand-in.
 
 A weight file the forward scans is read sequentially into one resident buffer. A table the forward touches by row stays on SSD, and open does not map that file.
 
+### Quantize
+
+Quantize keeps the checkout read streaming. One reader walks each shard in file order, in large sequential spans, and the next span is read while workers quantize the span already in memory. Workers do not read the file, and the same byte is not read twice. A choice that needs every score takes one more scan of that same shape. A restart continues at the last finished span, and a span whose digest does not match is rewritten. Do not walk the file on one thread, seek once per tensor, or open a second reader on the same file.
+
 ### Command buffers
 
 A command buffer comes from `memory.command_buffer`. `memory.retire` drops it after the GPU has finished it. Clearing a Python list is not that retire, and `commandBuffer()` on the queue is not that constructor. The open owns one command queue. A new queue leaks a Metal context.
@@ -77,6 +81,10 @@ A served language model inherits `LanguagePipeline`. A language-pipeline setup c
 `sampling.py` is the checkpoint card. Registration copies it onto the registry row, and that copy is the only read of the package card. A completion reads the row on the selection: `sampling` when it is set, otherwise `variants` at `variant` or `default_variant`. A suffix is a key in that row. The request path does not branch on `thinking` or `instruct`, and it does not fill a missing rate from `sampling.py`. A missing card fails the request. `sampler_for` is that read.
 
 A sampling field on the request body replaces that field for the call. The row is unchanged. Changing effort does not swap the card. An effort the card does not name maps onto a named effort. A penalty the card leaves at identity is not applied a second time.
+
+### Token limits
+
+A completion cap is loaded from the registry. The selected variant's `max_tokens` wins, and the row's `max_tokens` is the fallback. The request path reads that value on the selection. It does not keep a package default, and it does not read `settings.json`. A request `max_output_tokens` or `max_tokens` replaces the registry value for that call. A row and variant that omit `max_tokens` do not cap the completion. Decode stops on a stop id or at the last context position.
 
 ### Algorithms
 

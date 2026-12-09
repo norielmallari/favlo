@@ -45,3 +45,5 @@ The packed folder is the fp8-e50 pack. Language projections are fp8. Of the rout
 ## Corrections
 
 Later finds are appended here. The sections above stay as committed.
+
+The same page needle with `--thinking on` passed on 8 December 2026. The banner printed `kv half`, `mtp off`, `thinking on`, and `mode page`. It closed at 45976 prompt tokens over five requests. Prefill summed to 719.43 tok/s (45756 tok in 63.60 s) and decode summed to 29.34 tok/s (252 tok in 8.59 s). The command is the one above with `--thinking on`. A search the same day for 719.43 and 29.34 did not find that pair. The overlaps were other machines, including about 34 tok/s decode on a DGX Spark with thinking off and needle passes on an RTX 5090.

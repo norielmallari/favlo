@@ -138,6 +138,25 @@ def test_model_row_includes_configured_max_prompt_tokens(tmp_path) -> None:
     assert resolve("short", root=tmp_path).max_prompt_tokens == 65536
 
 
+def test_output_cap_comes_from_the_registry_row(tmp_path) -> None:
+    _record(tmp_path, "packed")
+    add_model("packed", alias="short", root=tmp_path, pipeline=PIPELINE, runtime="metal41")
+    assert resolve("short", root=tmp_path).max_tokens is None
+    data = load_registry(tmp_path)
+    data["models"]["packed"]["max_tokens"] = 128
+    save_registry(data, tmp_path)
+    assert resolve("short", root=tmp_path).max_tokens == 128
+    assert resolve("short:thinking", root=tmp_path).max_tokens == 128
+    data["models"]["packed"]["variants"]["thinking"]["max_tokens"] = 32
+    save_registry(data, tmp_path)
+    assert resolve("short:thinking", root=tmp_path).max_tokens == 32
+    assert resolve("short:instruct", root=tmp_path).max_tokens == 128
+    data["models"]["packed"]["max_tokens"] = "lots"
+    save_registry(data, tmp_path)
+    with pytest.raises(ValueError, match="max_tokens"):
+        resolve("short:instruct", root=tmp_path)
+
+
 def test_preserve_thinking_comes_from_the_registry_row(tmp_path) -> None:
     _record(tmp_path, "packed")
     add_model("packed", alias="short", root=tmp_path, pipeline=PIPELINE, runtime="metal41")

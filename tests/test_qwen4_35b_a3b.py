@@ -583,3 +583,139 @@ def test_setup_writes_preserve_thinking(tmp_path) -> None:
     )
     record_preserve_thinking("packed", root=tmp_path)
     assert load_registry(tmp_path)["models"]["packed"]["preserve_thinking"] is True
+
+
+def test_parallel_expert_scores_match_the_stacked_plane() -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    from qwen4_35b_a3b.portable.quantize import _plane_scores, _score_stack
+
+    stack = np.random.default_rng(0).standard_normal((4, 2, 256)).astype(np.float32)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        scored = _score_stack(stack, pool)
+    assert np.allclose(scored, _plane_scores(stack))
+
+
+def test_image_span_matches_the_packed_matrix() -> None:
+    from qwen4_35b_a3b.portable.quantize import _image_span, _pack_matrix
+
+    matrix = np.random.default_rng(1).standard_normal((2, 32)).astype(np.float32)
+    wider = np.random.default_rng(1).standard_normal((3, 64)).astype(np.float32)
+    for values in (matrix, wider):
+        rows, width = values.shape
+        for bits in (4, 8):
+            assert _image_span(rows, width, bits) == len(_pack_matrix(values, bits))
+
+
+def _bf16_checkout(path: Path, arrays: dict[str, np.ndarray]) -> None:
+    path.mkdir(parents=True)
+    header: dict[str, dict] = {}
+    blobs: list[bytes] = []
+    cursor = 0
+    for name, array in arrays.items():
+        words = np.ascontiguousarray(array, np.float32).view(np.uint32) >> np.uint32(16)
+        raw = words.astype(np.uint16).tobytes()
+        header[name] = {
+            "dtype": "BF16",
+            "shape": [int(part) for part in array.shape],
+            "data_offsets": [cursor, cursor + len(raw)],
+        }
+        blobs.append(raw)
+        cursor += len(raw)
+    encoded = json.dumps(header).encode()
+    (path / "model.safetensors").write_bytes(len(encoded).to_bytes(8, "little") + encoded + b"".join(blobs))
+
+
+def _tiny_checkpoint(root: Path) -> tuple[Path, Path]:
+    arrays: dict[str, np.ndarray] = {
+        "model.language_model.norm.weight": np.arange(8, dtype=np.float32),
+        "model.language_model.layers.0.linear_attn.in_proj_qkv.weight": np.ones((4, 128), np.float32),
+        "model.language_model.layers.0.ngram_embedding.shard_0": np.linspace(-1, 1, 2 * 128, dtype=np.float32).reshape(2, 128),
+    }
+    rng = np.random.default_rng(2)
+    for layer in (0, 1):
+        for kind in ("gate_up_proj", "down_proj"):
+            name = f"model.language_model.layers.{layer}.mlp.experts.{kind}"
+            arrays[name] = rng.standard_normal((256, 2, 256)).astype(np.float32)
+    source = root / "bf16"
+    _bf16_checkout(source, arrays)
+    return source, root / "packed"
+
+
+def test_quantize_rewrites_a_torn_expert_span_and_resumes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from qwen4_35b_a3b.portable.quantize import quantize
+
+    source, output = _tiny_checkpoint(tmp_path)
+    quantize(source, output, expert_fp8=50, alias=None, root=tmp_path)
+    images = output / "experts" / "images.bin"
+    good = images.read_bytes()
+    manifest = json.loads((output / "manifest.json").read_text())
+    assert manifest["complete"] is True
+    assert manifest["source"] == source.name
+    assert manifest["experts"]["bytes"] == len(good)
+    torn = bytearray(good)
+    torn[-1] ^= 0xFF
+    images.write_bytes(torn)
+    (output / "manifest.json").unlink()
+    quantize(source, output, expert_fp8=50, alias=None, root=tmp_path)
+    assert images.read_bytes() == good
+
+    def fail(_matrix: np.ndarray) -> float:
+        raise AssertionError("rescored")
+
+    monkeypatch.setattr("qwen4_35b_a3b.portable.quantize._score_matrix", fail)
+    monkeypatch.setattr("qwen4_35b_a3b.portable.quantize._pack_expert", fail)
+    (output / "manifest.json").unlink()
+    quantize(source, output, expert_fp8=50, alias=None, root=tmp_path)
+    assert images.read_bytes() == good
+
+
+def test_corrupt_progress_resets_the_partial_pack(tmp_path: Path) -> None:
+    from qwen4_35b_a3b.portable.quantize import _open_progress
+
+    output = tmp_path / "packed"
+    output.mkdir()
+    (output / "quantize_progress.json").write_text("{")
+    (output / "resident.bin").write_bytes(b"torn")
+    body, _path = _open_progress(
+        output,
+        {"expert_fp8_percent": 50, "promote": "error", "source": "bf16", "planes": 2},
+    )
+    assert body["scores"] == []
+    assert not (output / "resident.bin").exists()
+
+
+def test_output_limit_comes_from_the_request_then_the_registry() -> None:
+    from types import SimpleNamespace
+
+    from qwen4_35b_a3b.portable.turn import _limit
+
+    open_row = SimpleNamespace(max_tokens=None)
+    assert _limit({}, open_row) is None
+    assert _limit({"max_output_tokens": 32}, open_row) == 32
+    assert _limit({"max_tokens": 16}, open_row) == 16
+    assert _limit({"max_output_tokens": 32, "max_tokens": 16}, open_row) == 32
+    capped = SimpleNamespace(max_tokens=64)
+    assert _limit({}, capped) == 64
+    assert _limit({"max_output_tokens": 8}, capped) == 8
+    assert _limit({"max_tokens": 0}, capped) == 0
+    assert _limit({"max_output_tokens": "nope"}, capped) == 64
+
+
+def test_finished_record_with_a_different_budget_is_kept(tmp_path: Path) -> None:
+    from qwen4_35b_a3b.portable.quantize import quantize
+
+    source = tmp_path / "bf16"
+    encoded = b"{}"
+    source.mkdir()
+    (source / "model.safetensors").write_bytes(len(encoded).to_bytes(8, "little") + encoded)
+    output = tmp_path / "packed"
+    output.mkdir()
+    sentinel = b"installed"
+    (output / "resident.bin").write_bytes(sentinel)
+    (output / "manifest.json").write_text(
+        json.dumps({"complete": True, "expert_fp8_percent": 20, "promote": "error", "source": "bf16"})
+    )
+    with pytest.raises(RuntimeError, match="does not match"):
+        quantize(source, output, expert_fp8=50, alias=None, root=tmp_path)
+    assert (output / "resident.bin").read_bytes() == sentinel

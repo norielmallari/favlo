@@ -6,14 +6,18 @@ the same count by hits in a firing log. The n-gram table is fp8 with the
 scale bytes beside each row. Language projections are fp8, one E8M0 scale
 per 32 values along K. The embedding, the shared-expert gate, the indexer,
 and the remaining vectors stay fp16. ``pread`` opens ``resident.bin`` and
-``experts.bin`` as one forward scan.
+``experts.bin`` as one forward scan. Scoring and packing use up to eight
+workers. A restarted quantize resumes from ``quantize_progress.json`` and
+rewrites a span whose digest does not match.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -134,6 +138,102 @@ def _pack_matrix(values: np.ndarray, bits: int) -> bytes:
     return codes.tobytes() + scales.tobytes()
 
 
+def _worker_count() -> int:
+    """One worker per core, capped so expert images do not each allocate a full plane."""
+    count = os.cpu_count() or 1
+    return max(1, min(8, count))
+
+
+def _score_matrix(matrix: np.ndarray) -> float:
+    rows, width = matrix.shape
+    codes, scales = quantize_rows(matrix, 4)
+    padded = align_up(width, 256)
+    restored = restore_rows(codes, scales, rows, padded, 4)[:, :width]
+    return relative_rms(matrix, restored)
+
+
+def _score_stack(stack: np.ndarray, pool: ThreadPoolExecutor) -> np.ndarray:
+    planes = [stack[index] for index in range(int(stack.shape[0]))]
+    return np.asarray(list(pool.map(_score_matrix, planes)), np.float64)
+
+
+def _pack_expert(job: tuple[np.ndarray, np.ndarray, int]) -> bytes:
+    gate, down, bits = job
+    return _pack_matrix(gate, bits) + _pack_matrix(down, bits)
+
+
+def _dense_job(item: tuple[str, np.ndarray]) -> tuple[str, list[int], bytes, str]:
+    name, values = item
+    shape = [int(part) for part in values.shape]
+    if _fp8_projection(name, shape):
+        codes, scales = quantize_rows(values, 8)
+        return name, shape, codes.tobytes() + scales.tobytes(), "fp8"
+    return name, shape, fp32_to_fp16_bytes(values), "f16"
+
+
+def _image_span(rows: int, width: int, bits: int) -> int:
+    multiple = 256 if bits == 4 else 128
+    padded = align_up(width, multiple)
+    codes = rows * (padded // 2) if bits == 4 else rows * padded
+    return codes + rows * (padded // 32)
+
+
+def _sha256(blob: bytes) -> str:
+    return hashlib.sha256(blob).hexdigest()
+
+
+def _save_progress(path: Path, body: dict) -> None:
+    temporary = path.with_suffix(".json.tmp")
+    temporary.write_text(json.dumps(body))
+    with temporary.open("rb") as handle:
+        os.fsync(handle.fileno())
+    os.replace(temporary, path)
+    directory = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
+def _read_json(path: Path) -> dict | None:
+    if not path.is_file():
+        return None
+    try:
+        body = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(body, dict):
+        return None
+    return body
+
+
+def _sizes_match(output: Path, body: dict) -> bool:
+    try:
+        expected = {
+            "resident.bin": int(body["resident"]["bytes"]),
+            "vision.bin": int(body["vision"]["bytes"]),
+            "mtp.bin": int(body["mtp"]["bytes"]),
+            "ngram.bin": int(body["ngram"]["bytes"]),
+            "experts/images.bin": int(body["experts"]["bytes"]),
+        }
+    except (KeyError, TypeError, ValueError):
+        return False
+    for name, nbytes in expected.items():
+        path = output / name
+        if not path.is_file() or path.stat().st_size != nbytes:
+            return False
+    return True
+
+
+def _accept_finished(body: dict | None, *, percent: int, promote: str, source: str) -> bool:
+    if not isinstance(body, dict) or not body.get("complete"):
+        return False
+    if body.get("promote") != promote or int(body.get("expert_fp8_percent", -1)) != int(percent):
+        return False
+    stored = body.get("source")
+    return stored in (None, source)
+
+
 def hit_matrix(path: Path) -> np.ndarray:
     """Sum prefill and decode hits. Shape is ``(40, 256)``."""
     totals = np.zeros((LANGUAGE_LAYERS, EXPERT_COUNT), np.uint64)
@@ -188,13 +288,21 @@ def quantize(
     promote: str = "error",
     firing: Path | None = None,
     alias: str | None = PIPELINE,
+    root: Path | None = None,
 ) -> Path:
-    """Write the pack and register it. ``src`` is the BF16 snapshot."""
+    """Write the pack and register it. ``src`` is the BF16 snapshot.
+
+    A finished pack with this percentage and promote mode is left in place.
+    An unfinished pack resumes, and a span whose digest does not match is rewritten.
+    """
     if not 0 <= expert_fp8 <= 100:
         message = "expert fp8 percent must be from 0 through 100"
         raise ValueError(message)
     if promote not in {"error", "firing"}:
         message = "promote must be error or firing"
+        raise ValueError(message)
+    if promote == "firing" and firing is None:
+        message = "firing promote needs a firing log"
         raise ValueError(message)
     catalog = _catalog(src)
     located = _paths(catalog)
@@ -203,34 +311,46 @@ def quantize(
     promote_count = fp8_expert_count(total, expert_fp8)
     needed = _estimate_bytes(catalog, promote_count, total)
     output.parent.mkdir(parents=True, exist_ok=True)
-    free = free_bytes(output)
-    if free < needed:
-        message = f"need {needed / 1024**3:.1f} GiB free, {free / 1024**3:.1f} GiB free"
-        raise OSError(message)
     output.mkdir(parents=True, exist_ok=True)
-    if promote == "firing":
-        if firing is None:
-            message = "firing promote needs a firing log"
-            raise ValueError(message)
-        chosen = promote_hits(planes, promote_count, hit_matrix(firing))
-    else:
-        scores = _score_pass(located, planes)
-        chosen = _promote(scores, promote_count)
-    manifest = _write_pass(located, planes, chosen, output, expert_fp8)
-    manifest["promote"] = promote
     manifest_path = output / "manifest.json"
-    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
+    finished = _read_json(manifest_path)
+    if finished is not None and finished.get("complete"):
+        matches = _accept_finished(
+            finished, percent=expert_fp8, promote=promote, source=src.name
+        )
+        if matches and _sizes_match(output, finished):
+            _register(output, src, alias, root)
+            return output
+        message = "record does not match this quantize"
+        raise RuntimeError(message)
+    identity = _identity(src, planes, expert_fp8, promote, firing)
+    progress, progress_path = _open_progress(output, identity)
+    if not progress["scores"] and not progress["experts"] and not any(progress["dense"].values()):
+        free = free_bytes(output)
+        if free < needed:
+            message = f"need {needed / 1024**3:.1f} GiB free, {free / 1024**3:.1f} GiB free"
+            raise OSError(message)
+
+    def save() -> None:
+        _save_progress(progress_path, progress)
+
+    with ThreadPoolExecutor(max_workers=_worker_count()) as pool:
+        print(f"quantize workers {_worker_count()}", flush=True)
+        if promote == "firing":
+            chosen = promote_hits(planes, promote_count, hit_matrix(firing))
+        else:
+            scored = _score_pass(located, planes, pool, progress, save)
+            chosen = _promote(
+                [(score, slot, index) for slot, row in enumerate(scored) for index, score in enumerate(row)],
+                promote_count,
+            )
+        _sync_promoted(progress, chosen, output, save)
+        manifest = _write_pass(located, planes, chosen, output, expert_fp8, pool, progress, save)
+    manifest["promote"] = promote
+    manifest["source"] = src.name
+    _publish_manifest(manifest_path, manifest)
     _copy_tokenizer(src, output)
-    register_quantized(
-        output.name,
-        source=src,
-        alias=alias,
-        directory=output,
-        pipeline=PIPELINE,
-        runtime="portable",
-        kv_cache="half",
-    )
-    record_preserve_thinking(output.name)
+    _register(output, src, alias, root)
     return output
 
 
@@ -254,22 +374,37 @@ def default_output(src: Path, expert_fp8: int) -> Path:
 
 
 def _score_pass(
-    catalog: dict[str, Path], planes: list[tuple[int, str, str, str]]
-) -> list[tuple[float, int, int]]:
-    scored: list[tuple[float, int, int]] = []
+    catalog: dict[str, Path],
+    planes: list[tuple[int, str, str, str]],
+    pool: ThreadPoolExecutor,
+    progress: dict,
+    save,
+) -> list[list[float]]:
+    scores = _decode_scores(progress.get("scores"))
+    raw = progress.get("scores")
+    if not isinstance(raw, list) or len(raw) != len(scores):
+        progress["scores"] = [[float.hex(value) for value in row] for row in scores]
+        progress.pop("promoted", None)
+        save()
     open_shards: dict[Path, Shard] = {}
     try:
         for slot, key, gate_name, down_name in planes:
+            if slot < len(scores):
+                continue
             gate = _shard(open_shards, catalog[gate_name]).read_fp32(gate_name)
             down = _shard(open_shards, catalog[down_name]).read_fp32(down_name)
-            combined = np.maximum(_plane_scores(gate), _plane_scores(down))
-            for index, score in enumerate(combined):
-                scored.append((float(score), slot, index))
+            _require_stack(gate, gate_name)
+            _require_stack(down, down_name)
+            combined = np.maximum(_score_stack(gate, pool), _score_stack(down, pool))
+            scores.append([float(value) for value in combined])
+            progress["scores"] = [[float.hex(value) for value in row] for row in scores]
+            progress.pop("promoted", None)
+            save()
             print(f"scored {key}", flush=True)
     finally:
         for shard in open_shards.values():
             shard.close()
-    return scored
+    return scores
 
 
 def _shard(cache: dict[Path, Shard], path: Path) -> Shard:
@@ -305,16 +440,224 @@ def _estimate_bytes(
     return expert_bytes + table_bytes + dense + ALIGN * len(catalog)
 
 
+def _decode_scores(raw: object) -> list[list[float]]:
+    scores: list[list[float]] = []
+    if not isinstance(raw, list):
+        return scores
+    for row in raw:
+        if not isinstance(row, list) or len(row) != EXPERT_COUNT:
+            break
+        try:
+            scores.append([float.fromhex(str(item)) for item in row])
+        except (TypeError, ValueError):
+            break
+    return scores
+
+
+def _require_stack(stack: np.ndarray, name: str) -> None:
+    if stack.ndim != 3 or int(stack.shape[0]) != EXPERT_COUNT:
+        message = f"{name} is not {EXPERT_COUNT} expert matrices"
+        raise ValueError(message)
+
+
+def _identity(
+    src: Path,
+    planes: list[tuple[int, str, str, str]],
+    expert_fp8: int,
+    promote: str,
+    firing: Path | None,
+) -> dict[str, object]:
+    body: dict[str, object] = {
+        "expert_fp8_percent": int(expert_fp8),
+        "promote": promote,
+        "source": src.name,
+        "planes": len(planes),
+    }
+    if firing is not None:
+        stat = firing.stat()
+        body["firing_bytes"] = int(stat.st_size)
+        body["firing_mtime_ns"] = int(stat.st_mtime_ns)
+    return body
+
+
+def _empty_progress(identity: dict[str, object]) -> dict:
+    body = dict(identity)
+    body["scores"] = []
+    body["experts"] = []
+    body["dense"] = {"resident": [], "vision": [], "mtp": []}
+    body["hash"] = {}
+    body["ngram"] = []
+    return body
+
+
+def _reset_partial(output: Path) -> None:
+    for name in ("manifest.json", "resident.bin", "vision.bin", "mtp.bin", "ngram.bin", "quantize_progress.json"):
+        path = output / name
+        if path.is_file():
+            path.unlink()
+    temporary = output / "quantize_progress.json.tmp"
+    if temporary.is_file():
+        temporary.unlink()
+    experts = output / "experts"
+    if experts.is_dir():
+        for name in ("images.bin", "widths.bin", "offsets.bin"):
+            path = experts / name
+            if path.is_file():
+                path.unlink()
+
+
+def _open_progress(output: Path, identity: dict[str, object]) -> tuple[dict, Path]:
+    path = output / "quantize_progress.json"
+    body = _read_json(path)
+    if body is not None and all(body.get(key) == value for key, value in identity.items()):
+        body.setdefault("scores", [])
+        body.setdefault("experts", [])
+        dense = body.setdefault("dense", {})
+        for role in ("resident", "vision", "mtp"):
+            dense.setdefault(role, [])
+        body.setdefault("hash", {})
+        body.setdefault("ngram", [])
+        return body, path
+    if path.is_file() or body is not None:
+        print("quantize progress reset", flush=True)
+    _reset_partial(output)
+    fresh = _empty_progress(identity)
+    _save_progress(path, fresh)
+    return fresh, path
+
+
+def _parse_promoted(raw: object, count: int) -> set[tuple[int, int]] | None:
+    if not isinstance(raw, list) or len(raw) != count:
+        return None
+    found: set[tuple[int, int]] = set()
+    for item in raw:
+        if not isinstance(item, list) or len(item) != 2:
+            return None
+        try:
+            found.add((int(item[0]), int(item[1])))
+        except (TypeError, ValueError):
+            return None
+    if len(found) != count:
+        return None
+    return found
+
+
+def _sync_promoted(progress: dict, chosen: set[tuple[int, int]], output: Path, save) -> None:
+    stored = _parse_promoted(progress.get("promoted"), len(chosen))
+    if stored == chosen:
+        return
+    progress["promoted"] = [[slot, index] for slot, index in sorted(chosen)]
+    progress["experts"] = []
+    images = output / "experts" / "images.bin"
+    if images.is_file():
+        os.truncate(images, 0)
+    save()
+
+
+def _publish_manifest(path: Path, body: dict) -> None:
+    temporary = path.with_suffix(".json.tmp")
+    temporary.write_text(json.dumps(body, indent=2) + "\n")
+    with temporary.open("rb") as handle:
+        os.fsync(handle.fileno())
+    os.replace(temporary, path)
+
+
+def _register(output: Path, src: Path, alias: str | None, root: Path | None) -> None:
+    register_quantized(
+        output.name,
+        source=src,
+        alias=alias,
+        directory=output,
+        root=root,
+        pipeline=PIPELINE,
+        runtime="portable",
+        kv_cache="half",
+    )
+    record_preserve_thinking(output.name, root=root)
+
+
+def _heal_spans(path: Path, spans: list[dict]) -> list[dict]:
+    """Keep the prefix whose digests match and truncate the rest."""
+    if not path.is_file():
+        return []
+    kept: list[dict] = []
+    cursor = 0
+    with path.open("rb") as handle:
+        for span in spans:
+            nbytes = int(span["bytes"])
+            blob = handle.read(nbytes)
+            if len(blob) != nbytes or _sha256(blob) != span.get("sha256"):
+                break
+            kept.append(span)
+            cursor += nbytes
+    if path.stat().st_size != cursor:
+        os.truncate(path, cursor)
+    return kept
+
+
+def _heal_records(path: Path, records: list[dict]) -> list[dict]:
+    """Keep the aligned prefix whose digests match and truncate the rest."""
+    if not path.is_file():
+        return []
+    kept: list[dict] = []
+    end = 0
+    with path.open("rb") as handle:
+        for record in records:
+            try:
+                offset = int(record["offset"])
+                nbytes = int(record["bytes"])
+            except (KeyError, TypeError, ValueError):
+                break
+            if offset != end:
+                break
+            handle.seek(offset)
+            blob = handle.read(nbytes)
+            if len(blob) != nbytes or _sha256(blob) != record.get("sha256"):
+                break
+            kept.append(record)
+            end = align_up(offset + nbytes)
+    if path.stat().st_size != end:
+        os.truncate(path, end)
+    return kept
+
+
+def _layer_bytes(layer: dict, promoted: set[tuple[int, int]]) -> int | None:
+    try:
+        slot = int(layer["slot"])
+        gate = layer["gate"]
+        down = layer["down"]
+        gate_rows, gate_width = int(gate[0]), int(gate[1])
+        down_rows, down_width = int(down[0]), int(down[1])
+        stored = int(layer["bytes"])
+    except (KeyError, TypeError, ValueError, IndexError):
+        return None
+    total = 0
+    for index in range(EXPERT_COUNT):
+        bits = 8 if (slot, index) in promoted else 4
+        total += _image_span(gate_rows, gate_width, bits)
+        total += _image_span(down_rows, down_width, bits)
+    if total != stored:
+        return None
+    return total
+
+
+def _public_tensor(record: dict) -> dict[str, object]:
+    return {key: record[key] for key in ("name", "shape", "dtype", "offset", "bytes")}
+
+
 def _write_pass(
     catalog: dict[str, Path],
     planes: list[tuple[int, str, str, str]],
     promoted: set[tuple[int, int]],
     output: Path,
     expert_fp8: int,
+    pool: ThreadPoolExecutor,
+    progress: dict,
+    save,
 ) -> dict[str, object]:
-    resident, vision, mtp, hashes = _write_dense(catalog, output)
-    experts = _write_experts(catalog, planes, promoted, output)
-    ngram = _write_ngram(catalog, output)
+    experts = _write_experts(catalog, planes, promoted, output, pool, progress, save)
+    resident, vision, mtp, hashes = _write_dense(catalog, output, pool, progress, save)
+    ngram = _write_ngram(catalog, output, progress, save)
     return {
         "complete": True,
         "layout": 1,
@@ -330,37 +673,40 @@ def _write_pass(
     }
 
 
-def _write_dense(catalog: dict[str, Path], output: Path) -> tuple[dict, dict, dict, dict]:
-    groups = {"resident": [], "vision": [], "mtp": []}
-    hashes: dict[str, list[int]] = {}
+def _write_dense(
+    catalog: dict[str, Path],
+    output: Path,
+    pool: ThreadPoolExecutor,
+    progress: dict,
+    save,
+) -> tuple[dict, dict, dict, dict]:
+    names_by_role: dict[str, list[tuple[str, Path]]] = {"resident": [], "vision": [], "mtp": []}
+    pending_hash: list[tuple[str, Path]] = []
+    hashes: dict[str, list[int]] = dict(progress.get("hash") or {})
+    for name, path in sorted(catalog.items()):
+        role = _role(name)
+        if role in {"expert", "ngram"}:
+            continue
+        if role == "hash":
+            key = name.rsplit(".", 1)[-1]
+            if key not in hashes:
+                pending_hash.append((name, path))
+            continue
+        names_by_role[role].append((name, path))
     open_shards: dict[Path, Shard] = {}
     try:
-        for name, path in sorted(catalog.items()):
-            role = _role(name)
-            if role in {"expert", "ngram"}:
-                continue
-            shard = _shard(open_shards, path)
-            if role == "hash":
-                values = [int(item) for item in shard.read_i64(name).reshape(-1)]
-                hashes[name.rsplit(".", 1)[-1]] = values
-                continue
-            values = shard.read_fp32(name)
-            shape = [int(part) for part in values.shape]
-            if _fp8_projection(name, shape):
-                codes, scales = quantize_rows(values, 8)
-                payload = codes.tobytes() + scales.tobytes()
-                stored = "fp8"
-            else:
-                payload = fp32_to_fp16_bytes(values)
-                stored = "f16"
-            groups[role].append((name, shape, payload, stored))
-            print(f"dense {name}", flush=True)
+        for name, path in pending_hash:
+            values = [int(item) for item in _shard(open_shards, path).read_i64(name).reshape(-1)]
+            hashes[name.rsplit(".", 1)[-1]] = values
+        if pending_hash:
+            progress["hash"] = hashes
+            save()
+        written = {}
+        for role, pairs in names_by_role.items():
+            written[role] = _write_role(output / f"{role}.bin", role, pairs, open_shards, pool, progress, save)
     finally:
         for shard in open_shards.values():
             shard.close()
-    written = {}
-    for role, tensors in groups.items():
-        written[role] = _write_tensor_file(output / f"{role}.bin", tensors)
     return written["resident"], written["vision"], written["mtp"], hashes
 
 
@@ -374,25 +720,76 @@ def _fp8_projection(name: str, shape: list[int]) -> bool:
     return not any(part in name for part in skip)
 
 
-def _write_tensor_file(
-    path: Path, tensors: list[tuple[str, list[int], bytes, str]]
+def _write_role(
+    path: Path,
+    role: str,
+    pairs: list[tuple[str, Path]],
+    open_shards: dict[Path, Shard],
+    pool: ThreadPoolExecutor,
+    progress: dict,
+    save,
 ) -> dict[str, object]:
-    records = []
-    with path.open("wb") as handle:
-        for name, shape, payload, dtype in tensors:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not path.is_file():
+        path.touch()
+    done = list(progress["dense"][role])
+    expected = [name for name, _path in pairs]
+    if [item.get("name") for item in done] != expected[: len(done)]:
+        done = []
+        os.truncate(path, 0)
+    else:
+        done = _heal_records(path, done)
+    progress["dense"][role] = done
+    save()
+    batch: list[tuple[str, np.ndarray]] = []
+
+    def flush() -> None:
+        if not batch:
+            return
+        packed = list(pool.map(_dense_job, batch))
+        batch.clear()
+        _append_dense(path, packed, done, role, progress, save)
+
+    for name, src in pairs[len(done) :]:
+        values = _shard(open_shards, src).read_fp32(name)
+        if batch and int(values.nbytes) > 256 * 1024 * 1024:
+            flush()
+        batch.append((name, values))
+        if len(batch) >= _worker_count() or int(values.nbytes) > 256 * 1024 * 1024:
+            flush()
+    flush()
+    return {"bytes": path.stat().st_size, "tensors": [_public_tensor(record) for record in done]}
+
+
+def _append_dense(
+    path: Path,
+    packed: list[tuple[str, list[int], bytes, str]],
+    done: list[dict],
+    role: str,
+    progress: dict,
+    save,
+) -> None:
+    with path.open("r+b") as handle:
+        for name, shape, payload, dtype in packed:
+            end = 0 if not done else align_up(int(done[-1]["offset"]) + int(done[-1]["bytes"]))
+            handle.seek(end)
             offset = handle.tell()
             nbytes = _write_aligned(handle, payload)
-            records.append(
+            handle.flush()
+            os.fsync(handle.fileno())
+            done.append(
                 {
                     "name": name,
                     "shape": shape,
                     "dtype": dtype,
                     "offset": offset,
                     "bytes": nbytes,
+                    "sha256": _sha256(payload),
                 }
             )
-        size = handle.tell()
-    return {"bytes": size, "tensors": records}
+            progress["dense"][role] = done
+            save()
+            print(f"dense {name}", flush=True)
 
 
 def _write_experts(
@@ -400,28 +797,69 @@ def _write_experts(
     planes: list[tuple[int, str, str, str]],
     promoted: set[tuple[int, int]],
     output: Path,
+    pool: ThreadPoolExecutor,
+    progress: dict,
+    save,
 ) -> dict[str, object]:
     directory = output / "experts"
     directory.mkdir(exist_ok=True)
+    images = directory / "images.bin"
+    if not images.is_file():
+        images.touch()
+    raw_layers = progress.get("experts")
+    layers = raw_layers if isinstance(raw_layers, list) else []
+    spans: list[dict] = []
+    for index, layer in enumerate(layers):
+        if not isinstance(layer, dict) or int(layer.get("slot", -1)) != index:
+            break
+        if _layer_bytes(layer, promoted) is None:
+            break
+        spans.append(layer)
+    kept = _heal_spans(images, spans)
+    progress["experts"] = kept
+    save()
     widths = np.zeros(len(planes) * EXPERT_COUNT, np.uint8)
     offsets = np.zeros(len(planes) * EXPERT_COUNT, np.uint64)
-    cursor = 0
+    cursor = _fill_expert_index(kept, promoted, widths, offsets)
     open_shards: dict[Path, Shard] = {}
     try:
-        with (directory / "images.bin").open("wb") as handle:
+        with images.open("r+b") as handle:
             for slot, key, gate_name, down_name in planes:
-                gate_stack = _shard(open_shards, catalog[gate_name]).read_fp32(gate_name)
-                down_stack = _shard(open_shards, catalog[down_name]).read_fp32(down_name)
+                if slot < len(kept):
+                    continue
+                gate = _shard(open_shards, catalog[gate_name]).read_fp32(gate_name)
+                down = _shard(open_shards, catalog[down_name]).read_fp32(down_name)
+                _require_stack(gate, gate_name)
+                _require_stack(down, down_name)
+                jobs = []
                 for index in range(EXPERT_COUNT):
-                    flat = slot * EXPERT_COUNT + index
                     bits = 8 if (slot, index) in promoted else 4
-                    gate_image = _pack_matrix(gate_stack[index], bits)
-                    down_image = _pack_matrix(down_stack[index], bits)
-                    payload = gate_image + down_image
+                    jobs.append((gate[index], down[index], bits))
+                blob = b"".join(pool.map(_pack_expert, jobs))
+                handle.seek(cursor)
+                handle.write(blob)
+                handle.flush()
+                os.fsync(handle.fileno())
+                layer = {
+                    "slot": slot,
+                    "bytes": len(blob),
+                    "sha256": _sha256(blob),
+                    "gate": [int(gate.shape[1]), int(gate.shape[2])],
+                    "down": [int(down.shape[1]), int(down.shape[2])],
+                }
+                if _layer_bytes(layer, promoted) is None:
+                    message = f"{key} packed size does not match the image span"
+                    raise RuntimeError(message)
+                for index in range(EXPERT_COUNT):
+                    bits = 8 if (slot, index) in promoted else 4
+                    flat = slot * EXPERT_COUNT + index
                     offsets[flat] = cursor
                     widths[flat] = bits
-                    handle.write(payload)
-                    cursor += len(payload)
+                    cursor += _image_span(int(gate.shape[1]), int(gate.shape[2]), bits)
+                    cursor += _image_span(int(down.shape[1]), int(down.shape[2]), bits)
+                kept.append(layer)
+                progress["experts"] = kept
+                save()
                 print(f"packed experts {key}", flush=True)
     finally:
         for shard in open_shards.values():
@@ -431,22 +869,68 @@ def _write_experts(
     return {"bytes": cursor, "count": int(widths.size), "fp8": int(np.sum(widths == 8))}
 
 
-def _write_ngram(catalog: dict[str, Path], output: Path) -> dict[str, object]:
+def _fill_expert_index(
+    layers: list[dict],
+    promoted: set[tuple[int, int]],
+    widths: np.ndarray,
+    offsets: np.ndarray,
+) -> int:
+    cursor = 0
+    for layer in layers:
+        slot = int(layer["slot"])
+        gate_rows, gate_width = (int(value) for value in layer["gate"])
+        down_rows, down_width = (int(value) for value in layer["down"])
+        for index in range(EXPERT_COUNT):
+            bits = 8 if (slot, index) in promoted else 4
+            flat = slot * EXPERT_COUNT + index
+            offsets[flat] = cursor
+            widths[flat] = bits
+            cursor += _image_span(gate_rows, gate_width, bits)
+            cursor += _image_span(down_rows, down_width, bits)
+    return cursor
+
+
+def _ngram_blob(values: np.ndarray) -> bytes:
+    codes, scales = quantize_rows(values, 8)
+    coded = codes.reshape(values.shape[0], -1)
+    scaled = scales.reshape(values.shape[0], -1)
+    blob = np.empty((values.shape[0], coded.shape[1] + scaled.shape[1]), np.uint8)
+    blob[:, : coded.shape[1]] = coded
+    blob[:, coded.shape[1] :] = scaled
+    return blob.tobytes()
+
+
+def _write_ngram(catalog: dict[str, Path], output: Path, progress: dict, save) -> dict[str, object]:
     names = sorted((name for name in catalog if _role(name) == "ngram"), key=_shard_index)
-    rows = 0
+    path = output / "ngram.bin"
+    if not path.is_file():
+        path.touch()
+    done = list(progress.get("ngram") or [])
+    if [item.get("name") for item in done] != names[: len(done)]:
+        done = []
+        os.truncate(path, 0)
+    else:
+        done = _heal_spans(path, done)
+    progress["ngram"] = done
+    save()
+    rows = sum(int(item["rows"]) for item in done)
     open_shards: dict[Path, Shard] = {}
     try:
-        with (output / "ngram.bin").open("wb") as handle:
-            for name in names:
-                shard = _shard(open_shards, catalog[name])
-                values = shard.read_fp32(name)
-                codes, scales = quantize_rows(values, 8)
-                coded = codes.reshape(values.shape[0], values.shape[1])
-                scaled = scales.reshape(values.shape[0], -1)
-                for row_codes, row_scales in zip(coded, scaled, strict=True):
-                    handle.write(row_codes.tobytes())
-                    handle.write(row_scales.tobytes())
+        with path.open("r+b") as handle:
+            handle.seek(sum(int(item["bytes"]) for item in done))
+            for name in names[len(done) :]:
+                values = _shard(open_shards, catalog[name]).read_fp32(name)
+                blob = _ngram_blob(values)
+                if len(blob) != int(values.shape[0]) * NGRAM_STRIDE:
+                    message = f"{name} ngram row is not stride {NGRAM_STRIDE}"
+                    raise RuntimeError(message)
+                handle.write(blob)
+                handle.flush()
+                os.fsync(handle.fileno())
                 rows += int(values.shape[0])
+                done.append({"name": name, "rows": int(values.shape[0]), "bytes": len(blob), "sha256": _sha256(blob)})
+                progress["ngram"] = done
+                save()
                 print(f"ngram {name}", flush=True)
     finally:
         for shard in open_shards.values():
