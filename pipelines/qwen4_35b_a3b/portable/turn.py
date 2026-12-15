@@ -325,7 +325,7 @@ def _sampler(selection, body: dict) -> dict:
             return cast(card[field])
         return default
 
-    return {
+    drawn = {
         "temperature": pick("temperature", float),
         "presence": pick("presence_penalty", float),
         "top_k": pick("top_k", int),
@@ -333,6 +333,20 @@ def _sampler(selection, body: dict) -> dict:
         "min_p": pick("min_p", float, 0.0),
         "repetition_penalty": pick("repetition_penalty", float, 1.0),
     }
+    seed = _request_seed(body)
+    if seed is not None:
+        drawn["seed"] = seed
+    return drawn
+
+
+def _request_seed(body: dict) -> int | None:
+    raw = body.get("seed")
+    if isinstance(raw, bool) or raw is None:
+        return None
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return None
 
 
 def _limit(body: dict, selection) -> int | None:

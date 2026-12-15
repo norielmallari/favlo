@@ -291,6 +291,21 @@ def test_sampler_reads_the_registry_variant() -> None:
     assert cleared["temperature"] == 0.2
     assert cleared["min_p"] == 0.0
     assert cleared["repetition_penalty"] == 1.0
+    assert "seed" not in cleared
+    seeded = _sampler(selection, {"seed": 7})
+    assert seeded["seed"] == 7
+    assert "seed" not in _sampler(selection, {"seed": True})
+
+
+def test_positive_temperature_draws_a_fresh_uniform() -> None:
+    from qwen4_35b_a3b.portable.sampling import draw_seed
+
+    assert draw_seed(7, 3) == (7 + 3) & 0xFFFFFFFF
+    assert draw_seed(7, 4) != draw_seed(7, 3)
+    assert draw_seed(0xFFFFFFFF, 1) == 1
+    fresh = {draw_seed(None, 10) for _ in range(8)}
+    assert len(fresh) > 1
+
 
 def test_thinking_stays_open_until_reasoning_text() -> None:
     assert trace_open("")
