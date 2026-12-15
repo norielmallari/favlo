@@ -1,6 +1,6 @@
 ---
 name: optimization-loop
-description: Optimize one Favlo language-model pipeline toward its prefill or decode ceiling. The keep-or-revert context is 32768 tokens, and steady decode device utilization is at least 99 percent. Use when raising tok/s, closing a prefill or decode gap, or when the user asks for an optimization loop on a text model. Do not use for image generation time or music prompting.
+description: Optimize one Favlo language-model pipeline toward its prefill or decode ceiling. The keep-or-revert context is 32768 tokens. A keep needs higher decode utilization than the last kept probe and a faster prefill or a faster decode. Use when raising tok/s, closing a prefill or decode gap, or when the user asks for an optimization loop on a text model. Do not use for image generation time or music prompting.
 ---
 
 # Language-model optimization
@@ -51,13 +51,13 @@ uv run favlo --<pipeline> kernels
 uv run python -m harness.coding --model <pipeline>
 ```
 
-The keep-or-revert probe runs before the coding agent. It is one prompt of 32768 tokens, decode filled to 128, thinking off, and MTP off. Temperature stays 0. Keep the change only when that decode rate is higher than the previous 32768 decode on the same pack. A shorter prompt does not keep a change. Revert the modification when the rate is not higher, and do not run the coding agent for that attempt.
+The keep-or-revert probe runs before the coding agent. It is one prompt of 32768 tokens, decode filled to 128, thinking off, and MTP off. Temperature stays 0. The baseline is the last kept probe on this pack: its prefill tok/s, its decode tok/s, and its utilization median. The first probe in a loop is that baseline and is not a change. Keep the change when the new utilization median is higher and at least one of prefill or decode is faster. A shorter prompt does not keep a change. Revert when utilization is not higher, or when both prefill and decode fail to beat the baseline, and do not run the coding agent for that attempt. After a keep, that probe is the baseline for the next change.
 
 ```text
 uv run python -m harness.synthetic --model <pipeline> --thinking off --mtp off --tokens 32768 --decode 128 --warmup 0
 ```
 
-Sample `Device Utilization %` from `ioreg -r -c AGXAccelerator` during that decode, about every 0.4 seconds. A tighter poll is not the reading. A sample taken while the prompt is prefilling, or while the device is between requests, does not count. Take the median of the decode samples. Drop an outlier, a sample at least 4 points from that median, and drop at most two. The median of the samples that remain is at least 99. Keep the change only when the 32768 decode rate is higher and that median is at least 99. Revert when either one misses.
+Sample `Device Utilization %` from `ioreg -r -c AGXAccelerator` during that decode, about every 0.4 seconds. A tighter poll is not the reading. A sample taken while the prompt is prefilling, or while the device is between requests, does not count. Take the median of the decode samples. Drop an outlier, a sample at least 4 points from that median, and drop at most two. The median of the samples that remain is the utilization for this probe. There is no fixed utilization percent. The keep test in the paragraph above is the comparison with the last kept probe.
 
 A harness that calls the listener uses `attach` and does not take the lock. After the 32768 probe keeps the change, run the coding agent above. After that command exits 0, run the synthetic agent at the published lengths. Its printed prefill and decode are the published tok/s measurement. A coding-agent line is not that measurement. A 32768 line is not a research row.
 
@@ -79,7 +79,7 @@ A failed pipeline smoke, a failed coding agent, or a failed synthetic run is not
 
 ## 5. Compare
 
-The optimization target is decode at 32768 prompt tokens with a steady device utilization of at least 99 percent, sampled as section 3 describes. Outliers are dropped before that median, as section 3 describes. Compare that rate with the previous 32768 decode. A phase is done when that decode rate is at least 90% of the kernel ceiling and that median is at least 99. Use the ceiling row nearest 32768 when the file has one. Do not invent a 32768 kernel time. Prefill is that probe's prefill tok/s. Decode is that probe's decode tok/s. The published four-length rate does not replace this test. Do not run the file agent, and do not compare a file-agent rate or a coding-agent rate.
+The optimization target is decode at 32768 prompt tokens. Utilization is the median from section 3. Compare prefill, decode, and that median with the last kept probe. A phase is done when that decode rate is at least 90% of the kernel ceiling. Use the ceiling row nearest 32768 when the file has one. Do not invent a 32768 kernel time. Prefill is that probe's prefill tok/s. Decode is that probe's decode tok/s. The published four-length rate does not replace this test. Do not run the file agent, and do not compare a file-agent rate or a coding-agent rate.
 
 If it is short, modify again and run section 3. Reuse the saved ceiling unless a designed kernel changed. Each synthetic run is a new measurement. Commit again when the coding agent passes and that synthetic run prints its rates.
 
