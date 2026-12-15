@@ -32,6 +32,15 @@ from qwen4_35b_a3b.portable.sampling import VARIANTS
 from qwen4_35b_a3b.portable.stream import Live, growth, suppress_trace, trace_open
 
 
+def test_accepted_drafts_keep_the_matching_prefix() -> None:
+    from qwen4_35b_a3b.portable.turn import accepted_tokens
+
+    assert accepted_tokens([5, 9], [5, 6, 7]) == [5, 9]
+    assert accepted_tokens([5, 6, 7, 8], [5, 6, 7]) == [5, 6, 7, 8]
+    assert accepted_tokens([4], [5, 6]) == [4]
+    assert accepted_tokens([], [5]) == []
+
+
 def test_output_projections_stay_fp16() -> None:
     values = np.ones((4, 128), np.float32)
     rows = {

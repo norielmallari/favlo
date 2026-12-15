@@ -287,6 +287,22 @@ def _preserve(body: dict, selection) -> bool:
     return bool(stored)
 
 
+def accepted_tokens(samples: list[int], drafts: list[int]) -> list[int]:
+    """Drafts the target drew again, then the first draw that missed.
+
+    ``samples[i]`` is the target draw after input ``i``. Input 0 is the token
+    already emitted. A sample past the draft list is the bonus token.
+    """
+    if not samples:
+        return []
+    take = 0
+    while take < len(drafts) and samples[take] == int(drafts[take]):
+        take += 1
+    if take < len(samples):
+        return [int(item) for item in drafts[:take]] + [int(samples[take])]
+    return [int(item) for item in drafts[:take]]
+
+
 def _mtp_enabled(body: dict, selection) -> bool:
     raw = body.get("favlo:mtp", body.get("mtp"))
     if raw is None:
