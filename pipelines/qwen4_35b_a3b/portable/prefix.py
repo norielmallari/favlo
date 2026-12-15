@@ -1,6 +1,6 @@
 """Device prefix for one Qwen4 sequence.
 
-The file stores the filled key/value planes, the half Gated DeltaNet state, the
+The file stores the filled key/value planes, the Gated DeltaNet state, the
 convolution state, and the n-gram history. An exact-length file is refused:
 the next prompt prefills the suffix, and that suffix applies its last token
 once.
