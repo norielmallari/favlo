@@ -2,7 +2,7 @@
 
 - Bandwidth and kernel ceilings for the `qwen4_35b_a3b` forward on the fp8-e20 record.
 - Recompute this note when one of those kernels changes.
-- Language projections and `lm_head` are fp8. The token embedding, the shared-expert gate, and the indexer stay fp16.
+- Language projections and `lm_head` are fp8, except `self_attn.o_proj` and `linear_attn.out_proj`, which stay fp16. The token embedding, the shared-expert gate, and the indexer stay fp16. The bandwidth table below counted those two output projections as fp8.
 - Routed experts are 10,496 images, 2,099 fp8 and 8,397 fp4. The 40 language layers draw eight images at the language mix, 18.02 percent fp8, 1,954,560 bytes expected, 625,459,200 bytes across the token.
 - A 2 GiB streaming read finished in 7311.4 µs, 293.72 GB/s. The first sample was discarded and the median of the next four is the time.
 - The bandwidth ceiling divides bytes by 293.72 GB/s.

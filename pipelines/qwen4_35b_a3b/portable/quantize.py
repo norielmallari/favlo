@@ -4,7 +4,8 @@ Routed experts are fp4, except the ``--expert-fp8`` share stored as fp8.
 The default share is the worst fp4 restoration. ``--promote firing`` ranks
 the same count by hits in a firing log. The n-gram table is fp8 with the
 scale bytes beside each row. Language projections are fp8, one E8M0 scale
-per 32 values along K. The embedding, the shared-expert gate, the indexer,
+per 32 values along K. MTP projections use that same rule. The embedding,
+the shared-expert gate, the indexer, ``self_attn.o_proj``, ``linear_attn.out_proj``,
 and the remaining vectors stay fp16. ``pread`` opens ``resident.bin`` and
 ``experts.bin`` as one forward scan. Scoring and packing use up to eight
 workers. A restarted quantize resumes from ``quantize_progress.json`` and
@@ -710,13 +711,106 @@ def _write_dense(
     return written["resident"], written["vision"], written["mtp"], hashes
 
 
+def rewrite_lm_head(src: Path, pack: Path) -> Path:
+    """Replace ``lm_head.weight`` with an fp8 pack of that snapshot tensor."""
+    catalog = _paths(_catalog(src))
+    name = "lm_head.weight"
+    path = catalog.get(name)
+    if path is None:
+        message = "snapshot has no lm_head.weight"
+        raise RuntimeError(message)
+    manifest_path = pack / "manifest.json"
+    body = json.loads(manifest_path.read_text())
+    record = next(item for item in body["resident"]["tensors"] if item["name"] == name)
+    shard = Shard(path)
+    try:
+        values = shard.read_fp32(name)
+    finally:
+        shard.close()
+    _name, shape, payload, dtype = _dense_job((name, values))
+    if dtype != "fp8" or shape != [int(part) for part in record["shape"]] or len(payload) != int(record["bytes"]):
+        message = "lm_head fp8 span does not match the resident record"
+        raise RuntimeError(message)
+    resident = pack / "resident.bin"
+    with resident.open("r+b") as handle:
+        handle.seek(int(record["offset"]))
+        handle.write(payload)
+        handle.flush()
+        os.fsync(handle.fileno())
+    return resident
+
+
+def rewrite_mtp(src: Path, pack: Path) -> Path:
+    """Repack ``mtp.bin`` from a BF16 snapshot. Eligible projections are fp8."""
+    catalog = _paths(_catalog(src))
+    pairs = [(name, path) for name, path in sorted(catalog.items()) if _role(name) == "mtp"]
+    if not pairs:
+        message = "snapshot has no mtp tensors"
+        raise RuntimeError(message)
+    temporary = pack / "mtp.bin.partial"
+    if temporary.exists():
+        temporary.unlink()
+    progress: dict = {"dense": {"resident": [], "vision": [], "mtp": []}, "hash": {}}
+    open_shards: dict[Path, Shard] = {}
+    try:
+        with ThreadPoolExecutor(max_workers=_worker_count()) as pool:
+            written = _write_role(
+                temporary, "mtp", pairs, open_shards, pool, progress, lambda: None
+            )
+    finally:
+        for shard in open_shards.values():
+            shard.close()
+    temporary.replace(pack / "mtp.bin")
+    manifest_path = pack / "manifest.json"
+    body = json.loads(manifest_path.read_text())
+    body["mtp"] = written
+    manifest_path.write_text(json.dumps(body, indent=2) + "\n")
+    return pack / "mtp.bin"
+
+
+def rewrite_language(src: Path, pack: Path) -> Path:
+    """Repack ``resident.bin`` and ``mtp.bin``. The two output projections stay fp16."""
+    catalog = _paths(_catalog(src))
+    manifest_path = pack / "manifest.json"
+    body = json.loads(manifest_path.read_text())
+    progress: dict = {"dense": {"resident": [], "vision": [], "mtp": []}, "hash": {}}
+    open_shards: dict[Path, Shard] = {}
+    written: dict[str, dict] = {}
+    try:
+        with ThreadPoolExecutor(max_workers=_worker_count()) as pool:
+            for role in ("resident", "mtp"):
+                pairs = [(name, path) for name, path in sorted(catalog.items()) if _role(name) == role]
+                if not pairs:
+                    continue
+                temporary = pack / f"{role}.bin.partial"
+                if temporary.exists():
+                    temporary.unlink()
+                written[role] = _write_role(
+                    temporary, role, pairs, open_shards, pool, progress, lambda: None
+                )
+                temporary.replace(pack / f"{role}.bin")
+    finally:
+        for shard in open_shards.values():
+            shard.close()
+    for role, record in written.items():
+        body[role] = record
+    manifest_path.write_text(json.dumps(body, indent=2) + "\n")
+    return pack / "resident.bin"
+
+
 def _fp8_projection(name: str, shape: list[int]) -> bool:
-    """Language matrices other than the embedding, the gate, and the indexer."""
-    if name.startswith(("model.visual.", "visual.", "mtp.")):
+    """Language and MTP matrices other than the embedding, the gate, the indexer, and the two output projections."""
+    if name.startswith(("model.visual.", "visual.")):
         return False
     if len(shape) != 2 or shape[0] % 4 or shape[1] % 128:
         return False
-    skip = ("embed_tokens.weight", "shared_expert_gate.weight", "index_qk_proj.weight")
+    skip = (
+        "embed_tokens.weight",
+        "shared_expert_gate.weight",
+        "index_qk_proj.weight",
+        "self_attn.o_proj.weight",
+        "linear_attn.out_proj.weight",
+    )
     return not any(part in name for part in skip)
 
 

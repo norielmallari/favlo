@@ -27,9 +27,23 @@ from qwen4_35b_a3b.portable.context import (
 from qwen4_35b_a3b.portable.layout import RowCache, coalesce_rows, pread_into, pread_rows, read_rows
 from qwen4_35b_a3b.portable.prefix import pack_planes, unpack_planes
 from qwen4_35b_a3b.portable.progress import LoadRow, begin_decode, end_phase, note_decode
-from qwen4_35b_a3b.portable.quantize import fp8_expert_count, promote_hits
+from qwen4_35b_a3b.portable.quantize import _dense_job, fp8_expert_count, promote_hits
 from qwen4_35b_a3b.portable.sampling import VARIANTS
 from qwen4_35b_a3b.portable.stream import Live, growth, suppress_trace, trace_open
+
+
+def test_output_projections_stay_fp16() -> None:
+    values = np.ones((4, 128), np.float32)
+    rows = {
+        "model.language_model.layers.3.self_attn.o_proj.weight": "f16",
+        "model.language_model.layers.0.linear_attn.out_proj.weight": "f16",
+        "model.language_model.layers.0.linear_attn.in_proj_qkv.weight": "fp8",
+    }
+    for name, dtype in rows.items():
+        _name, shape, payload, found = _dense_job((name, values))
+        assert shape == [4, 128]
+        assert found == dtype
+        assert len(payload) > 0
 
 
 def test_fp4_roundtrip_exact_magnitudes() -> None:
@@ -277,7 +291,6 @@ def test_sampler_reads_the_registry_variant() -> None:
     assert cleared["temperature"] == 0.2
     assert cleared["min_p"] == 0.0
     assert cleared["repetition_penalty"] == 1.0
-
 
 def test_thinking_stays_open_until_reasoning_text() -> None:
     assert trace_open("")
