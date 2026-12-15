@@ -77,7 +77,7 @@ class Engine:
         weights.store(self.table, self._widths_at, np.ascontiguousarray(self.widths).tobytes())
         self.pad = self._buf(64 * 8192 * 2)
         self.floats = self._buf(64 * _VOCAB * 4)
-        self.gdn = self._buf(30 * 32 * 128 * 128 * 4, zero=True)
+        self.gdn = self._buf(30 * 32 * 128 * 128 * 2, zero=True)
         self.conv = self._buf(30 * 3 * 8192 * 2, zero=True)
         self.ple_hist = self._buf(9 * 8192 * 2, zero=True)
         self.ngram_raw = self._buf(16 * 132)

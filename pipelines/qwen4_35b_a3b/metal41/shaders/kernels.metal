@@ -708,7 +708,7 @@ kernel void sigmoid_f16(
 // One value head. State is row-major [value, key]. One simdgroup owns one row so the
 // 128-wide load is contiguous. Decay, then the delta rule.
 kernel void gdn_token(
-    device float* state [[buffer(0)]],
+    device half* state [[buffer(0)]],
     device const half* query [[buffer(1)]],
     device const half* key [[buffer(2)]],
     device const half* value [[buffer(3)]],
@@ -722,16 +722,17 @@ kernel void gdn_token(
     uint row = tgid.x;
     uint head = tgid.y;
     uint col = lane * 4u;
-    device float* rec = state + ((ulong)(slot * 32u + head) * 16384u) + row * 128u + col;
+    device half* rec = state + ((ulong)(slot * 32u + head) * 16384u) + row * 128u + col;
     float alpha = alphas[head];
     float gain = betas[head];
-    float4 stored = *(device const float4*)rec;
+    half4 held = *(device const half4*)rec;
+    float4 stored = float4(float(held.x), float(held.y), float(held.z), float(held.w));
     device const half* k = key + head * 128u + col;
     float4 step = float4(float(k[0]), float(k[1]), float(k[2]), float(k[3]));
     float pred = simd_sum(alpha * dot(stored, step));
     float error = float(value[head * 128u + row]) - pred;
     float4 next = alpha * stored + (gain * error) * step;
-    *(device float4*)rec = next;
+    *(device half4*)rec = half4(half(next.x), half(next.y), half(next.z), half(next.w));
     device const half* q = query + head * 128u + col;
     float4 query_v = float4(float(q[0]), float(q[1]), float(q[2]), float(q[3]));
     float acc = simd_sum(dot(next, query_v));
@@ -743,7 +744,7 @@ kernel void gdn_token(
 // Decode recurrence. Query and key L2, the head repeat, and the decay live in this
 // kernel. Query scale is 1/sqrt(128). The half store matches l2_heads.
 kernel void gdn_fused(
-    device float* state [[buffer(0)]],
+    device half* state [[buffer(0)]],
     device const half* qkv [[buffer(1)]],
     device const half* proj_a [[buffer(2)]],
     device const half* proj_b [[buffer(3)]],
@@ -777,12 +778,13 @@ kernel void gdn_fused(
     float shifted = clamp(float(proj_a[head]) + float(bias[head]), -20.0f, 20.0f);
     float alpha = exp(-exp(float(log_a[head])) * log(1.0f + exp(shifted)));
     float gain = 1.0f / (1.0f + exp(-float(proj_b[head])));
-    device float* rec = state + ((ulong)(slot * 32u + head) * 16384u) + row * 128u + col;
-    float4 stored = *(device const float4*)rec;
+    device half* rec = state + ((ulong)(slot * 32u + head) * 16384u) + row * 128u + col;
+    half4 held = *(device const half4*)rec;
+    float4 stored = float4(float(held.x), float(held.y), float(held.z), float(held.w));
     float pred = simd_sum(alpha * dot(stored, step));
     float error = float(qkv[4096u + head * 128u + row]) - pred;
     float4 next = alpha * stored + (gain * error) * step;
-    *(device float4*)rec = next;
+    *(device half4*)rec = half4(half(next.x), half(next.y), half(next.z), half(next.w));
     float acc = simd_sum(dot(next, query_v));
     if (lane == 0u) {
         out[head * 128u + row] = half(acc);
@@ -880,7 +882,7 @@ kernel void gdn_gates_rows(
 // One state row stays resident while the chunk walks in order. Query and key are the
 // 16-head L2, repeated by reading head/2. Value is already 32 heads.
 kernel void gdn_span(
-    device float* state [[buffer(0)]],
+    device half* state [[buffer(0)]],
     device const half* qkv [[buffer(1)]],
     device const float* alpha [[buffer(2)]],
     device const float* beta [[buffer(3)]],
@@ -894,8 +896,9 @@ kernel void gdn_span(
     uint head = tgid.y;
     uint col = lane * 4u;
     uint in_head = head >> 1u;
-    device float* rec = state + ((ulong)(slot * 32u + head) * 16384u) + row * 128u + col;
-    float4 mine = *(device const float4*)rec;
+    device half* rec = state + ((ulong)(slot * 32u + head) * 16384u) + row * 128u + col;
+    half4 held = *(device const half4*)rec;
+    float4 mine = float4(float(held.x), float(held.y), float(held.z), float(held.w));
     for (uint token = 0u; token < count; ++token) {
         device const half* tok = qkv + token * 8192u;
         float decay = alpha[token * 32u + head];
@@ -912,7 +915,7 @@ kernel void gdn_span(
             out[token * 4096u + head * 128u + row] = half(acc);
         }
     }
-    *(device float4*)rec = mine;
+    *(device half4*)rec = half4(half(mine.x), half(mine.y), half(mine.z), half(mine.w));
 }
 
 // alpha = exp(-exp(A_log) * softplus(a + dt_bias)), beta = sigmoid(b).
