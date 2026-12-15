@@ -250,11 +250,8 @@ class Engine:
         self.command, self.encoder = self.lib.encode()
 
     def _handoff(self) -> None:
-        """Split one command on the shared fence. The next bind waits."""
-        weights.handoff(self.encoder, self.command)
-        self.encoder.endEncoding()
-        with objc.autorelease_pool():
-            self.encoder = self.command.computeCommandEncoder()
+        """One encoder keeps the layer. Tracked buffers order the reads."""
+        return
 
     def _finish(self) -> None:
         self.encoder.endEncoding()
@@ -506,8 +503,7 @@ class Engine:
         mixed = self._read(prefix + "mlp_hyper_connection.")
         mixed = self._moe(prefix, layer, mixed)
         self._write(prefix + "mlp_hyper_connection.", mixed)
-        if (layer + 1) % 4 == 0 or layer + 1 == _LAYERS:
-            self._kick()
+        self._kick()
 
     def _linear(self, source, name: str):
         handle, offset, shape = self.weight(name)

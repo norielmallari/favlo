@@ -60,3 +60,14 @@ The Gated DeltaNet state is float. The same pack, `half` keys and values, and MT
 | 10000 | 1430.02 tok/s (10000 tok in 6.99 s) | 42.84 tok/s (128 tok in 2.99 s) | 1014.83 tok/s (10128 tok in 9.98 s) |
 
 A search the same day for 1363.84, 1582.98, 1435.20, and 1430.02, and for 42.24, 41.77, 38.83, and 42.84, did not find this four-length table. The overlaps were other machines and other quants, including about 39–44 tok/s decode on a 24 GB M5 with MTP on.
+
+Decode commits every layer, and that layer stays on one encoder. The same pack, `half` keys and values, and MTP off were measured again on 15 December 2026. Nonce `970efb88`.
+
+| Length | Prefill | Decode | End to end |
+|---|---|---|---|
+| 512 | 1367.49 tok/s (512 tok in 0.37 s) | 45.35 tok/s (128 tok in 2.82 s) | 200.63 tok/s (640 tok in 3.19 s) |
+| 1024 | 1590.05 tok/s (1024 tok in 0.64 s) | 45.89 tok/s (128 tok in 2.79 s) | 335.86 tok/s (1152 tok in 3.43 s) |
+| 4096 | 1616.67 tok/s (4096 tok in 2.53 s) | 45.99 tok/s (128 tok in 2.78 s) | 795.48 tok/s (4224 tok in 5.31 s) |
+| 10000 | 1357.39 tok/s (10000 tok in 7.37 s) | 44.47 tok/s (128 tok in 2.88 s) | 988.10 tok/s (10128 tok in 10.25 s) |
+
+A search the same day for 1367.49, 1590.05, 1616.67, and 1357.39, and for 45.35, 45.89, 45.99, and 44.47, did not find this four-length table. The overlaps were other machines and other quants, including about 44–45 tok/s decode on a 24 GB M5 with MTP on.
