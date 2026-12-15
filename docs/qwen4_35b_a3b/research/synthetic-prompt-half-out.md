@@ -1,0 +1,62 @@
+# Synthetic prompt, half cache, half output projections
+
+Measurement note for the `qwen4_35b_a3b` pipeline. The serving contract is [../ARCHITECTURE.md](../ARCHITECTURE.md). This file records one synthetic-prompt run on `half` with MTP off. It is a recorded run, not a format bound. The earlier fp8-e20 and fp8-e50 tables are [synthetic-prompt-half.md](synthetic-prompt-half.md).
+
+## Remainder
+
+On an M5 Pro with 48 GB, the fp8-e50 pack with `self_attn.o_proj` and `linear_attn.out_proj` in fp16, `half` keys and values, and MTP off passed a cold instruct prompt.
+
+- A 512-token prompt prefilled at 1313.64 tok/s and decoded 128 tokens at 39.35 tok/s. End to end was 175.82 tok/s.
+- A 1024-token prompt prefilled at 1558.27 tok/s and decoded 128 tokens at 41.74 tok/s. End to end was 308.85 tok/s.
+- A 4096-token prompt prefilled at 1361.31 tok/s and decoded 128 tokens at 41.14 tok/s. End to end was 690.20 tok/s.
+- A 10000-token prompt prefilled at 1265.48 tok/s and decoded 128 tokens at 31.18 tok/s. End to end was 843.30 tok/s.
+- A search on 15 December 2026 did not find this four-length table with 128 decoded tokens and MTP off.
+
+## Predecessors
+
+- Method. The synthetic prompt sends one user message of an exact length and stops. Temperature is 0. Decode is filled to 128. Each prefill is a cache miss. The end-to-end rate adds the prefill tokens to the decode tokens and adds those two clocks.
+- Model. [Qwen/Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) reports DeepSWE 61.8, NL2Repo 51.7, and Terminal-Bench 21.2. Those scores are not this rate table.
+- Rate. [An MLX 4-bit text run on an M5 Pro with 64 GB](https://github.com/pratikgx/local-ai-field-notes/blob/main/notes/2026-12-04-qwen4-35b-a3b-round2.md) reports 1554 tok/s prefill and 64.2 tok/s decode at 512 tokens. [An oMLX oQ4e row on an M5 Pro with 48 GB](https://omlx.ai/benchmarks/performance/qwxeiqlp) reports 1158 tok/s prefill and 75.0 tok/s generation at 1k, and 1965 tok/s prefill and 68.2 tok/s generation at 4k, with MTP on. [A llama.cpp Metal row on an M5 with 24 GB](https://github.com/ggml-org/llama.cpp/discussions/33832) reports about 39–41 tok/s decode at 2K for UD-IQ2_M with MTP depth 1.
+- Rate. None of them is this `half` table with 128 decoded tokens, MTP off, and the two output projections in fp16.
+
+## Rule
+
+MTP is off. The banner also prints depth 3; that depth is unused while MTP is off. Thinking is off, so the request uses the instruct card and `reasoning.effort` `none`. Temperature is 0. Decode is filled to 128. The banner prints the loaded plane.
+
+## Command
+
+```text
+uv run python -m favlo.smoke_lock attach --pipeline qwen4_35b_a3b --command synthetic -- uv run python -m harness.synthetic --model qwen4_35b_a3b --thinking off --mtp off
+```
+
+The banner prints the loaded plane, MTP, thinking, and the decode cap.
+
+## Table
+
+The packed folder is `<snapshot>-fp8-e50-2`. Language projections are fp8, except `self_attn.o_proj` and `linear_attn.out_proj`, which are fp16. Of the routed experts, 5248 are fp8 and 5248 are fp4. Keys and values are `half`. Nonce `be073651`.
+
+| Length | Prefill | Decode | End to end |
+|---|---|---|---|
+| 512 | 1313.64 tok/s (512 tok in 0.39 s) | 39.35 tok/s (128 tok in 3.25 s) | 175.82 tok/s (640 tok in 3.64 s) |
+| 1024 | 1558.27 tok/s (1024 tok in 0.66 s) | 41.74 tok/s (128 tok in 3.07 s) | 308.85 tok/s (1152 tok in 3.73 s) |
+| 4096 | 1361.31 tok/s (4096 tok in 3.01 s) | 41.14 tok/s (128 tok in 3.11 s) | 690.20 tok/s (4224 tok in 6.12 s) |
+| 10000 | 1265.48 tok/s (10000 tok in 7.90 s) | 31.18 tok/s (128 tok in 4.11 s) | 843.30 tok/s (10128 tok in 12.01 s) |
+
+## Search
+
+- 15 December 2026.
+- Queries: "1313.64 OR 1558.27 OR 1361.31 OR 1265.48 Qwen4-35B-A3B prefill tok/s", and "39.35 OR 41.74 OR 41.14 OR 31.18 Qwen4-35B-A3B decode tok/s".
+- The hits were other machines and other quants, including about 39–41 tok/s decode on a 24 GB M5 with MTP on, about 1554 tok/s prefill and 64.2 tok/s decode at 512 on 4-bit MLX, and about 1158 tok/s prefill and 75 tok/s decode at 1k on an M5 Pro with MTP on.
+
+## Corrections
+
+The Gated DeltaNet state is float. The same pack, `half` keys and values, and MTP off were measured again on 15 December 2026. Nonce `71a0053d`.
+
+| Length | Prefill | Decode | End to end |
+|---|---|---|---|
+| 512 | 1363.84 tok/s (512 tok in 0.38 s) | 42.24 tok/s (128 tok in 3.03 s) | 187.68 tok/s (640 tok in 3.41 s) |
+| 1024 | 1582.98 tok/s (1024 tok in 0.65 s) | 41.77 tok/s (128 tok in 3.06 s) | 310.51 tok/s (1152 tok in 3.71 s) |
+| 4096 | 1435.20 tok/s (4096 tok in 2.85 s) | 38.83 tok/s (128 tok in 3.30 s) | 686.83 tok/s (4224 tok in 6.15 s) |
+| 10000 | 1430.02 tok/s (10000 tok in 6.99 s) | 42.84 tok/s (128 tok in 2.99 s) | 1014.83 tok/s (10128 tok in 9.98 s) |
+
+A search the same day for 1363.84, 1582.98, 1435.20, and 1430.02, and for 42.24, 41.77, 38.83, and 42.84, did not find this four-length table. The overlaps were other machines and other quants, including about 39–44 tok/s decode on a 24 GB M5 with MTP on.

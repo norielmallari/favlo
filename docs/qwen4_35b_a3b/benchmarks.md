@@ -73,7 +73,7 @@ not run
 <!-- /sample-humaneval -->
 
 <!-- sample-mtp-off-ifeval -->
-- ifeval, mtp off: n=100  prompt strict 0.870  prompt loose 0.870  instruction strict 0.902  instruction loose 0.914
+- ifeval, mtp off: n=100  prompt strict 0.820  prompt loose 0.860  instruction strict 0.877  instruction loose 0.908
 <!-- /sample-mtp-off-ifeval -->
 
 <!-- sample-mtp-off-gsm8k -->
@@ -81,7 +81,7 @@ not run
 <!-- /sample-mtp-off-gsm8k -->
 
 <!-- sample-mtp-off-humaneval -->
-- humaneval, mtp off: n=100  91/100  0.910
+- humaneval, mtp off: n=100  99/100  0.990
 <!-- /sample-mtp-off-humaneval -->
 
 ## Full
