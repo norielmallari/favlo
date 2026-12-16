@@ -9,7 +9,8 @@ the shared-expert gate, the indexer, ``self_attn.o_proj``, ``linear_attn.out_pro
 and the remaining vectors stay fp16. ``pread`` opens ``resident.bin`` and
 ``experts.bin`` as one forward scan. Scoring and packing use up to eight
 workers. A restarted quantize resumes from ``quantize_progress.json`` and
-rewrites a span whose digest does not match.
+rewrites a span whose digest does not match. A stored promote list keeps
+that expert order when the firing log later changes size or mtime.
 """
 
 from __future__ import annotations
@@ -338,7 +339,12 @@ def quantize(
     with ThreadPoolExecutor(max_workers=_worker_count()) as pool:
         print(f"quantize workers {_worker_count()}", flush=True)
         if promote == "firing":
-            chosen = promote_hits(planes, promote_count, hit_matrix(firing))
+            stored = _parse_promoted(progress.get("promoted"), promote_count)
+            chosen = (
+                stored
+                if stored is not None
+                else promote_hits(planes, promote_count, hit_matrix(firing))
+            )
         else:
             scored = _score_pass(located, planes, pool, progress, save)
             chosen = _promote(
@@ -507,10 +513,27 @@ def _reset_partial(output: Path) -> None:
                 path.unlink()
 
 
+def _job_matches(body: dict, identity: dict[str, object]) -> bool:
+    keys = ("expert_fp8_percent", "promote", "source", "planes")
+    return all(body.get(key) == identity[key] for key in keys)
+
+
+def _firing_stamp_matches(body: dict, identity: dict[str, object]) -> bool:
+    keys = ("firing_bytes", "firing_mtime_ns")
+    return all(body.get(key) == identity.get(key) for key in keys)
+
+
 def _open_progress(output: Path, identity: dict[str, object]) -> tuple[dict, Path]:
     path = output / "quantize_progress.json"
     body = _read_json(path)
-    if body is not None and all(body.get(key) == value for key, value in identity.items()):
+    count = fp8_expert_count(
+        int(identity["planes"]) * EXPERT_COUNT,
+        int(identity["expert_fp8_percent"]),
+    )
+    locked = isinstance(body, dict) and _parse_promoted(body.get("promoted"), count) is not None
+    same_job = isinstance(body, dict) and _job_matches(body, identity)
+    same_log = isinstance(body, dict) and _firing_stamp_matches(body, identity)
+    if same_job and (same_log or locked):
         body.setdefault("scores", [])
         body.setdefault("experts", [])
         dense = body.setdefault("dense", {})

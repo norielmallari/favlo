@@ -729,6 +729,97 @@ def test_quantize_rewrites_a_torn_expert_span_and_resumes(tmp_path: Path, monkey
     assert images.read_bytes() == good
 
 
+def _firing_log(path: Path, layer: int, hits: int) -> None:
+    import sqlite3
+
+    counts = np.full(256, hits, np.uint32).tobytes()
+    zeros = np.zeros(256, np.uint32).tobytes()
+    db = sqlite3.connect(path)
+    db.executescript(
+        """
+        CREATE TABLE request (
+            id INTEGER PRIMARY KEY,
+            record TEXT NOT NULL,
+            prefill_tokens INTEGER NOT NULL,
+            decode_tokens INTEGER NOT NULL,
+            complete INTEGER NOT NULL
+        );
+        CREATE TABLE layer_hits (
+            request_id INTEGER NOT NULL,
+            layer INTEGER NOT NULL,
+            prefill BLOB NOT NULL,
+            decode BLOB NOT NULL
+        );
+        """
+    )
+    db.execute(
+        "INSERT INTO request (record, prefill_tokens, decode_tokens, complete) VALUES (?, 1, 0, 1)",
+        ("req",),
+    )
+    db.execute(
+        "INSERT INTO layer_hits (request_id, layer, prefill, decode) VALUES (1, ?, ?, ?)",
+        (layer, counts, zeros),
+    )
+    db.commit()
+    db.close()
+
+
+def test_firing_resume_keeps_the_stored_order_when_the_log_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from qwen4_35b_a3b.portable.quantize import quantize
+
+    source, output = _tiny_checkpoint(tmp_path)
+    log = tmp_path / "firing.sqlite"
+    _firing_log(log, 0, 1)
+    quantize(source, output, expert_fp8=50, promote="firing", firing=log, alias=None, root=tmp_path)
+    images = output / "experts" / "images.bin"
+    good = images.read_bytes()
+    (output / "manifest.json").unlink()
+    log.unlink()
+    _firing_log(log, 1, 9)
+
+    def fail(_path: Path) -> np.ndarray:
+        raise AssertionError("reread")
+
+    monkeypatch.setattr("qwen4_35b_a3b.portable.quantize.hit_matrix", fail)
+    quantize(source, output, expert_fp8=50, promote="firing", firing=log, alias=None, root=tmp_path)
+    assert images.read_bytes() == good
+
+
+def test_changed_firing_log_resets_before_the_order_is_stored(tmp_path: Path) -> None:
+    from qwen4_35b_a3b.portable.quantize import _open_progress
+
+    output = tmp_path / "packed"
+    output.mkdir()
+    (output / "resident.bin").write_bytes(b"partial")
+    (output / "quantize_progress.json").write_text(
+        json.dumps(
+            {
+                "expert_fp8_percent": 50,
+                "promote": "firing",
+                "source": "bf16",
+                "planes": 2,
+                "firing_bytes": 1,
+                "firing_mtime_ns": 1,
+            }
+        )
+    )
+    body, _path = _open_progress(
+        output,
+        {
+            "expert_fp8_percent": 50,
+            "promote": "firing",
+            "source": "bf16",
+            "planes": 2,
+            "firing_bytes": 2,
+            "firing_mtime_ns": 2,
+        },
+    )
+    assert body["experts"] == []
+    assert not (output / "resident.bin").exists()
+
+
 def test_corrupt_progress_resets_the_partial_pack(tmp_path: Path) -> None:
     from qwen4_35b_a3b.portable.quantize import _open_progress
 
