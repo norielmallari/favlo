@@ -380,6 +380,28 @@ def test_stream_sends_reasoning_before_the_reply() -> None:
     assert growth("planX", "plan the") == " the"
 
 
+def test_fp8_scales_keep_the_rotated_halves_apart() -> None:
+    from qwen4_35b_a3b.portable.kv import (
+        dequantize_head,
+        pack_record,
+        quantize_head,
+        record_bytes,
+    )
+
+    row = np.zeros(256, dtype=np.float32)
+    row[:32] = 1.0
+    row[32:64] = 100.0
+    codes, scales = quantize_head(row)
+    assert int(scales[0]) < int(scales[1])
+    restored = dequantize_head(codes, scales)
+    assert abs(float(restored[0]) - 1.0) < 0.1
+    assert abs(float(restored[40]) - 100.0) < 8.0
+    assert int(restored[64]) == 0
+    packed = pack_record(codes, scales)
+    assert len(packed) == record_bytes("fp8") == 264
+    assert packed[256:264] == bytes(int(item) for item in scales)
+
+
 def test_prefix_planes_keep_the_filled_positions() -> None:
     count = 3
     ctx = 8

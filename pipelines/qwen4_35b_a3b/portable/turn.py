@@ -239,7 +239,7 @@ def _arm_trace(sampler: dict, chat: Chat, thinking: bool, shown: str, count: int
 def _engine(runtime) -> Engine:
     engine = getattr(runtime, "engine", None)
     if engine is None:
-        engine = Engine(runtime.record)
+        engine = Engine(runtime.record, kv_cache=getattr(runtime, "kv_cache", None))
         runtime.engine = engine
     return engine
 

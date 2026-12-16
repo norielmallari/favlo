@@ -26,12 +26,13 @@ reasoning blob fails the run. A prefix reload is
 Each request's server prefill and decode lines are the thinking series. The
 harness reuses ``127.0.0.1:8129``.
 
-The default matrix, one cell at a time, is vision on and off when the pipeline
-embeds an image, thinking off and on when both cards exist, store off and on,
-and preserve-thinking off and on when the checkpoint has that switch.
+The default matrix, one cell at a time, crosses vision, thinking, and
+preserve-thinking, with store off. Store is one extra cell: vision on,
+thinking off, and preserve-thinking off.
 
     uv run python -m harness.coding --model example-model --thinking off --store off --preserve-thinking off
-    uv run python -m harness.coding --model example-model --vision --thinking on --store on --preserve-thinking on
+    uv run python -m harness.coding --model example-model --vision --thinking on --store off --preserve-thinking on
+    uv run python -m harness.coding --model example-model --vision --thinking off --store on --preserve-thinking off
 """
 
 from __future__ import annotations

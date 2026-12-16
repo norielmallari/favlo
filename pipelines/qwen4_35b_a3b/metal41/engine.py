@@ -23,6 +23,7 @@ from qwen4_35b_a3b.portable.context import (
     kv_bytes,
     ngram_cache_budget,
 )
+from qwen4_35b_a3b.portable.kv import cache_bytes, kv_mode, record_bytes
 from qwen4_35b_a3b.portable.layout import RowCache, read_rows
 from qwen4_35b_a3b.portable.record import Record
 
@@ -41,8 +42,10 @@ def _size(width: int, height: int = 1):
 
 
 class Engine:
-    def __init__(self, record: Record) -> None:
+    def __init__(self, record: Record, kv_cache: str | None = None) -> None:
         self.record = record
+        self.kv_cache = kv_mode(kv_cache)
+        self.kv_record = record_bytes(self.kv_cache)
         self.owner = record.owner
         self.lib = Library()
         self.tensors = {
@@ -84,7 +87,7 @@ class Engine:
         room = weights.room()
         self.ngram_cache = RowCache(ngram_cache_budget(room, CONTEXT_STEP))
         self.ctx = CONTEXT_STEP
-        self.kv = self._buf(kv_bytes(self.ctx), zero=True)
+        self.kv = self._buf(cache_bytes(self.kv_cache, self.ctx), zero=True)
         self.mtp_kv = self._buf(self._mtp_bytes(self.ctx), zero=True)
         self.mtp_state = self._buf(8192 * 2)
         self.mtp_embed = self._buf(_HIDDEN * 2)
@@ -172,7 +175,7 @@ class Engine:
         if need <= self.ctx:
             return
         target = context_target(need, self.ctx)
-        new_bytes = kv_bytes(target)
+        new_bytes = cache_bytes(self.kv_cache, target)
         fitted = weights.resident_bytes(new_bytes)
         if fitted > weights.room() or fitted > weights.resident_room():
             message = f"prompt length {need} does not fit the memory budget"
@@ -181,15 +184,7 @@ class Engine:
         fresh = self._buf(new_bytes, zero=True)
         count = min(self.kv_len, self.ctx)
         if count:
-            width = count * _HEAD * 2
-            for plane in range(40):
-                weights.copy(
-                    self.kv,
-                    plane * self.ctx * _HEAD * 2,
-                    fresh,
-                    plane * target * _HEAD * 2,
-                    width,
-                )
+            self._copy_planes(self.kv, fresh, 40, self.ctx, target, count)
         weights.release(self.kv)
         self.kv = fresh
         previous = self.ctx
@@ -537,23 +532,32 @@ class Engine:
         self.lib._uints(encoder, 3, (int(shape[1]), 1), self.held)
         encoder.dispatchThreads_threadsPerThreadgroup_(_size(_HIDDEN), _size(256))
 
+    def _copy_planes(self, src, dest, planes: int, old: int, new: int, count: int) -> None:
+        """Copy ``count`` live tokens. fp8 keeps the code plane and the scale plane apart."""
+        if self.kv_cache == "fp8_e4m3":
+            from qwen4_35b_a3b.portable.kv import code_bytes, scale_bytes
+
+            codes = code_bytes(count)
+            scales = scale_bytes(count)
+            for plane in range(planes):
+                src_base = plane * old * self.kv_record
+                dst_base = plane * new * self.kv_record
+                weights.copy(src, src_base, dest, dst_base, codes)
+                weights.copy(src, src_base + code_bytes(old), dest, dst_base + code_bytes(new), scales)
+            return
+        width = count * self.kv_record
+        for plane in range(planes):
+            weights.copy(src, plane * old * self.kv_record, dest, plane * new * self.kv_record, width)
+
     def _mtp_bytes(self, ctx: int) -> int:
         """One QSA slot: two kinds, two heads."""
-        return 4 * int(ctx) * _HEAD * 2
+        return 4 * int(ctx) * self.kv_record
 
     def _grow_mtp(self, previous: int, target: int) -> None:
         fresh = self._buf(self._mtp_bytes(target), zero=True)
         count = min(self.mtp_pos, previous)
         if count:
-            width = count * _HEAD * 2
-            for plane in range(4):
-                weights.copy(
-                    self.mtp_kv,
-                    plane * previous * _HEAD * 2,
-                    fresh,
-                    plane * target * _HEAD * 2,
-                    width,
-                )
+            self._copy_planes(self.mtp_kv, fresh, 4, previous, target, count)
         weights.release(self.mtp_kv)
         self.mtp_kv = fresh
 
@@ -1292,6 +1296,18 @@ class Engine:
 
     def _store_kv(self, source, slot: int, kind: int) -> None:
         origin = source if isinstance(source, tuple) else (source, 0)
+        if self.kv_cache == "fp8_e4m3":
+            from qwen4_35b_a3b.metal41.chunk import _groups
+
+            _groups(
+                self,
+                "store_kv_fp8",
+                (origin, self.kv),
+                (slot, kind, self.kv_len, 1, self.ctx),
+                16,
+                32,
+            )
+            return
         for head in range(2):
             dest = (((slot * 2 + kind) * 2 + head) * self.ctx + self.kv_len) * _HEAD * 2
             self._copy((origin[0], origin[1] + head * _HEAD * 2), (self.kv, dest), _HEAD)
@@ -1301,7 +1317,8 @@ class Engine:
         span = 256
         splits = (tokens + span - 1) // span
         encoder = self.encoder
-        encoder.setComputePipelineState_(self.lib.pipelines["attend_split"])
+        name = "attend_split_fp8" if self.kv_cache == "fp8_e4m3" else "attend_split"
+        encoder.setComputePipelineState_(self.lib.pipelines[name])
         bind(encoder, 0, self.query)
         bind(encoder, 1, self.kv)
         bind(encoder, 2, self.floats)

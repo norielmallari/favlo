@@ -14,33 +14,33 @@ _POSITION = 512
 _NAMES = ("gdn", "conv", "ple")
 
 
-def plane_offset(plane: int, ctx: int) -> int:
+def plane_offset(plane: int, ctx: int, record: int = _POSITION) -> int:
     """Byte offset of one key or value plane in a cache of ``ctx`` positions."""
-    return plane * int(ctx) * _POSITION
+    return plane * int(ctx) * int(record)
 
 
-def pack_planes(raw: bytes, count: int, ctx: int) -> bytes:
+def pack_planes(raw: bytes, count: int, ctx: int, record: int = _POSITION) -> bytes:
     """The first ``count`` positions of each plane, in plane order."""
     if count > ctx:
         message = f"prompt length {count} is past the {ctx} key cache"
         raise RuntimeError(message)
-    width = count * _POSITION
+    width = count * int(record)
     out = bytearray(_PLANES * width)
     for plane in range(_PLANES):
-        start = plane_offset(plane, ctx)
+        start = plane_offset(plane, ctx, record)
         out[plane * width : (plane + 1) * width] = raw[start : start + width]
     return bytes(out)
 
 
-def unpack_planes(packed: bytes, count: int, ctx: int) -> bytes:
+def unpack_planes(packed: bytes, count: int, ctx: int, record: int = _POSITION) -> bytes:
     """Scatter a packed prefix back into a zeroed strided cache."""
     if count > ctx:
         message = f"prompt length {count} is past the {ctx} key cache"
         raise RuntimeError(message)
-    width = count * _POSITION
-    out = bytearray(_PLANES * int(ctx) * _POSITION)
+    width = count * int(record)
+    out = bytearray(_PLANES * int(ctx) * int(record))
     for plane in range(_PLANES):
-        start = plane_offset(plane, ctx)
+        start = plane_offset(plane, ctx, record)
         out[start : start + width] = packed[plane * width : (plane + 1) * width]
     return bytes(out)
 
@@ -60,11 +60,10 @@ class Adapter:
         if count > ctx:
             message = f"prompt length {count} is past the {ctx} key cache"
             raise RuntimeError(message)
-        width = count * _POSITION
+        record = int(self.engine.kv_record)
+        width = count * record
         planes = bytearray(_PLANES * width)
-        for plane in range(_PLANES):
-            blob = weights.load(self.engine.kv, plane_offset(plane, ctx), width)
-            planes[plane * width : (plane + 1) * width] = blob
+        _read_planes(self.engine, planes, count, ctx, record, width)
         regions = [Region("kv", bytes(planes))]
         for name, handle in self._handles():
             regions.append(Region(name, weights.load(handle, 0, weights.nbytes(handle))))
@@ -81,12 +80,11 @@ class Adapter:
         if found is None:
             return False
         packed = found["kv"]
-        width = count * _POSITION
+        record = int(self.engine.kv_record)
+        width = count * record
         if count > ctx or len(packed) != _PLANES * width:
             return False
-        for plane in range(_PLANES):
-            blob = packed[plane * width : (plane + 1) * width]
-            weights.store(self.engine.kv, plane_offset(plane, ctx), blob)
+        _write_planes(self.engine, packed, count, ctx, record, width)
         for name, handle in self._handles():
             weights.store(handle, 0, found[name])
         tokens = [int(token) for token in header.tokens]
@@ -113,7 +111,8 @@ class Adapter:
         if list(header.tokens) != list(prompt[:count]):
             return False
         cache = header.region("kv")
-        if cache is None or cache.length != _PLANES * count * _POSITION:
+        record = int(self.engine.kv_record)
+        if cache is None or cache.length != _PLANES * count * record:
             return False
         for name, handle in self._handles():
             region = header.region(name)
@@ -124,6 +123,42 @@ class Adapter:
     def _handles(self):
         engine = self.engine
         return (("gdn", engine.gdn), ("conv", engine.conv), ("ple", engine.ple_hist))
+
+
+def _read_planes(engine, planes: bytearray, count: int, ctx: int, record: int, width: int) -> None:
+    from favlo.memory import memory as weights
+    from qwen4_35b_a3b.portable.kv import code_bytes, scale_bytes
+
+    if engine.kv_cache != "fp8_e4m3":
+        for plane in range(_PLANES):
+            blob = weights.load(engine.kv, plane_offset(plane, ctx, record), width)
+            planes[plane * width : (plane + 1) * width] = blob
+        return
+    codes = code_bytes(count)
+    scales = scale_bytes(count)
+    for plane in range(_PLANES):
+        base = plane_offset(plane, ctx, record)
+        at = plane * width
+        planes[at : at + codes] = weights.load(engine.kv, base, codes)
+        planes[at + codes : at + width] = weights.load(engine.kv, base + code_bytes(ctx), scales)
+
+
+def _write_planes(engine, packed: bytes, count: int, ctx: int, record: int, width: int) -> None:
+    from favlo.memory import memory as weights
+    from qwen4_35b_a3b.portable.kv import code_bytes, scale_bytes
+
+    if engine.kv_cache != "fp8_e4m3":
+        for plane in range(_PLANES):
+            blob = packed[plane * width : (plane + 1) * width]
+            weights.store(engine.kv, plane_offset(plane, ctx, record), blob)
+        return
+    codes = code_bytes(count)
+    scales = scale_bytes(count)
+    for plane in range(_PLANES):
+        base = plane_offset(plane, ctx, record)
+        at = plane * width
+        weights.store(engine.kv, base, packed[at : at + codes])
+        weights.store(engine.kv, base + code_bytes(ctx), packed[at + codes : at + width])
 
 
 def _past(tokens: list[int]) -> list[int]:

@@ -343,6 +343,16 @@ def _rope_rows(engine, data, pos0: int, count: int, heads: int) -> None:
 
 
 def _store_rows(engine, src, slot: int, kind: int, pos0: int, count: int) -> None:
+    if engine.kv_cache == "fp8_e4m3":
+        _groups(
+            engine,
+            "store_kv_fp8",
+            (src, engine.kv),
+            (slot, kind, pos0, count, engine.ctx),
+            count * 16,
+            32,
+        )
+        return
     _dispatch(
         engine,
         "store_kv_rows",
@@ -435,6 +445,9 @@ def _attend_window(
     valid: int,
     causal: int,
 ) -> None:
+    if engine.kv_cache == "fp8_e4m3":
+        _attend_fp8(engine, work, slot, kv, rows, start, valid, causal)
+        return
     padded = _tile(valid)
     _copy_plane(engine, work, slot, kv, start, valid, padded, 0)
     engine.lib.matmul(
@@ -459,6 +472,88 @@ def _attend_window(
     q_pad = _tile(rows)
     _zero_at(engine, work.probs, rows * padded * 2, (q_pad - rows) * padded, "zero_f16")
     _copy_plane(engine, work, slot, kv, start, valid, padded, 2)
+    _dispatch(engine, "transpose_half", (work.kwin, work.vt), (padded,), padded * 256)
+    engine.lib.matmul(
+        engine.encoder,
+        "matmul_f16",
+        work.probs,
+        work.vt,
+        work.scores,
+        rows,
+        256,
+        padded,
+        out_stride=256,
+        held=engine.held,
+    )
+    _dispatch(engine, "attend_add", (work.row_out, work.scores), (rows,), rows * 256)
+
+
+def _attend_fp8(
+    engine,
+    work: _Work,
+    slot: int,
+    kv: int,
+    rows: int,
+    start: int,
+    valid: int,
+    causal: int,
+) -> None:
+    """Score with the fp8 key plane.
+
+    Probability rows are ``padded`` wide, the 128-wide matmul tile. The value
+    mix has to use that same width. A 64-wide value tile reads each later
+    query row from the middle of the previous row.
+    """
+    padded = _tile128(valid)
+    ctx = int(engine.ctx)
+    record = int(engine.kv_record)
+    key = (slot * 4 + kv) * ctx * record
+    _dispatch(
+        engine,
+        "copy_fp8_window",
+        (
+            (engine.kv, key + start * 256),
+            (engine.kv, key + ctx * 256 + start * 8),
+            work.kwin,
+            (work.kwin, _WIN * 256),
+        ),
+        (valid, padded),
+        padded * 256,
+    )
+    engine.lib.matmul(
+        engine.encoder,
+        "matmul_fp8",
+        work.qpack,
+        work.kwin,
+        work.scores,
+        rows,
+        padded,
+        256,
+        scale=(work.kwin, _WIN * 256),
+        out_stride=padded,
+        held=engine.held,
+    )
+    _dispatch(
+        engine,
+        "attend_window",
+        (work.scores, work.probs, work.row_max, work.row_sum, work.row_out),
+        (rows, valid, padded, padded, causal),
+        rows,
+    )
+    value = (slot * 4 + 2 + kv) * ctx * record
+    _dispatch(
+        engine,
+        "dequant_rows",
+        (
+            (engine.kv, value + start * 256),
+            (engine.kv, value + ctx * 256 + start * 8),
+            work.kwin,
+        ),
+        (valid, padded),
+        padded * 256,
+    )
+    q_pad = _tile(rows)
+    _zero_at(engine, work.probs, rows * padded * 2, (q_pad - rows) * padded, "zero_f16")
     _dispatch(engine, "transpose_half", (work.kwin, work.vt), (padded,), padded * 256)
     engine.lib.matmul(
         engine.encoder,
@@ -503,6 +598,10 @@ def _zero_at(engine, buf, byte_off: int, count: int, kind: str) -> None:
 
 def _tile(n: int) -> int:
     return ((n + 63) // 64) * 64
+
+
+def _tile128(n: int) -> int:
+    return ((n + 127) // 128) * 128
 
 
 def _route(engine, work: _Work, prefix: str, count: int) -> None:

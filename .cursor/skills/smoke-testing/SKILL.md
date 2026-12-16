@@ -82,7 +82,7 @@ A Microsoft Agent Framework agent reads `src/favlo` until `prompt tokens` reache
 
 ### Coding agent
 
-The default matrix is [harness/coding/AGENTS.md](harness/coding/AGENTS.md). When the pipeline embeds an image, each cell runs with vision and without it. When both cards exist, each cell runs thinking off and thinking on. Store runs off and on. When the base model has a preserve-thinking switch, each cell runs that flag off and on. MTP is not part of the default matrix. Add it only when the operator asks.
+The default matrix is [harness/coding/AGENTS.md](harness/coding/AGENTS.md). It crosses vision, thinking, and preserve-thinking, with store off. When the pipeline embeds an image, each of those cells runs with vision and without it. When both cards exist, each runs thinking off and thinking on. When the base model has a preserve-thinking switch, each runs that flag off and on. Store is one extra cell: vision on, thinking off, and preserve-thinking off. MTP is not part of the default matrix. Add it only when the operator asks.
 
 ```text
 uv run python -m favlo.smoke_lock attach --pipeline <pipeline> --command coding -- uv run python -m harness.coding --model <pipeline> --thinking off --store off --preserve-thinking off

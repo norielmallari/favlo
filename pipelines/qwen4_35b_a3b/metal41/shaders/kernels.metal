@@ -2545,6 +2545,249 @@ kernel void attend_split(
     }
 }
 
+static inline uchar encode_e4m3(float value) {
+    uint sign = value < 0.0f ? 0x80u : 0u;
+    float magnitude = fabs(value);
+    if (!(magnitude > 0.0f) || !isfinite(magnitude)) {
+        return uchar(sign);
+    }
+    if (magnitude >= 448.0f) {
+        return uchar(sign | 0x7eu);
+    }
+    uchar best = uchar(sign);
+    float error = magnitude;
+    for (uint field = 0u; field < 16u; ++field) {
+        uint last = field == 15u ? 6u : 7u;
+        for (uint mant = 0u; mant <= last; ++mant) {
+            uchar code = uchar((field << 3u) | mant);
+            float gap = fabs(qwen4_e4m3(code) - magnitude);
+            if (gap < error) {
+                error = gap;
+                best = uchar(sign | code);
+            }
+        }
+    }
+    return best;
+}
+
+static inline void load_fp8_lanes(
+    device const uchar* codes,
+    device const uchar* scales,
+    threadgroup half* dest,
+    uint base)
+{
+    uint block = base >> 5u;
+    float scale = decode_e8m0(scales[block]);
+    for (uint i = 0u; i < 8u; ++i) {
+        dest[base + i] = half(qwen4_e4m3(codes[base + i]) * scale);
+    }
+}
+
+// One threadgroup quantizes 32 lanes of one head. Codes for the plane are
+// contiguous, and the eight scales for each token follow that code plane.
+kernel void store_kv_fp8(
+    device const half* src [[buffer(0)]],
+    device uchar* cache [[buffer(1)]],
+    constant uint& slot [[buffer(2)]],
+    constant uint& kind [[buffer(3)]],
+    constant uint& pos0 [[buffer(4)]],
+    constant uint& count [[buffer(5)]],
+    constant uint& ctx [[buffer(6)]],
+    uint lane [[thread_index_in_threadgroup]],
+    uint group [[threadgroup_position_in_grid]])
+{
+    uint token = group >> 4u;
+    uint local = group & 15u;
+    uint head = local >> 3u;
+    uint block = local & 7u;
+    if (token >= count || lane >= 32u) {
+        return;
+    }
+    float value = float(src[((token * 2u + head) * 256u) + block * 32u + lane]);
+    float peak = simd_max(fabs(value));
+    int exponent = 0;
+    float scale = 0.0f;
+    if (peak > 0.0f && isfinite(peak)) {
+        exponent = int(ceil(log2(peak / 448.0f))) + 127;
+        exponent = clamp(exponent, 1, 254);
+        scale = exp2(float(exponent - 127));
+        if (peak > 448.0f * scale && exponent < 254) {
+            exponent += 1;
+            scale *= 2.0f;
+        }
+        float half_scale = scale * 0.5f;
+        while (exponent > 1 && peak <= 448.0f * half_scale) {
+            exponent -= 1;
+            scale = half_scale;
+            half_scale *= 0.5f;
+        }
+    }
+    ulong base = ((ulong)(slot * 2u + kind) * 2u + head) * ctx * 264u;
+    ulong at = pos0 + token;
+    cache[base + at * 256u + block * 32u + lane] = scale == 0.0f ? uchar(0) : encode_e4m3(value / scale);
+    if (lane == 0u) {
+        cache[base + (ulong)ctx * 256u + at * 8u + block] = uchar(exponent);
+    }
+}
+
+// Expand one fp8 value window into half rows. Padded rows stay zero.
+kernel void dequant_rows(
+    device const uchar* codes [[buffer(0)]],
+    device const uchar* scales [[buffer(1)]],
+    device half* dst [[buffer(2)]],
+    constant uint& rows [[buffer(3)]],
+    constant uint& padded [[buffer(4)]],
+    uint gid [[thread_position_in_grid]])
+{
+    uint row = gid >> 8u;
+    uint lane = gid & 255u;
+    if (row >= padded) {
+        return;
+    }
+    if (row >= rows) {
+        dst[gid] = half(0.0);
+        return;
+    }
+    uint block = lane >> 5u;
+    float scale = decode_e8m0(scales[row * 8u + block]);
+    dst[gid] = half(qwen4_e4m3(codes[row * 256u + lane]) * scale);
+}
+
+// Copy one key window into a dense code plane and a dense scale plane.
+// Columns past ``valid`` stay zero so the fp8 matmul tile can read them.
+kernel void copy_fp8_window(
+    device const uchar* codes [[buffer(0)]],
+    device const uchar* scales [[buffer(1)]],
+    device uchar* dst_codes [[buffer(2)]],
+    device uchar* dst_scales [[buffer(3)]],
+    constant uint& valid [[buffer(4)]],
+    constant uint& padded [[buffer(5)]],
+    uint gid [[thread_position_in_grid]])
+{
+    uint token = gid >> 8u;
+    uint lane = gid & 255u;
+    if (token >= padded) {
+        return;
+    }
+    if (token < valid) {
+        dst_codes[gid] = codes[token * 256u + lane];
+        if (lane < 8u) {
+            dst_scales[token * 8u + lane] = scales[token * 8u + lane];
+        }
+        return;
+    }
+    dst_codes[gid] = 0u;
+    if (lane < 8u) {
+        dst_scales[token * 8u + lane] = 0u;
+    }
+}
+
+// Same split as attend_split. Each key and value is dequantized into the staged half rows.
+kernel void attend_split_fp8(
+    device const half* query [[buffer(0)]],
+    device const uchar* cache [[buffer(1)]],
+    device float* partial [[buffer(2)]],
+    constant uint& tokens [[buffer(3)]],
+    constant uint& slot [[buffer(4)]],
+    constant uint& ctx [[buffer(5)]],
+    constant uint& span [[buffer(6)]],
+    uint lane [[thread_index_in_simdgroup]],
+    uint sim [[simdgroup_index_in_threadgroup]],
+    uint2 tgid [[threadgroup_position_in_grid]])
+{
+    uint split = tgid.x;
+    uint kv = tgid.y;
+    uint head = kv * 8u + sim;
+    uint begin = split * span;
+    threadgroup half shared_k[2][8][256];
+    threadgroup half shared_v[2][8][256];
+    if (begin >= tokens) {
+        if (lane == 0u) {
+            device float* row = partial + (split * 16u + head) * 258u;
+            row[0] = -INFINITY;
+            row[1] = 0.0f;
+        }
+        return;
+    }
+    device const half* q = query + head * 256u;
+    float qreg[8];
+    uint qbase = lane * 8u;
+    for (uint i = 0u; i < 8u; ++i) {
+        qreg[i] = float(q[qbase + i]);
+    }
+    float running_max = -INFINITY;
+    float running_sum = 0.0f;
+    float outv[8] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+    ulong key_base = (ulong)(slot * 4u + kv) * ctx * 264u;
+    ulong value_base = (ulong)(slot * 4u + 2u + kv) * ctx * 264u;
+    uint end = min(tokens, begin + span);
+    uint step = begin;
+    uint phase = 0u;
+    uint held = min(8u, end - step);
+    if (sim == 0u) {
+        for (uint t = 0u; t < held; ++t) {
+            ulong tok = step + t;
+            load_fp8_lanes(cache + key_base + tok * 256u, cache + key_base + (ulong)ctx * 256u + tok * 8u, shared_k[0][t], qbase);
+            load_fp8_lanes(cache + value_base + tok * 256u, cache + value_base + (ulong)ctx * 256u + tok * 8u, shared_v[0][t], qbase);
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    step += held;
+    while (held > 0u) {
+        uint next = 0u;
+        if (step < end) {
+            next = min(8u, end - step);
+            if (sim == 0u) {
+                uint dest = phase ^ 1u;
+                for (uint t = 0u; t < next; ++t) {
+                    ulong tok = step + t;
+                    load_fp8_lanes(cache + key_base + tok * 256u, cache + key_base + (ulong)ctx * 256u + tok * 8u, shared_k[dest][t], qbase);
+                    load_fp8_lanes(cache + value_base + tok * 256u, cache + value_base + (ulong)ctx * 256u + tok * 8u, shared_v[dest][t], qbase);
+                }
+            }
+        }
+        for (uint t = 0u; t < held; ++t) {
+            half4 key0 = *(threadgroup half4*)(shared_k[phase][t] + qbase);
+            half4 key1 = *(threadgroup half4*)(shared_k[phase][t] + qbase + 4u);
+            float partial_dot = qreg[0] * float(key0[0]) + qreg[1] * float(key0[1]);
+            partial_dot += qreg[2] * float(key0[2]) + qreg[3] * float(key0[3]);
+            partial_dot += qreg[4] * float(key1[0]) + qreg[5] * float(key1[1]);
+            partial_dot += qreg[6] * float(key1[2]) + qreg[7] * float(key1[3]);
+            float score = simd_sum(partial_dot) * 0.0625f;
+            float next_max = max(running_max, score);
+            float rescale = exp(running_max - next_max);
+            float prob = exp(score - next_max);
+            running_sum = running_sum * rescale + prob;
+            half4 value0 = *(threadgroup half4*)(shared_v[phase][t] + qbase);
+            half4 value1 = *(threadgroup half4*)(shared_v[phase][t] + qbase + 4u);
+            outv[0] = outv[0] * rescale + prob * float(value0[0]);
+            outv[1] = outv[1] * rescale + prob * float(value0[1]);
+            outv[2] = outv[2] * rescale + prob * float(value0[2]);
+            outv[3] = outv[3] * rescale + prob * float(value0[3]);
+            outv[4] = outv[4] * rescale + prob * float(value1[0]);
+            outv[5] = outv[5] * rescale + prob * float(value1[1]);
+            outv[6] = outv[6] * rescale + prob * float(value1[2]);
+            outv[7] = outv[7] * rescale + prob * float(value1[3]);
+            running_max = next_max;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (next == 0u) {
+            break;
+        }
+        phase ^= 1u;
+        step += next;
+        held = next;
+    }
+    device float* row = partial + (split * 16u + head) * 258u;
+    if (lane == 0u) {
+        row[0] = running_max;
+        row[1] = running_sum;
+    }
+    for (uint i = 0u; i < 8u; ++i) {
+        row[2u + lane * 8u + i] = outv[i];
+    }
+}
+
 // CTRL repetition penalty, once per token that has already appeared.
 // A positive logit is divided by the penalty. A negative logit is multiplied.
 kernel void repetition_f32(

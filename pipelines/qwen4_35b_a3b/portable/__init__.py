@@ -61,6 +61,10 @@ class Qwen4Pipeline(LanguagePipeline):
         owner = kwargs.get("owner")
         text = owner if isinstance(owner, str) and owner else f"qwen4_35b_a3b:{id(session)}"
         session.record = Record(path, text, kwargs.get("console"))
+        from qwen4_35b_a3b.portable.kv import kv_mode
+
+        named = kwargs.get("kv_cache")
+        session.kv_cache = kv_mode(named if isinstance(named, str) else None)
         session._owner = text
         session._stop = None
         return session
