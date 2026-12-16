@@ -175,52 +175,6 @@ static inline float qwen4_e4m3(uchar code) {
     return sign == 0u ? mag : -mag;
 }
 
-kernel void gemv_fp8_x4_experts(
-    device const half* activation [[buffer(0)]],
-    device const uchar* images [[buffer(1)]],
-    device const ulong* bases [[buffer(2)]],
-    device float* destination [[buffer(3)]],
-    constant uint& cols [[buffer(4)]],
-    constant uint& inner [[buffer(5)]],
-    constant uint& scale_bytes [[buffer(6)]],
-    constant uint& act_stride [[buffer(7)]],
-    uint lane [[thread_index_in_simdgroup]],
-    uint2 tgid [[threadgroup_position_in_grid]])
-{
-    uint row0 = tgid.x * 4u;
-    device const half* act = activation + (act_stride == 0u ? 0u : tgid.y * act_stride);
-    device const uchar* codes = images + bases[tgid.y];
-    uint blocks = inner >> 5u;
-    device const uchar* rows = codes + (ulong)row0 * inner;
-    device const uchar* scales = codes + scale_bytes + (ulong)row0 * blocks;
-    float4 acc = float4(0.0f);
-    for (uint i = lane; i < inner; i += 32u) {
-        uint block = i >> 5u;
-        float value = float(act[i]);
-        acc.x = fma(qwen4_e4m3(rows[i]) * exp2(float(scales[block]) - 127.0f), value, acc.x);
-        acc.y = fma(
-            qwen4_e4m3(rows[inner + i]) * exp2(float(scales[blocks + block]) - 127.0f), value, acc.y);
-        acc.z = fma(
-            qwen4_e4m3(rows[inner * 2u + i]) * exp2(float(scales[blocks * 2u + block]) - 127.0f),
-            value,
-            acc.z);
-        acc.w = fma(
-            qwen4_e4m3(rows[inner * 3u + i]) * exp2(float(scales[blocks * 3u + block]) - 127.0f),
-            value,
-            acc.w);
-    }
-    acc.x = simd_sum(acc.x);
-    acc.y = simd_sum(acc.y);
-    acc.z = simd_sum(acc.z);
-    acc.w = simd_sum(acc.w);
-    if (lane < 4u) {
-        destination[tgid.y * 32u * cols + row0 + lane] = acc[lane];
-    }
-}
-
-// Eight routed experts. Each threadgroup owns four rows of one expert.
-// ids were chosen on device. fp4 and fp8 share the grid.
-// Four fp8 rows, one scale block of 32. A zero scale byte is a zero block.
 constant float QWEN4_E4M3_LUT[256] = {
     0.00000000e+00f, 1.95312500e-03f, 3.90625000e-03f, 5.85937500e-03f,
     7.81250000e-03f, 9.76562500e-03f, 1.17187500e-02f, 1.36718750e-02f,
@@ -361,6 +315,51 @@ static inline float qwen4_fp8_dot4(uint word, float scale, float a0, float a1, f
     sum = fma(QWEN4_E4M3_LUT[(word >> 16u) & 255u], a2, sum);
     sum = fma(QWEN4_E4M3_LUT[word >> 24u], a3, sum);
     return sum * scale;
+}
+
+// Four output rows of one packed fp8 expert. Codes stay in the image.
+// A zero scale byte is a zero block, matching the dense fp8 GEMV.
+kernel void gemv_fp8_x4_experts(
+    device const half* activation [[buffer(0)]],
+    device const uchar* images [[buffer(1)]],
+    device const ulong* bases [[buffer(2)]],
+    device float* destination [[buffer(3)]],
+    constant uint& cols [[buffer(4)]],
+    constant uint& inner [[buffer(5)]],
+    constant uint& scale_bytes [[buffer(6)]],
+    constant uint& act_stride [[buffer(7)]],
+    uint lane [[thread_index_in_simdgroup]],
+    uint2 tgid [[threadgroup_position_in_grid]])
+{
+    uint row0 = tgid.x * 4u;
+    device const half* act = activation + (act_stride == 0u ? 0u : tgid.y * act_stride);
+    device const uchar* codes = images + bases[tgid.y];
+    uint blocks = inner >> 5u;
+    device const uchar* rows = codes + (ulong)row0 * inner;
+    device const uchar* scales = codes + scale_bytes + (ulong)row0 * blocks;
+    float4 acc = float4(0.0f);
+    uint words = inner >> 2u;
+    for (uint i = lane; i < words; i += 32u) {
+        uint k = i << 2u;
+        uint block = k >> 5u;
+        half4 loaded = *(device const half4*)(act + k);
+        float4 a = float4(loaded);
+        uint w0 = *(device const uint*)(rows + k);
+        uint w1 = *(device const uint*)(rows + inner + k);
+        uint w2 = *(device const uint*)(rows + inner * 2u + k);
+        uint w3 = *(device const uint*)(rows + inner * 3u + k);
+        acc.x = fma(qwen4_fp8_dot4(w0, QWEN4_E8M0_LUT[scales[block]], a.x, a.y, a.z, a.w), 1.0f, acc.x);
+        acc.y = fma(qwen4_fp8_dot4(w1, QWEN4_E8M0_LUT[scales[blocks + block]], a.x, a.y, a.z, a.w), 1.0f, acc.y);
+        acc.z = fma(qwen4_fp8_dot4(w2, QWEN4_E8M0_LUT[scales[blocks * 2u + block]], a.x, a.y, a.z, a.w), 1.0f, acc.z);
+        acc.w = fma(qwen4_fp8_dot4(w3, QWEN4_E8M0_LUT[scales[blocks * 3u + block]], a.x, a.y, a.z, a.w), 1.0f, acc.w);
+    }
+    acc.x = simd_sum(acc.x);
+    acc.y = simd_sum(acc.y);
+    acc.z = simd_sum(acc.z);
+    acc.w = simd_sum(acc.w);
+    if (lane < 4u) {
+        destination[tgid.y * 32u * cols + row0 + lane] = acc[lane];
+    }
 }
 
 kernel void gemv_mixed_x4(
