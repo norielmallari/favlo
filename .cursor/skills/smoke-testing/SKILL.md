@@ -66,7 +66,7 @@ The file covers, in order: greedy decode, the instruct card, the thinking card a
 
 Each command reuses the listener on `127.0.0.1:8129`. Do not start a second listener.
 
-Instruct decode and thinking-card decode stay two series. The 90% check compares the phase being optimized with the kernel ceiling on the series for that agent.
+Instruct decode and thinking-card decode stay two series. A keep compares prefill and decode tok/s with the last kept probe. A fraction of the kernel ceiling is not that comparison.
 
 ### File agent
 

@@ -7,7 +7,7 @@ description: Optimize one Favlo language-model pipeline toward its prefill or de
 
 One language-model pipeline. An image pipeline uses [optimization-image](../optimization-image/SKILL.md). Music generation time uses [optimization-music](../optimization-music/SKILL.md). A music prompt uses [music-prompting](../music-prompting/SKILL.md). Read [ARCHITECTURE.md](../../../ARCHITECTURE.md) and that pipeline's `docs/<pipeline>/` note. Edit only that write set. Leave every other pipeline untouched.
 
-The whole process is non-HITL until 90% of the ceiling is achieved. Do not ask, and do not stop between iterations, until the measured rate meets that bar or a step cannot proceed.
+The whole process is non-HITL. An attempt stops when the 32768 probe's prefill tok/s or its decode tok/s is higher than the last kept probe and the utilization median is higher. That increase is the keep. Do not stop an attempt at a fraction of a theoretical ceiling, and do not keep modifying toward one. Do not ask between a miss and the next modification. After the commit, start the next attempt. The operator stops the loop.
 
 ## 1. Ceiling
 
@@ -24,7 +24,7 @@ Recompute when the file is missing or any designed kernel changed. For the phase
 
 Write the recomputed ceilings into `docs/<pipeline>/ceilings.md` in the same change as the kernels they describe. Name the kernels, the phase, the bytes, the bandwidth, and both ceilings. Do not invent a number. No hostnames, home directories, or volume paths.
 
-The ceiling used for the 90% test is the kernel ceiling. The bandwidth ceiling is the bound that kernel design is measured against.
+A ceiling is the design bound for those kernels. It is not a stop. The bandwidth ceiling is the bound that kernel design is measured against.
 
 ## 2. Modify
 
@@ -71,7 +71,7 @@ The published lengths are temperature 0, decode filled to 128, and prompts of 51
 
 Once the coding agent passes and the synthetic agent has printed its rates, commit the related code on the current branch, including `main`.
 
-Related code is this iteration's write set: the pipeline entry, package, `docs/<pipeline>/`, and tests that import only this package. When the synthetic rate for the phase being optimized is at least 90% of the kernel ceiling, record that rate in the pipeline note before the commit.
+Related code is this iteration's write set: the pipeline entry, package, `docs/<pipeline>/`, and tests that import only this package. A kept probe records its printed rate through the research-claims skill. A fraction of the kernel ceiling does not decide that record.
 
 Leave models, artifacts, the machine lock, and other pipelines out of the commit. Use a Conventional Commit. Do not push.
 
@@ -79,8 +79,6 @@ A failed pipeline smoke, a failed coding agent, or a failed synthetic run is not
 
 ## 5. Compare
 
-The optimization target is decode at 32768 prompt tokens. Utilization is the median from section 3. Compare prefill, decode, and that median with the last kept probe. A phase is done when that decode rate is at least 90% of the kernel ceiling. Use the ceiling row nearest 32768 when the file has one. Do not invent a 32768 kernel time. Prefill is that probe's prefill tok/s. Decode is that probe's decode tok/s. The published four-length rate does not replace this test. Do not run the file agent, and do not compare a file-agent rate or a coding-agent rate.
+The optimization target is decode at 32768 prompt tokens. Utilization is the median from section 3. Compare prefill, decode, and that median with the last kept probe. The attempt is kept when that median is higher and prefill tok/s or decode tok/s is faster. A fraction of the kernel ceiling does not end the attempt or the loop. Use the ceiling row nearest 32768 when the file has one, as a design bound only. Do not invent a 32768 kernel time. Prefill is that probe's prefill tok/s. Decode is that probe's decode tok/s. The published four-length rate does not replace this test. Do not run the file agent, and do not compare a file-agent rate or a coding-agent rate.
 
-If it is short, modify again and run section 3. Reuse the saved ceiling unless a designed kernel changed. Each synthetic run is a new measurement. Commit again when the coding agent passes and that synthetic run prints its rates.
-
-When 90% is met, report the ceiling and the printed rate. Do not write that rate into another pipeline's note.
+If the probe does not keep the change, modify again and run section 3. Reuse the saved ceiling unless a designed kernel changed. Each synthetic run is a new measurement. Commit when the coding agent passes and that synthetic run prints its rates, then start the next attempt. Report the last kept prefill, decode, and utilization. Do not write that rate into another pipeline's note.
