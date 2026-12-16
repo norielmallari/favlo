@@ -13,6 +13,13 @@ from __future__ import annotations
 import base64
 import ctypes
 import hashlib
+import json
+import math
+import shutil
+import struct
+import subprocess
+import tempfile
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -36,6 +43,11 @@ PATCH_DIM = CHANNELS * TEMPORAL * PATCH * PATCH
 MERGE_DIM = HIDDEN * MERGE * MERGE
 MIN_PIXELS = 65536
 MAX_PIXELS = 16777216
+VIDEO_MIN_PIXELS = 4096
+VIDEO_MAX_PIXELS = 25165824
+MIN_VIDEO_FRAMES = 4
+MAX_VIDEO_FRAMES = 768
+DEFAULT_FPS = 2.0
 EPS = 1e-6
 THETA = 10000.0
 
@@ -46,18 +58,40 @@ def install(
     images: list[bytes],
     image_id: int,
     console: Any,
+    *,
+    videos: list[tuple[bytes, float]] | None = None,
+    video_id: int | None = None,
+    vision_start: int | None = None,
+    vision_end: int | None = None,
+    encode_text: Any = None,
 ) -> tuple[list[int], dict[int, bytes]]:
-    """Expand each image pad and return fp16 rows keyed by prompt index."""
-    if not images:
-        return ids, {}
-    rows = [_embed(engine, blob, console) for blob in images]
-    expanded, spans = _expand(ids, [int(row.shape[0]) for row in rows], image_id)
+    """Expand each image pad and each video, and return fp16 rows keyed by prompt index."""
+    expanded = ids
     placed: dict[int, bytes] = {}
-    for start, row in zip(spans, rows, strict=True):
-        packed = np.ascontiguousarray(row, dtype=np.float16)
-        for offset in range(int(packed.shape[0])):
-            placed[start + offset] = packed[offset].tobytes()
+    if images:
+        rows = [_embed(engine, blob, console) for blob in images]
+        expanded, spans = _expand(expanded, [int(row.shape[0]) for row in rows], image_id)
+        for start, row in zip(spans, rows, strict=True):
+            _place(placed, start, row)
+    if videos:
+        if video_id is None or vision_start is None or vision_end is None or encode_text is None:
+            message = "video expansion needs the vision token ids"
+            raise RuntimeError(message)
+        clips = [_video_rows(engine, blob, fps, console) for blob, fps in videos]
+        meta = [[(time, int(row.shape[0])) for row, time in clip] for clip in clips]
+        expanded, spans = expand_video_ids(
+            expanded, meta, int(video_id), int(vision_start), int(vision_end), encode_text
+        )
+        flat = [row for clip in clips for row, _time in clip]
+        for start, row in zip(spans, flat, strict=True):
+            _place(placed, start, row)
     return expanded, placed
+
+
+def _place(placed: dict[int, bytes], start: int, row: np.ndarray) -> None:
+    packed = np.ascontiguousarray(row, dtype=np.float16)
+    for offset in range(int(packed.shape[0])):
+        placed[start + offset] = packed[offset].tobytes()
 
 
 def _embed(engine: Any, blob: bytes, console: Any) -> np.ndarray:
@@ -67,21 +101,68 @@ def _embed(engine: Any, blob: bytes, console: Any) -> np.ndarray:
         _note(console, "cache", int(cached.shape[0]))
         return cached
     rgb = _decode(blob)
-    pixels, grid_h, grid_w = _pack(rgb)
-    _note(console, "patches", int(pixels.shape[0]))
     engine.record.vision()
     try:
-        table = _weight(engine, "model.visual.pos_embed.weight")
-        pos = _positions(table, grid_h, grid_w)
-        cos, sin = _rotary(grid_h, grid_w)
-        embedded = _tower(engine, pixels, pos, cos, sin)
+        embedded = _project(engine, _pack_frames([rgb, rgb]), console)
     finally:
         engine.record.drop_vision()
+    _store(key, embedded)
+    return embedded
+
+
+def _video_rows(engine: Any, blob: bytes, fps: float, console: Any) -> list[tuple[np.ndarray, float]]:
+    """One merged pair per row. Two source frames share one temporal patch."""
+    sampled, source_fps, indices = _sample_frames(blob, fps)
+    pairs = pair_frames(sampled)
+    times = timestamps(indices, source_fps)
+    if len(times) != len(pairs):
+        message = "video timestamps do not match the paired frames"
+        raise RuntimeError(message)
+    digest = hashlib.sha256(blob).digest()
+    picked = _pad_indices(indices)
+    size = video_size(len(indices), int(sampled[0].shape[0]), int(sampled[0].shape[1]))
+    pending: list[tuple[tuple, tuple[np.ndarray, np.ndarray], float, np.ndarray | None]] = []
+    for index, (pair, stamp) in enumerate(zip(pairs, times, strict=True)):
+        pair_ids = picked[index * TEMPORAL : (index + 1) * TEMPORAL]
+        token = struct.pack("<ii", pair_ids[0], pair_ids[1]) + struct.pack("<f", fps)
+        key = (
+            str(engine.record.root),
+            hashlib.sha256(digest + token).digest(),
+            VIDEO_MIN_PIXELS,
+            VIDEO_MAX_PIXELS,
+        )
+        pending.append((key, pair, stamp, _load(key)))
+    rows: list[tuple[np.ndarray, float]] = []
+    if any(cached is None for _key, _pair, _stamp, cached in pending):
+        engine.record.vision()
+        try:
+            for key, pair, stamp, cached in pending:
+                if cached is None:
+                    cached = _project(engine, _pack_frames(list(pair), size), console)
+                    _store(key, cached)
+                else:
+                    _note(console, "cache", int(cached.shape[0]))
+                rows.append((cached, stamp))
+        finally:
+            engine.record.drop_vision()
+        return rows
+    for _key, _pair, stamp, cached in pending:
+        _note(console, "cache", int(cached.shape[0]))
+        rows.append((cached, stamp))
+    return rows
+
+
+def _project(engine: Any, packed: tuple[np.ndarray, int, int], console: Any) -> np.ndarray:
+    pixels, grid_h, grid_w = packed
+    _note(console, "patches", int(pixels.shape[0]))
+    table = _weight(engine, "model.visual.pos_embed.weight")
+    pos = _positions(table, grid_h, grid_w)
+    cos, sin = _rotary(grid_h, grid_w)
+    embedded = _tower(engine, pixels, pos, cos, sin)
     if not np.isfinite(embedded).all():
         message = "vision embedding is not finite"
         raise RuntimeError(message)
     _note(console, "merged", int(embedded.shape[0]))
-    _store(key, embedded)
     return embedded
 
 
@@ -331,19 +412,258 @@ def _expand(ids: list[int], lengths: list[int], image_id: int) -> tuple[list[int
     return out, spans
 
 
+def pair_frames(frames: list[np.ndarray]) -> list[tuple[np.ndarray, np.ndarray]]:
+    """Group sampled frames by the temporal patch of two. An odd tail repeats."""
+    if not frames:
+        return []
+    rows = list(frames)
+    if len(rows) % TEMPORAL:
+        rows.append(rows[-1])
+    return [(rows[index], rows[index + 1]) for index in range(0, len(rows), TEMPORAL)]
+
+
+def sample_indices(total: int, source_fps: float, target_fps: float) -> list[int]:
+    """Uniform frame indices. The count is at least four, at most 768, and never past the clip."""
+    if total < 1:
+        return []
+    rate = source_fps if source_fps > 0 else 24.0
+    count = int(total / rate * target_fps)
+    count = min(max(count, MIN_VIDEO_FRAMES), MAX_VIDEO_FRAMES, total)
+    if count < 1:
+        return []
+    return [int(round(float(value))) for value in np.linspace(0, total - 1, count)]
+
+
+def timestamps(indices: list[int], source_fps: float) -> list[float]:
+    """Midpoint time of each temporal pair, in seconds."""
+    picked = _pad_indices(indices)
+    if not picked:
+        return []
+    rate = source_fps if source_fps > 0 else 24.0
+    stamps = [index / rate for index in picked]
+    return [
+        (stamps[index] + stamps[index + TEMPORAL - 1]) / 2
+        for index in range(0, len(stamps), TEMPORAL)
+    ]
+
+
+def video_size(frames: int, height: int, width: int) -> tuple[int, int]:
+    """Spatial size for one clip. The pixel budget covers every temporal slot."""
+    if frames < TEMPORAL:
+        message = "video has fewer frames than the temporal patch"
+        raise RuntimeError(message)
+    factor = FACTOR
+    if height < factor or width < factor:
+        scale = max(factor / height, factor / width)
+        height = int(height * scale)
+        width = int(width * scale)
+    if max(height, width) / min(height, width) > 200:
+        message = "video aspect ratio is too large"
+        raise RuntimeError(message)
+    h_bar = round(height / factor) * factor
+    w_bar = round(width / factor) * factor
+    t_bar = math.ceil(frames / TEMPORAL) * TEMPORAL
+    if t_bar * h_bar * w_bar > VIDEO_MAX_PIXELS:
+        beta = math.sqrt((t_bar * height * width) / VIDEO_MAX_PIXELS)
+        h_bar = max(factor, math.floor(height / beta / factor) * factor)
+        w_bar = max(factor, math.floor(width / beta / factor) * factor)
+    elif t_bar * h_bar * w_bar < VIDEO_MIN_PIXELS:
+        beta = math.sqrt(VIDEO_MIN_PIXELS / (t_bar * height * width))
+        h_bar = math.ceil(height * beta / factor) * factor
+        w_bar = math.ceil(width * beta / factor) * factor
+    return int(h_bar), int(w_bar)
+
+
+def _pad_indices(indices: list[int]) -> list[int]:
+    if not indices:
+        return []
+    picked = list(indices)
+    if len(picked) % TEMPORAL:
+        picked.extend([picked[-1]] * (TEMPORAL - len(picked) % TEMPORAL))
+    return picked
+
+
+def expand_video_ids(
+    ids: list[int],
+    clips: list[list[tuple[float, int]]],
+    video_id: int,
+    vision_start: int,
+    vision_end: int,
+    encode_text: Any,
+) -> tuple[list[int], list[int]]:
+    """Replace each video placeholder with one timestamped span per merged frame."""
+    out: list[int] = []
+    spans: list[int] = []
+    clip = 0
+    index = 0
+    while index < len(ids):
+        triple = index + 2 < len(ids) and ids[index : index + 3] == [vision_start, video_id, vision_end]
+        if not triple:
+            out.append(int(ids[index]))
+            index += 1
+            continue
+        if clip >= len(clips):
+            message = "the prompt has more video pads than videos"
+            raise RuntimeError(message)
+        for stamp, length in clips[clip]:
+            out.extend(int(token) for token in encode_text(f"<{stamp:.1f} seconds>"))
+            out.append(vision_start)
+            spans.append(len(out))
+            out.extend([video_id] * int(length))
+            out.append(vision_end)
+        clip += 1
+        index += 3
+    if clip != len(clips):
+        message = "the prompt has fewer video pads than videos"
+        raise RuntimeError(message)
+    return out, spans
+
+
 def _pack(rgb: np.ndarray) -> tuple[np.ndarray, int, int]:
-    height, width = _smart_size(int(rgb.shape[0]), int(rgb.shape[1]))
-    if rgb.shape[0] != height or rgb.shape[1] != width:
-        rgb = _resize(rgb, height, width)
-    values = (rgb.astype(np.float32) / np.float32(255.0) - np.float32(0.5)) / np.float32(0.5)
+    return _pack_frames([rgb, rgb])
+
+
+def _pack_frames(
+    frames: list[np.ndarray], size: tuple[int, int] | None = None
+) -> tuple[np.ndarray, int, int]:
+    if len(frames) != TEMPORAL:
+        message = "a temporal patch needs two frames"
+        raise RuntimeError(message)
+    if size is None:
+        height, width = _smart_size(int(frames[0].shape[0]), int(frames[0].shape[1]))
+    else:
+        height, width = size
+    stacked = []
+    for rgb in frames:
+        if rgb.shape[0] != height or rgb.shape[1] != width:
+            rgb = _resize(rgb, height, width)
+        stacked.append((rgb.astype(np.float32) / np.float32(255.0) - np.float32(0.5)) / np.float32(0.5))
     grid_h = height // PATCH
     grid_w = width // PATCH
-    frames = np.stack([values] * TEMPORAL, axis=0)
-    frames = frames.reshape(
+    block = np.stack(stacked, axis=0)
+    block = block.reshape(
         1, TEMPORAL, grid_h // MERGE, MERGE, PATCH, grid_w // MERGE, MERGE, PATCH, CHANNELS
     )
-    frames = frames.transpose(0, 2, 5, 3, 6, 8, 1, 4, 7)
-    return np.ascontiguousarray(frames.reshape(-1, PATCH_DIM), dtype=np.float32), grid_h, grid_w
+    block = block.transpose(0, 2, 5, 3, 6, 8, 1, 4, 7)
+    return np.ascontiguousarray(block.reshape(-1, PATCH_DIM), dtype=np.float32), grid_h, grid_w
+
+
+def _sample_frames(blob: bytes, fps: float) -> tuple[list[np.ndarray], float, list[int]]:
+    if shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None:
+        message = "video decode needs ffmpeg"
+        raise RuntimeError(message)
+    handle = tempfile.NamedTemporaryFile(delete=False, suffix=".mp4")
+    path = Path(handle.name)
+    try:
+        handle.write(blob)
+        handle.close()
+        width, height, source, total = _probe(path)
+        indices = sample_indices(total, source, fps)
+        if not indices:
+            message = "video decode returned no frames"
+            raise RuntimeError(message)
+        unique = list(dict.fromkeys(indices))
+        raw = _ffmpeg_frames(path, unique)
+    finally:
+        path.unlink(missing_ok=True)
+    frame = width * height * CHANNELS
+    if frame < 1 or len(raw) != frame * len(unique):
+        message = "video decode returned no frames"
+        raise RuntimeError(message)
+    decoded = [
+        np.frombuffer(raw[index * frame : (index + 1) * frame], dtype=np.uint8)
+        .reshape(height, width, CHANNELS)
+        .copy()
+        for index in range(len(unique))
+    ]
+    by_index = dict(zip(unique, decoded, strict=True))
+    return [by_index[index] for index in indices], source, indices
+
+
+def _probe(path: Path) -> tuple[int, int, float, int]:
+    result = subprocess.run(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=width,height,avg_frame_rate,nb_frames,duration",
+            "-of",
+            "json",
+            str(path),
+        ],
+        capture_output=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        message = "video probe failed"
+        raise RuntimeError(message)
+    payload = json.loads(result.stdout.decode("utf-8", "replace") or "{}")
+    streams = payload.get("streams") or []
+    if not streams:
+        message = "video has no picture stream"
+        raise RuntimeError(message)
+    stream = streams[0]
+    width = int(stream.get("width") or 0)
+    height = int(stream.get("height") or 0)
+    rate = str(stream.get("avg_frame_rate") or "0/1")
+    num, _, den = rate.partition("/")
+    source = float(num) / float(den or 1)
+    if width < 1 or height < 1:
+        message = "video has no picture stream"
+        raise RuntimeError(message)
+    source = source if source > 0 else 24.0
+    total = _frame_count(stream, source)
+    if total < 1:
+        message = "video decode returned no frames"
+        raise RuntimeError(message)
+    return width, height, source, total
+
+
+def _frame_count(stream: dict, source: float) -> int:
+    raw = stream.get("nb_frames")
+    if isinstance(raw, str) and raw.isdigit():
+        return int(raw)
+    try:
+        seconds = float(stream.get("duration") or 0)
+    except (TypeError, ValueError):
+        seconds = 0.0
+    if seconds > 0 and source > 0:
+        return max(1, int(round(seconds * source)))
+    return 0
+
+
+def _ffmpeg_frames(path: Path, indices: list[int]) -> bytes:
+    picked = "+".join(f"eq(n\\,{index})" for index in indices)
+    result = subprocess.run(
+        [
+            "ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-i",
+            str(path),
+            "-vf",
+            f"select={picked}",
+            "-fps_mode",
+            "vfr",
+            "-frames:v",
+            str(len(indices)),
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgb24",
+            "pipe:1",
+        ],
+        capture_output=True,
+        check=False,
+    )
+    if result.returncode != 0 or not result.stdout:
+        message = "video decode failed"
+        raise RuntimeError(message)
+    return result.stdout
 
 
 def _positions(table: np.ndarray, grid_h: int, grid_w: int) -> np.ndarray:
@@ -439,16 +759,48 @@ def image_bytes(part: dict) -> bytes | None:
     named = kind in {"image", "image_url", "input_image"}
     if not named and "image" not in part and "image_url" not in part:
         return None
-    raw = part.get("image_url", part.get("image"))
+    return _media_bytes(part, "image_url", "image", "image")
+
+
+def video_bytes(part: dict) -> tuple[bytes, float] | None:
+    """The clip in one content part, and the sample rate. None when the part is not video."""
+    kind = part.get("type")
+    named = kind in {"video", "video_url", "input_video"}
+    if not named and "video" not in part and "video_url" not in part:
+        return None
+    blob = _media_bytes(part, "video_url", "video", "video")
+    return blob, _video_fps(part)
+
+
+def _video_fps(part: dict) -> float:
+    raw = part.get("fps")
+    nested = part.get("video_url")
+    if raw is None and isinstance(nested, dict):
+        raw = nested.get("fps")
+    if raw is None:
+        return DEFAULT_FPS
+    try:
+        value = float(raw)
+    except (TypeError, ValueError) as exc:
+        message = "video fps is not a number"
+        raise RuntimeError(message) from exc
+    if value <= 0 or value > 30:
+        message = "video fps is out of range"
+        raise RuntimeError(message)
+    return value
+
+
+def _media_bytes(part: dict, primary: str, secondary: str, label: str) -> bytes:
+    raw = part.get(primary, part.get(secondary))
     if isinstance(raw, dict):
         raw = raw.get("url")
     if not isinstance(raw, str) or not raw:
-        message = "image part has no data"
+        message = f"{label} part has no data"
         raise RuntimeError(message)
     if raw.startswith("data:"):
         header, _, payload = raw.partition(",")
         if "base64" not in header:
-            message = "image data url is not base64"
+            message = f"{label} data url is not base64"
             raise RuntimeError(message)
         return base64.b64decode("".join(payload.split()), validate=True)
     return base64.b64decode(raw, validate=True)

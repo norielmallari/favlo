@@ -211,6 +211,8 @@ def _item_key(item: Any) -> tuple[Any, ...]:
         )
     if kind == "input_image":
         return ("image", _image_url(item), _detail(item))
+    if kind in ("input_video", "video_url"):
+        return ("video", _media_url(item, "video_url", "video"), str(item.get("fps") or ""))
     return ("item", str(kind or ""), _content_key(item.get("content")))
 
 
@@ -236,12 +238,19 @@ def _content_key(content: Any) -> tuple[Any, ...]:
         if kind in ("input_image", "image_url") or "image_url" in part or "image" in part:
             parts.append(("image", _image_url(part), _detail(part)))
             continue
+        if kind in ("input_video", "video_url", "video") or "video_url" in part:
+            parts.append(("video", _media_url(part, "video_url", "video"), str(part.get("fps") or "")))
+            continue
         parts.append(("part", str(kind or ""), str(part.get("text") or "")))
     return tuple(parts)
 
 
 def _image_url(item: dict[str, Any]) -> str:
-    raw = item.get("image_url", item.get("image", item.get("url")))
+    return _media_url(item, "image_url", "image")
+
+
+def _media_url(item: dict[str, Any], primary: str, secondary: str) -> str:
+    raw = item.get(primary, item.get(secondary, item.get("url")))
     if isinstance(raw, dict):
         raw = raw.get("url")
     if not isinstance(raw, str):

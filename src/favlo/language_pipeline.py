@@ -51,6 +51,18 @@ class LanguagePipeline(Pipeline):
         state: dict[str, Any],
     ) -> None:
         self.on_open(runtime, reply, selection)
+        if not self.has_vision() and _request_has_video(body):
+            reply.json(
+                400,
+                {
+                    "error": {
+                        "message": "this model does not accept video",
+                        "type": "invalid_request_error",
+                    }
+                },
+            )
+            self.on_finish(runtime, selection, complete=False)
+            return
         if not self.has_vision() and _request_has_image(body):
             reply.json(
                 400,
@@ -141,14 +153,23 @@ class LanguagePipeline(Pipeline):
         runtime._stop = None
 
 
+def _request_has_video(body: dict[str, Any]) -> bool:
+    """True when a Responses body carries a video."""
+    return _request_has_kind(body, {"input_video", "video_url", "video"}, "video_url")
+
+
 def _request_has_image(body: dict[str, Any]) -> bool:
     """True when a Responses body carries a still."""
+    return _request_has_kind(body, {"input_image", "image_url"}, "image_url")
+
+
+def _request_has_kind(body: dict[str, Any], types: set[str], field: str) -> bool:
     raw = body.get("input")
     items = raw if isinstance(raw, list) else ([] if raw is None else [raw])
     for item in items:
         if not isinstance(item, dict):
             continue
-        if item.get("type") == "input_image" or "image_url" in item:
+        if item.get("type") in types or field in item:
             return True
         content = item.get("content")
         if not isinstance(content, list):
@@ -156,6 +177,6 @@ def _request_has_image(body: dict[str, Any]) -> bool:
         for part in content:
             if not isinstance(part, dict):
                 continue
-            if part.get("type") in ("input_image", "image_url") or "image_url" in part:
+            if part.get("type") in types or field in part:
                 return True
     return False

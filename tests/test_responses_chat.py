@@ -161,3 +161,25 @@ def test_chat_prefix_fields_stay_on_the_responses_body() -> None:
     )
     assert translated["favlo:prefix_budget"] == 1
     assert translated["favlo:prefix_scratch"] == "file-agent-evict"
+
+
+def test_chat_video_becomes_an_input_video() -> None:
+    translated = chat_to_responses(
+        {
+            "model": "example-model",
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": "watch"},
+                        {"type": "video_url", "video_url": {"url": "data:video/mp4;base64,aaaa", "fps": 2}},
+                    ],
+                }
+            ],
+        }
+    )
+    messages, _saw = template_messages(translated)
+    part = messages[0]["content"][1]
+    assert part["type"] == "input_video"
+    assert part["video_url"] == "data:video/mp4;base64,aaaa"
+    assert part["fps"] == 2

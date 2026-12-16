@@ -9,7 +9,8 @@ streamed chat that keeps thinking on and must show the tool name, then argument
 fragments, after the think block. After that contract holds, the command
 posts two raw ``/v1/responses`` calls with thinking off, one streamed and one
 not. A stream error fails the run. The horse
-still is the first coding chat when ``--vision`` is set, not a separate check.
+still is the first coding chat when ``--vision`` is set, and the horse clip
+is that chat when ``--video`` is set. Neither is a separate check.
 
 The listener's chat object uses ``stop``, ``length``, and ``tool_calls``. It does
 not return ``content_filter``. Audio parts, file parts, logprobs, and ``n`` greater
@@ -333,6 +334,42 @@ def image_message(png: bytes) -> Any:
     from agent_framework import Message
 
     return Message("user", [QUESTION, image_content(png)])
+
+
+def video_content(blob: bytes) -> Any:
+    """One MP4 part. The framework client sends it as an ``input_video`` data URL."""
+    from agent_framework import Content
+
+    return Content.from_data(
+        data=blob,
+        media_type="video/mp4",
+        additional_properties={"fps": 8},
+    )
+
+
+def video_message(blob: bytes) -> Any:
+    """The question, then the clip. The question does not name the animal."""
+    from agent_framework import Message
+
+    return Message("user", [QUESTION, video_content(blob)])
+
+
+def video_problems(log: str) -> list[str]:
+    """A later request reuses the tower. Several pairs may encode before that cache."""
+    lines = log.splitlines()
+    patches = [index for index, line in enumerate(lines) if line.startswith("vision patches ")]
+    caches = [
+        index
+        for index, line in enumerate(lines)
+        if line.startswith("vision cache ") or line.startswith("vision cached ")
+    ]
+    problems: list[str] = []
+    if not caches:
+        problems.append("a later request did not reuse the vision tower")
+        return problems
+    if any(index > caches[0] for index in patches):
+        problems.append("the vision tower ran after a cached video")
+    return problems
 
 
 def image_floor(width: int, height: int) -> int:

@@ -23,6 +23,7 @@ from harness.coding.compliance import (
     raw_closed_problems,
     raw_reply_problems,
     reasoning_level_problems,
+    video_content,
     reasoning_problems,
     recall_problems,
     reply_problems,
@@ -205,6 +206,20 @@ def test_the_image_part_is_an_openai_data_url() -> None:
     assert part["type"] == "input_image"
     assert part["detail"] == "auto"
     assert part["image_url"].startswith("data:image/png;base64,")
+
+
+def test_the_video_part_is_an_input_video() -> None:
+    from favlo.chat_client import close_chat_client, open_chat_client
+
+    clip = video_content(b"\x00\x00\x00\x18ftyp")
+    client = open_chat_client("example-model", "http://127.0.0.1:8129/v1")
+    try:
+        part = client._prepare_content_for_openai("user", clip)
+    finally:
+        asyncio.run(close_chat_client(client))
+    assert part["type"] == "input_video"
+    assert part["fps"] == 8
+    assert part["video_url"].startswith("data:video/mp4;base64,")
 
 
 def test_chat_roles_and_tool_calls_match_the_completions_object() -> None:

@@ -288,6 +288,7 @@ def run_session(
     mtp: bool,
     mtp_depth: int = 3,
     vision: bytes | None = None,
+    video: bytes | None = None,
     store: bool = False,
     preserve_thinking: bool = False,
 ) -> tuple[list[str], list[str], list[dict[str, Any]]]:
@@ -306,6 +307,7 @@ def run_session(
                 mtp=mtp,
                 mtp_depth=mtp_depth,
                 vision=vision,
+                video=video,
                 store=store,
                 preserve_thinking=preserve_thinking,
                 problems=problems,
@@ -314,7 +316,11 @@ def run_session(
         from harness.turn_usage import usage_log
 
         text = ledger_log(usage_log(records))
-        if vision is not None:
+        if video is not None:
+            from harness.coding.compliance import video_problems
+
+            problems.extend(video_problems(text))
+        elif vision is not None:
             from harness.coding.compliance import vision_problems
 
             problems.extend(vision_problems(text))
@@ -332,6 +338,7 @@ async def _run(
     mtp: bool,
     mtp_depth: int,
     vision: bytes | None,
+    video: bytes | None,
     store: bool,
     preserve_thinking: bool,
     problems: list[str],
@@ -364,16 +371,16 @@ async def _run(
     )
     printer = TurnPrinter(sys.stdout)
     try:
-        chat = agent.create_session() if vision else None
-        if vision is not None and chat is not None:
-            await _describe(agent, client, vision, options, chat, printer, problems)
+        chat = agent.create_session() if vision or video else None
+        if chat is not None and (vision is not None or video is not None):
+            await _describe(agent, client, video or vision, options, chat, printer, problems, video=video is not None)
         stream = agent.run(PROMPT, stream=True, session=chat, options=options)
         async for update in stream:
             printer.take(update)
         await stream.get_final_response()
         printer.close()
-        if vision is not None and chat is not None:
-            await _describe(agent, client, vision, options, chat, printer, problems)
+        if chat is not None and (vision is not None or video is not None):
+            await _describe(agent, client, video or vision, options, chat, printer, problems, video=video is not None)
         if request.enable_thinking:
             problems.extend(reasoning_trace_problems(printer.reasoning_counts))
         recorded = getattr(client, "turn_usage", None)
@@ -417,25 +424,31 @@ def decode_ready(requests: list[RequestRate]) -> bool:
 async def _describe(
     agent: Any,
     client: Any,
-    png: bytes,
+    blob: bytes,
     options: dict[str, object],
     chat: Any,
     printer: TurnPrinter,
     problems: list[str],
+    *,
+    video: bool = False,
 ) -> None:
-    """One still chat. Tools stay off so the tower is not mixed with a tool call."""
+    """One still or clip chat. Tools stay off so the tower is not mixed with a tool call."""
     from harness.chat_agent import reply_parts
-    from harness.coding.compliance import ended, image_message, image_turn_problems
+    from harness.coding.compliance import ended, image_message, image_turn_problems, video_message
     from harness.image_attachment import png_size
 
     first = {**options, "tool_choice": {"mode": "none"}}
-    stream = await agent.run(image_message(png), stream=True, session=chat, options=first)
+    message = video_message(blob) if video else image_message(blob)
+    stream = await agent.run(message, stream=True, session=chat, options=first)
     async for update in stream:
         printer.take(update)
     response = await stream.get_final_response()
     printer.close()
     _reasoning, text = reply_parts(response)
-    width, height = png_size(png)
-    counted = getattr(client, "prompt_tokens", None)
-    problems.extend(image_turn_problems(text, counted, width, height))
+    if video:
+        problems.extend(image_turn_problems(text, None, 1, 1))
+    else:
+        width, height = png_size(blob)
+        counted = getattr(client, "prompt_tokens", None)
+        problems.extend(image_turn_problems(text, counted, width, height))
     problems.extend(ended(response, "stop"))

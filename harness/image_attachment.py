@@ -21,6 +21,7 @@ from harness.server import close_listener, open_listener
 HOST = "127.0.0.1"
 MODEL = "qwen38_27b"
 HORSE = Path("tests/assets") / "favlo-horse.png"
+HORSE_CLIP = Path("tests/assets") / "favlo-horse.mp4"
 QUESTION = "Describe the picture. Name the animal and what it is doing."
 _PATCH = 16
 _MERGE = 2

@@ -216,6 +216,29 @@ def test_has_vision_defaults_to_false_and_refuses_a_still() -> None:
     assert runtime._stop is None
 
 
+def test_has_vision_defaults_to_false_and_refuses_a_video() -> None:
+    class Pipe(LanguagePipeline):
+        def handle_responses(self, reply, runtime, body, selection, args, state) -> None:
+            del reply, runtime, body, selection, args, state
+            raise AssertionError("vision host work ran")
+
+        def main(self, argv):
+            del argv
+            return 0
+
+        def open_runtime(self, path, **kwargs):
+            del path, kwargs
+            raise RuntimeError("unused")
+
+    reply = _Reply()
+    runtime = SimpleNamespace(_stop=True)
+    body = {"input": [{"type": "input_video", "video_url": "data:video/mp4;base64,aaaa"}]}
+    Pipe().handle(reply, runtime, body, None, None, {})
+    assert reply.status == 400
+    assert reply.payload["error"]["message"] == "this model does not accept video"
+    assert runtime._stop is None
+
+
 def test_has_vision_lets_a_still_reach_the_pipeline() -> None:
     seen: list[dict] = []
 

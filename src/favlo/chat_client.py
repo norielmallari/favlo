@@ -142,6 +142,16 @@ def _chat_client_type() -> type:
             max_prompt_tokens: int | None = None
             prompt_tokens: int | None = None
 
+            def _prepare_content_for_openai(self, role: Any, content: Any, *, replays_local_storage: bool = False) -> dict[str, Any]:
+                media = str(getattr(content, "media_type", None) or "")
+                if getattr(content, "type", None) in {"data", "uri"} and media.startswith("video/"):
+                    props = getattr(content, "additional_properties", None) or {}
+                    fps = props.get("fps", 2)
+                    return {"type": "input_video", "video_url": content.uri, "fps": fps}
+                return super()._prepare_content_for_openai(
+                    role, content, replays_local_storage=replays_local_storage
+                )
+
             def _parse_usage_from_openai(self, usage: Any) -> Any:
                 if _usage_int(getattr(usage, "input_tokens", None)) is None and _usage_int(
                     getattr(usage, "prompt_tokens", None)

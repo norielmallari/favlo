@@ -150,6 +150,11 @@ def _is_image(part: dict) -> bool:
     return kind in {"image", "image_url", "input_image"} or "image" in part or "image_url" in part
 
 
+def _is_video(part: dict) -> bool:
+    kind = part.get("type")
+    return kind in {"video", "video_url", "input_video"} or "video_url" in part or "video" in part
+
+
 def _content_ids_from(chat: Chat, content) -> list[int]:
     if content is None:
         return []
@@ -164,6 +169,9 @@ def _content_ids_from(chat: Chat, content) -> list[int]:
             continue
         if _is_image(part):
             ids.extend(chat.piece("<|vision_start|><|image_pad|><|vision_end|>", True))
+            continue
+        if _is_video(part):
+            ids.extend(chat.piece("<|vision_start|><|video_pad|><|vision_end|>", True))
             continue
         if part.get("type") in {None, "text", "input_text", "output_text"}:
             ids.extend(chat.piece(str(part.get("text") or ""), False))

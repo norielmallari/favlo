@@ -29,7 +29,7 @@ from qwen4_35b_a3b.portable.context import CONTEXT_CAP
 from qwen4_35b_a3b.portable.prefix import Adapter
 from qwen4_35b_a3b.portable.progress import begin_decode, end_phase, note_decode
 from qwen4_35b_a3b.portable.stream import Live, growth, held_suffix, suppress_trace
-from qwen4_35b_a3b.portable.vision import image_bytes, install
+from qwen4_35b_a3b.portable.vision import image_bytes, install, video_bytes
 
 _STOP = {248044, 248046}
 
@@ -39,15 +39,26 @@ def run_turn(reply, runtime, body: dict, selection, args) -> None:
     effort = _effort(body, selection)
     preserve = _preserve(body, selection)
     chat = Chat(runtime.record.root)
-    messages, tools, images = _messages(body)
+    messages, tools, images, videos = _messages(body)
     search, note = web_search_context(body)
     if note:
         messages.append({"role": "user", "content": note})
     prompt = chat.encode(messages, tools, effort=str(effort), preserve_thinking=bool(preserve))
     engine = _engine(runtime)
     vision: dict[int, bytes] = {}
-    if images:
-        prompt, vision = install(engine, prompt, images, int(chat.ids["<|image_pad|>"]), console)
+    if images or videos:
+        prompt, vision = install(
+            engine,
+            prompt,
+            images,
+            int(chat.ids["<|image_pad|>"]),
+            console,
+            videos=videos,
+            video_id=int(chat.ids["<|video_pad|>"]),
+            vision_start=int(chat.ids["<|vision_start|>"]),
+            vision_end=int(chat.ids["<|vision_end|>"]),
+            encode_text=lambda text: chat.piece(text, False),
+        )
     tag = getattr(runtime, "kv_cache", None)
     store = PrefixStore(
         default_prefix_dir(),
@@ -233,15 +244,17 @@ def _engine(runtime) -> Engine:
     return engine
 
 
-def _messages(body: dict) -> tuple[list[dict], list[dict] | None, list[bytes]]:
+def _messages(body: dict) -> tuple[list[dict], list[dict] | None, list[bytes], list[tuple[bytes, float]]]:
     messages, _saw = template_messages(body)
     images: list[bytes] = []
+    videos: list[tuple[bytes, float]] = []
     for message in messages:
         if not message.get("reasoning") and message.get("reasoning_content"):
             message["reasoning"] = message["reasoning_content"]
         images.extend(_image_parts(message.get("content")))
+        videos.extend(_video_parts(message.get("content")))
     tools = function_tools(body.get("tools"))
-    return messages, tools or None, images
+    return messages, tools or None, images, videos
 
 
 def _tools_enabled(body: dict) -> bool:
@@ -253,6 +266,19 @@ def _tools_enabled(body: dict) -> bool:
         if mode == "none":
             return False
     return True
+
+
+def _video_parts(content) -> list[tuple[bytes, float]]:
+    if not isinstance(content, list):
+        return []
+    found: list[tuple[bytes, float]] = []
+    for part in content:
+        if not isinstance(part, dict):
+            continue
+        blob = video_bytes(part)
+        if blob is not None:
+            found.append(blob)
+    return found
 
 
 def _image_parts(content) -> list[bytes]:

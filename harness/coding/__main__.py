@@ -6,7 +6,9 @@ Sampling stays on the selected model id. ``--mtp``
 sends the draft flag. Omitted, that flag is off. The default matrix does not
 pass ``--mtp``. ``--mtp-depth`` is the draft
 length, three when omitted. ``--vision`` is off unless set. When it is set,
-the first chat is the horse still. A cached still is read from disk. A later
+the first chat is the horse still. ``--video`` is off unless set and is not
+part of the default matrix. When it is set, the first chat is the horse clip.
+A cached still or clip is read from disk. A later
 request must reuse that result.
 After the ledger, that same still is sent again.
 Each model call prints the reasoning and the reply as the tokens arrive, then
@@ -50,7 +52,7 @@ from harness.coding.loop import (
     scores_prefix,
 )
 from harness.file_session import format_request, format_summary, parse_requests, printed_requests
-from harness.image_attachment import HORSE
+from harness.image_attachment import HORSE, HORSE_CLIP
 from harness.turn_usage import usage_log
 
 _ROOT = Path(__file__).resolve().parents[2]
@@ -66,6 +68,11 @@ def argument_parser() -> argparse.ArgumentParser:
         "--vision",
         action="store_true",
         help="send the horse still as the first chat",
+    )
+    parser.add_argument(
+        "--video",
+        action="store_true",
+        help="send the horse clip as the first chat; not a matrix axis",
     )
     parser.add_argument("--thinking", choices=("on", "off"), default="on")
     parser.add_argument(
@@ -88,6 +95,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.mtp_depth < 1:
         parser.error("--mtp-depth must be a positive integer")
+    if args.vision and args.video:
+        parser.error("--vision and --video are separate cells")
     stem = args.model.partition(":")[0]
     from favlo.logs import artifacts_dir
 
@@ -105,6 +114,12 @@ def main(argv: list[str] | None = None) -> int:
             print(f"missing {HORSE.as_posix()}", flush=True)
             return 1
         vision = HORSE.read_bytes()
+    video: bytes | None = None
+    if args.video:
+        if not HORSE_CLIP.is_file():
+            print(f"missing {HORSE_CLIP.as_posix()}", flush=True)
+            return 1
+        video = HORSE_CLIP.read_bytes()
     server = Server(args.max_memory, pipeline=stem)
     records: list[dict[str, object]] = []
     try:
@@ -120,8 +135,9 @@ def main(argv: list[str] | None = None) -> int:
                 return 1
             listed = coding
         vision_flag = "on" if args.vision else "off"
+        video_flag = "on" if args.video else "off"
         store = args.store == "on"
-        if vision is not None:
+        if vision is not None or video is not None:
             from favlo.smoke_lock import unload_model
 
             unload_model()
@@ -129,7 +145,7 @@ def main(argv: list[str] | None = None) -> int:
         reset_coding_prefix()
         print(
             f"kv {listed_kv(server.port, listed)} mtp {args.mtp} depth {args.mtp_depth} "
-            f"thinking {args.thinking} vision {vision_flag} store {args.store} "
+            f"thinking {args.thinking} vision {vision_flag} video {video_flag} store {args.store} "
             f"preserve {args.preserve_thinking}",
             flush=True,
         )
@@ -141,6 +157,7 @@ def main(argv: list[str] | None = None) -> int:
             mtp=args.mtp == "on",
             mtp_depth=args.mtp_depth,
             vision=vision,
+            video=video,
             store=store,
             preserve_thinking=preserve,
         )

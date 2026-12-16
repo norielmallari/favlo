@@ -869,6 +869,15 @@ def _content_parts(content: Any) -> Any:
             url = image.get("url") if isinstance(image, dict) else image
             parts.append({"type": "input_image", "image_url": url, "detail": "auto"})
             continue
+        if part.get("type") in {"video_url", "video"} or "video_url" in part:
+            video = part.get("video_url", part.get("video"))
+            url = video.get("url") if isinstance(video, dict) else video
+            fps = video.get("fps") if isinstance(video, dict) else part.get("fps")
+            shaped: dict[str, Any] = {"type": "input_video", "video_url": url}
+            if fps is not None:
+                shaped["fps"] = fps
+            parts.append(shaped)
+            continue
         if part.get("type") == "text":
             parts.append({"type": "input_text", "text": part.get("text") or ""})
             continue
@@ -976,6 +985,14 @@ def _message_item(item: dict[str, Any]) -> dict[str, Any]:
             elif part.get("type") == "input_image":
                 url = part.get("image_url") or part.get("url")
                 parts.append({"type": "image_url", "image_url": {"url": url, "detail": part.get("detail") or "auto"}})
+            elif part.get("type") == "input_video" or "video_url" in part:
+                url = part.get("video_url") or part.get("url")
+                if isinstance(url, dict):
+                    url = url.get("url")
+                shaped: dict[str, Any] = {"type": "input_video", "video_url": url}
+                if part.get("fps") is not None:
+                    shaped["fps"] = part["fps"]
+                parts.append(shaped)
             elif part.get("type") == "text" or "image_url" in part:
                 parts.append(part)
         return {"role": role, "content": parts or ""}

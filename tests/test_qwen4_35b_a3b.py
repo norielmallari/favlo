@@ -756,3 +756,44 @@ def test_finished_record_with_a_different_budget_is_kept(tmp_path: Path) -> None
     with pytest.raises(RuntimeError, match="does not match"):
         quantize(source, output, expert_fp8=50, alias=None, root=tmp_path)
     assert (output / "resident.bin").read_bytes() == sentinel
+
+
+def test_video_pairs_and_timestamps_follow_the_temporal_patch() -> None:
+    from qwen4_35b_a3b.portable.vision import (
+        expand_video_ids,
+        pair_frames,
+        sample_indices,
+        timestamps,
+        video_size,
+    )
+
+    frames = [np.full((2, 2, 3), index, np.uint8) for index in range(3)]
+    pairs = pair_frames(frames)
+    assert len(pairs) == 2
+    assert np.array_equal(pairs[1][0], pairs[1][1])
+    indices = sample_indices(9, 24.0, 8.0)
+    assert indices == [0, 3, 5, 8]
+    assert sample_indices(9, 24.0, 2.0) == indices
+    assert timestamps(indices, 24.0) == pytest.approx([0.0625, 6.5 / 24])
+    assert video_size(4, 480, 832) == (480, 832)
+    ids, spans = expand_video_ids(
+        [9, 2, 3, 4],
+        [[(1.0, 2)]],
+        video_id=2,
+        vision_start=9,
+        vision_end=3,
+        encode_text=lambda text: [7, 7] if text == "<1.0 seconds>" else [],
+    )
+    assert spans == [3]
+    assert ids == [7, 7, 9, 2, 2, 3, 4]
+    from pathlib import Path
+
+    from qwen4_35b_a3b.portable.vision import _sample_frames
+
+    blob = (Path(__file__).resolve().parents[1] / "tests" / "assets" / "favlo-horse.mp4").read_bytes()
+
+    sampled, source, picked = _sample_frames(blob, 8.0)
+    assert source == 24.0
+    assert picked == indices
+    assert len(sampled) == 4
+    assert sampled[0].shape == (480, 832, 3)
