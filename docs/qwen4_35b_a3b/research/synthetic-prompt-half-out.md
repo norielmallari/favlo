@@ -82,3 +82,14 @@ The next token's first layer is encoded from the device id while the draw is sti
 | 10000 | 1299.91 tok/s (10000 tok in 7.69 s) | 44.62 tok/s (128 tok in 2.87 s) | 959.09 tok/s (10128 tok in 10.56 s) |
 
 A search the same day for Qwen4-35B-A3B prefill and decode on an M5 Pro with 48 GB, in the band of about 40–50 tok/s decode and about 1300–1600 tok/s prefill, did not find this four-length table. Queries: "Qwen4-35B-A3B M5 Pro 48GB tok/s decode prefill", and "Qwen4-35B-A3B M5 Pro 48 GB 40 to 50 tok/s decode". The same-hardware hits were 4-bit runs, including about 1490 tok/s prefill and 96.5 tok/s decode at 1k and about 2482 tok/s prefill and 77.1 tok/s decode at 4k on oMLX, and about 1313 tok/s prefill and 65.8 tok/s decode at 4k on another oMLX row.
+
+The one-token fp8 expert product reads four codes through the lookup. The same pack, `half` keys and values, and MTP off were measured again on 17 December 2026. Nonce `ec6da2bf`.
+
+| Length | Prefill | Decode | End to end |
+|---|---|---|---|
+| 512 | 1317.73 tok/s (512 tok in 0.39 s) | 44.81 tok/s (128 tok in 2.86 s) | 196.92 tok/s (640 tok in 3.25 s) |
+| 1024 | 1584.01 tok/s (1024 tok in 0.65 s) | 47.40 tok/s (128 tok in 2.70 s) | 343.88 tok/s (1152 tok in 3.35 s) |
+| 4096 | 1611.18 tok/s (4096 tok in 2.54 s) | 46.72 tok/s (128 tok in 2.74 s) | 800.00 tok/s (4224 tok in 5.28 s) |
+| 10000 | 1355.44 tok/s (10000 tok in 7.38 s) | 46.88 tok/s (128 tok in 2.73 s) | 1001.78 tok/s (10128 tok in 10.11 s) |
+
+A search the same day for Qwen4-35B-A3B on an M5 Pro with 48 GB, prefill around 1300–1600 tok/s and decode around 45–48 tok/s, did not find this four-length table. Queries: "Qwen4-35B-A3B M5 Pro 48GB tok/s prefill decode", and "Qwen4-35B-A3B M5 Pro 48 GB 40 to 50 tok/s decode". The overlaps were other quants, including about 1643 tok/s prefill and 80.8 tok/s decode at 1k on oMLX oQ4e with MTP, about 1794 tok/s prefill and 98.5 tok/s decode at 1k and about 2698 tok/s prefill and 95.7 tok/s decode at 4k on 4-bit oMLX, about 1554 tok/s prefill and 64.2 tok/s decode at 512 on 4-bit MLX with 64 GB, and about 2540 tok/s prefill at 2k and about 150 tok/s coding decode on Splash UD-Q4_K_M.
