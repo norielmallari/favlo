@@ -71,3 +71,14 @@ Decode commits every layer, and that layer stays on one encoder. The same pack, 
 | 10000 | 1357.39 tok/s (10000 tok in 7.37 s) | 44.47 tok/s (128 tok in 2.88 s) | 988.10 tok/s (10128 tok in 10.25 s) |
 
 A search the same day for 1367.49, 1590.05, 1616.67, and 1357.39, and for 45.35, 45.89, 45.99, and 44.47, did not find this four-length table. The overlaps were other machines and other quants, including about 44–45 tok/s decode on a 24 GB M5 with MTP on.
+
+The next token's first layer is encoded from the device id while the draw is still running, and the host commits that layer before detokenizing when the turn will apply the token. The same pack, `half` keys and values, and MTP off were measured again on 16 December 2026. Nonce `061df14a`.
+
+| Length | Prefill | Decode | End to end |
+|---|---|---|---|
+| 512 | 1366.49 tok/s (512 tok in 0.37 s) | 45.88 tok/s (128 tok in 2.79 s) | 202.53 tok/s (640 tok in 3.16 s) |
+| 1024 | 1597.20 tok/s (1024 tok in 0.64 s) | 46.42 tok/s (128 tok in 2.76 s) | 338.82 tok/s (1152 tok in 3.40 s) |
+| 4096 | 1541.38 tok/s (4096 tok in 2.66 s) | 41.24 tok/s (128 tok in 3.10 s) | 733.33 tok/s (4224 tok in 5.76 s) |
+| 10000 | 1299.91 tok/s (10000 tok in 7.69 s) | 44.62 tok/s (128 tok in 2.87 s) | 959.09 tok/s (10128 tok in 10.56 s) |
+
+A search the same day for Qwen4-35B-A3B prefill and decode on an M5 Pro with 48 GB, in the band of about 40–50 tok/s decode and about 1300–1600 tok/s prefill, did not find this four-length table. Queries: "Qwen4-35B-A3B M5 Pro 48GB tok/s decode prefill", and "Qwen4-35B-A3B M5 Pro 48 GB 40 to 50 tok/s decode". The same-hardware hits were 4-bit runs, including about 1490 tok/s prefill and 96.5 tok/s decode at 1k and about 2482 tok/s prefill and 77.1 tok/s decode at 4k on oMLX, and about 1313 tok/s prefill and 65.8 tok/s decode at 4k on another oMLX row.

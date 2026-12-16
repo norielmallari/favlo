@@ -123,12 +123,15 @@ def run_turn(reply, runtime, body: dict, selection, args) -> None:
     tries = 0
     disconnected = False
     try:
-        token = next(iter(_STOP)) if limit < 1 else engine.first(sampler)
+        token = next(iter(_STOP)) if limit < 1 else engine.first(sampler, follow=fill and limit > 1)
         draft = list(engine.drafts) if use_mtp else []
         tries = 1 if use_mtp and limit >= 1 else 0
         while (fill or token not in _STOP) and len(produced) < limit:
             produced.append(token)
             note_decode(console, decode_row, len(produced))
+            room = len(produced) < limit
+            if room and fill:
+                engine.begin_staged()
             decoded = chat.decode(produced)
             if decoded.endswith("\ufffd"):
                 decoded = decoded[:-1]
@@ -143,11 +146,11 @@ def run_turn(reply, runtime, body: dict, selection, args) -> None:
             shown = safe
             if not fill and _hit_stop(decoded, stops):
                 break
-            if len(produced) >= limit:
+            if not room:
                 capped = hit_cap
                 break
             _arm_trace(sampler, chat, thinking, shown, len(produced))
-            token = engine.decode(token, sampler)
+            token = engine.decode(token, sampler, follow=fill and len(produced) + 1 < limit)
             if draft and token == draft[0]:
                 accepts += 1
             if use_mtp and (fill or token not in _STOP) and len(produced) < limit:
@@ -158,6 +161,7 @@ def run_turn(reply, runtime, body: dict, selection, args) -> None:
     finally:
         decode_seconds = max(time.perf_counter() - started, 1e-3)
         end_phase(console, decode_row, format_rate("decode", len(produced), decode_seconds))
+        engine.finish_turn()
     if disconnected:
         return
     if console is not None and use_mtp:

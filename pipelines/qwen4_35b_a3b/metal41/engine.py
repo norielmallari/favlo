@@ -108,6 +108,11 @@ class Engine:
         self.pipe_hold: list = []
         self.live: list = []
         self.piped = False
+        self.layer0_hold: list = []
+        self.finish_hold: list = []
+        self.resume_at: int | None = None
+        self.queued_token: int | None = None
+        self._ngram_job = None
         self.sample_at = 0
         self.hash = record.manifest.get("hash") or {}
         self.vision_rows: dict[int, bytes] = {}
@@ -217,34 +222,98 @@ class Engine:
                 message = f"command status {status} {error}"
                 raise RuntimeError(message)
 
-    def decode(self, token: int, sampler: dict) -> int:
+    def decode(self, token: int, sampler: dict, follow: bool = False) -> int:
         self._count(token)
+        if self.resume_at is not None:
+            if int(token) != int(self.queued_token):
+                if self.command is None:
+                    message = "staged token was already applied"
+                    raise RuntimeError(message)
+                self._drop_uncommitted()
+            else:
+                return self._resume(sampler, follow)
         if not self.piped:
-            self._forward(token, sampler)
-            return self._picked()
+            self._forward(token, sampler, follow)
+            return int(self.queued_token)
         self._begin()
         self.encoder.waitForFence_(self.pipe_fence)
         self.held.append(self.pipe_fence)
         self._encode_sample(sampler)
         return self._queue_next()
 
-    def first(self, sampler: dict) -> int:
+    def first(self, sampler: dict, follow: bool = False) -> int:
         """Sample the first token. It stays out of the cache until ``decode``."""
         self._abandon_pipe()
         self._begin()
         self.sample_at = self.kv_len
         self._encode_sample(sampler)
-        self._draft_after_sample(self.kv_len)
-        self._finish()
+        if int(self.mtp_depth or 0) > 0:
+            self._draft_after_sample(self.kv_len)
+            self._finish()
+            self._take_drafts()
+            self._release(self.live)
+            return self._picked()
+        self._stage_next(self.kv_len)
         self._take_drafts()
+        if follow and self.resume_at is not None:
+            self.tokens.append(int(self.queued_token))
+            self._start_ngram()
+        self.finish_hold = self.live
+        self.live = []
+        return int(self.queued_token)
+
+    def begin_staged(self) -> None:
+        """Commit the next token's first layer. The host gap overlaps that layer."""
+        if self.command is None or self.resume_at is None:
+            return
+        self._release(self.layer0_hold)
+        weights.handoff(self.encoder, self.command)
+        self.encoder.endEncoding()
+        command = self.command
+        held = self.held
+        self.command = None
+        self.encoder = None
+        self.held = []
+        command.commit()
+        self.layer0_hold.append((command, held))
+
+    def finish_turn(self) -> None:
+        """Drop an uncommitted draw and retire the buffers the turn left in flight."""
+        self._drop_uncommitted()
+        self._join_ngram()
+        self._release(self.layer0_hold)
+        self._release(self.finish_hold)
         self._release(self.live)
-        return self._picked()
+        self.queued_token = None
+
+    def _drop_uncommitted(self) -> None:
+        if self.resume_at is None or self.command is None:
+            self.resume_at = None
+            return
+        self.encoder.endEncoding()
+        weights.retire(self.command)
+        self.command = None
+        self.encoder = None
+        self.held = []
+        self.resume_at = None
+
+    def _join_ngram(self) -> None:
+        job = self._ngram_job
+        if job is None:
+            return
+        job[0].join()
+        self._ngram_job = None
 
     def _abandon_pipe(self) -> None:
         self.pipe_fence = None
         self.piped = False
+        self._drop_uncommitted()
+        self._join_ngram()
         self._release(self.pipe_hold)
+        self._release(self.layer0_hold)
+        self._release(self.finish_hold)
         self._release(self.live)
+        self.queued_token = None
 
     def _begin(self) -> None:
         self.command, self.encoder = self.lib.encode()
@@ -277,19 +346,105 @@ class Engine:
         self.held = []
         self.command, self.encoder = self.lib.encode()
 
-    def _forward(self, token: int, sampler: dict) -> None:
+    def _forward(self, token: int, sampler: dict, follow: bool) -> None:
         with objc.autorelease_pool():
-            self._forward_token(token, sampler)
+            self._forward_token(token, sampler, follow)
 
-    def _forward_token(self, token: int, sampler: dict) -> None:
+    def _forward_token(self, token: int, sampler: dict, follow: bool) -> None:
         self._run_token(token)
         self._encode_sample(sampler)
-        self._draft_after_sample(self.kv_len + 1)
-        self._finish()
+        if int(self.mtp_depth or 0) > 0:
+            self._draft_after_sample(self.kv_len + 1)
+            self._finish()
+            self._take_drafts()
+            self._release(self.live)
+            self.past = [self.past[-1], int(token)]
+            self.kv_len += 1
+            self.resume_at = None
+            self.queued_token = self._picked()
+            return
+        self._stage_next(self.kv_len + 1)
         self._take_drafts()
-        self._release(self.live)
+        self._finish_book(int(token), follow)
+
+    def _resume(self, sampler: dict, follow: bool) -> int:
+        current = int(self.queued_token)
+        self.begin_staged()
+        self._release(self.finish_hold)
+        if self._ngram_job is None:
+            if not self.tokens or self.tokens[-1] != current:
+                self.tokens.append(current)
+            self._start_ngram()
+        self._begin()
+        self.sample_at = self.kv_len
+        for layer in range(int(self.resume_at), _LAYERS):
+            self._layer(layer)
+        self._head()
+        self._encode_sample(sampler)
+        self._stage_next(self.kv_len + 1)
+        self._take_drafts()
+        self._finish_book(current, follow)
+        return int(self.queued_token)
+
+    def _stage_next(self, pos: int) -> None:
+        """Encode the next token's first layer from the device id, and leave it uncommitted.
+
+        The host commits that layer only when it will apply the id, and it does
+        so before detokenizing, so the gap overlaps the GPU. A draw the host may
+        reject stays uncommitted and out of the cache.
+        """
+        if pos + 1 > self.ctx:
+            self.ensure(pos + 1)
+        self._copy_u32(self.picked, self.token_id, 1)
+        weights.handoff(self.encoder, self.command)
+        self.encoder.endEncoding()
+        sample = self.command
+        held = self.held
+        self.command = None
+        self.encoder = None
+        self.held = []
+        sample.commit()
+        self.live.append((sample, held))
+        if self.vision_rows.get(pos) is not None:
+            sample.waitUntilCompleted()
+            self._raise_unless_done(sample)
+            self.queued_token = self._picked()
+            self.resume_at = None
+            return
+        self._begin()
+        saved = self.kv_len
+        self.kv_len = pos
+        self._embed_from(self.token_id)
+        self._threads("copy_f16", (self.half, self.streams), _HIDDEN)
+        for branch in range(1, 4):
+            self._threads(
+                "copy_f16",
+                ((self.half, 0), (self.streams, branch * _HIDDEN * 2)),
+                _HIDDEN,
+            )
+        self._layer(0, commit=False)
+        self.kv_len = saved
+        self.resume_at = 1
+        sample.waitUntilCompleted()
+        self._raise_unless_done(sample)
+        self.queued_token = self._picked()
+
+    def _finish_book(self, token: int, follow: bool) -> None:
         self.past = [self.past[-1], int(token)]
         self.kv_len += 1
+        if self.finish_hold:
+            self._release(self.finish_hold)
+        self.finish_hold = self.live
+        self.live = []
+        if follow and self.resume_at is not None:
+            self.tokens.append(int(self.queued_token))
+            self._start_ngram()
+
+    def _raise_unless_done(self, command) -> None:
+        status = int(command.status())
+        if status != 4:
+            message = f"command status {status} {command.error()}"
+            raise RuntimeError(message)
 
     def _queue_next(self) -> int:
         """Commit the sample, queue the next token's first layer, then finish it."""
@@ -488,7 +643,7 @@ class Engine:
         encoder.setBytes_length_atIndex_(factor, 4, 2)
         encoder.dispatchThreads_threadsPerThreadgroup_(_size(_HIDDEN), _size(256))
 
-    def _layer(self, layer: int) -> None:
+    def _layer(self, layer: int, *, commit: bool = True) -> None:
         if os.environ.get("QWEN4_TRACE"):
             print("layer", layer, flush=True)
         prefix = f"model.language_model.layers.{layer}."
@@ -503,7 +658,8 @@ class Engine:
         mixed = self._read(prefix + "mlp_hyper_connection.")
         mixed = self._moe(prefix, layer, mixed)
         self._write(prefix + "mlp_hyper_connection.", mixed)
-        self._kick()
+        if commit:
+            self._kick()
 
     def _linear(self, source, name: str):
         handle, offset, shape = self.weight(name)
