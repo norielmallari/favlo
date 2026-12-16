@@ -18,10 +18,8 @@ A span past the hit reads ``~/.favlo/vision-cache/qwen35_4b/`` and logs
 from __future__ import annotations
 
 import base64
-import ctypes
 import hashlib
 import ipaddress
-import os
 import socket
 import urllib.error
 import urllib.parse
@@ -63,7 +61,6 @@ EPS = 1e-6
 THETA = 10000.0
 _EMPTY = np.uint32(0xFFFFFFFF)
 _PIPELINE = "qwen35_4b"
-_GDIPLUS = None
 
 
 def smart_size(
@@ -103,9 +100,9 @@ def merged_grid(
     max_pixels: int = MAX_PIXELS,
 ) -> tuple[int, int]:
     """Merged height and width for one still. This does not run the tower."""
-    if rgb.ndim != 3 or rgb.shape[2] != 3:
-        message = f"image is {getattr(rgb, 'shape', None)}"
-        raise RuntimeError(message)
+    from favlo.still import as_rgb
+
+    rgb = as_rgb(rgb)
     height, width = smart_size(
         int(rgb.shape[0]),
         int(rgb.shape[1]),
@@ -127,9 +124,9 @@ def pack_image(
     max_pixels: int = MAX_PIXELS,
 ) -> tuple[np.ndarray, int, int]:
     """Normalized patches ``[count, 1536]`` and the patch grid."""
-    if rgb.ndim != 3 or rgb.shape[2] != 3 or rgb.dtype != np.uint8:
-        message = f"image is {rgb.shape} {rgb.dtype}"
-        raise RuntimeError(message)
+    from favlo.still import as_rgb
+
+    rgb = as_rgb(rgb)
     height, width = smart_size(
         int(rgb.shape[0]),
         int(rgb.shape[1]),
@@ -292,7 +289,9 @@ def prepare_prompt(runtime: Any, messages: list[dict[str, Any]], ids: list[int])
     lengths: list[int] = []
     grids: list[tuple[int, int]] = []
     for blob, low, high in blobs:
-        merged_h, merged_w = merged_grid(_decode_bitmap(blob), min_pixels=low, max_pixels=high)
+        from favlo.still import decode_still
+
+        merged_h, merged_w = merged_grid(decode_still(blob), min_pixels=low, max_pixels=high)
         lengths.append(merged_h * merged_w)
         grids.append((merged_h, merged_w))
     runtime._image_token = IMAGE_TOKEN
@@ -360,8 +359,10 @@ def embed_image(
     max_pixels: int = MAX_PIXELS,
 ) -> tuple[np.ndarray, int, int]:
     """Merged rows ``[tokens, 2560]`` and the patch grid for one still image."""
+    from favlo.still import decode_still
+
     pixels, grid_h, grid_w = pack_image(
-        _decode_bitmap(blob), min_pixels=min_pixels, max_pixels=max_pixels
+        decode_still(blob), min_pixels=min_pixels, max_pixels=max_pixels
     )
     patches = int(pixels.shape[0])
     if patches % (MERGE * MERGE) != 0:
@@ -769,141 +770,6 @@ class _PublicRedirect(urllib.request.HTTPRedirectHandler):
     ) -> urllib.request.Request | None:
         _check_url(newurl)
         return super().redirect_request(req, fp, code, msg, headers, newurl)
-
-
-def _decode_bitmap(blob: bytes) -> np.ndarray:
-    if os.name != "nt":
-        message = "image decode is a Windows bitmap"
-        raise RuntimeError(message)
-    if not blob:
-        message = "image format is unsupported"
-        raise RuntimeError(message)
-    _gdiplus()
-    gdi = ctypes.WinDLL("gdiplus")
-    ole = ctypes.WinDLL("ole32")
-    kernel = ctypes.WinDLL("kernel32")
-    kernel.GlobalAlloc.restype = ctypes.c_void_p
-    kernel.GlobalLock.restype = ctypes.c_void_p
-    kernel.GlobalAlloc.argtypes = [ctypes.c_uint, ctypes.c_size_t]
-    kernel.GlobalLock.argtypes = [ctypes.c_void_p]
-    kernel.GlobalUnlock.argtypes = [ctypes.c_void_p]
-    kernel.GlobalFree.argtypes = [ctypes.c_void_p]
-    ole.CreateStreamOnHGlobal.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)]
-    ole.CreateStreamOnHGlobal.restype = ctypes.c_long
-    gdi.GdipCreateBitmapFromStream.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
-    gdi.GdipCreateBitmapFromStream.restype = ctypes.c_int
-    gdi.GdipGetImageWidth.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint)]
-    gdi.GdipGetImageHeight.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint)]
-    gdi.GdipDisposeImage.argtypes = [ctypes.c_void_p]
-    gdi.GdipDisposeImage.restype = ctypes.c_int
-    moveable = 0x0002
-    handle = kernel.GlobalAlloc(moveable, len(blob))
-    if not handle:
-        message = "image format is unsupported"
-        raise RuntimeError(message)
-    locked = kernel.GlobalLock(handle)
-    ctypes.memmove(locked, blob, len(blob))
-    kernel.GlobalUnlock(handle)
-    stream = ctypes.c_void_p()
-    if ole.CreateStreamOnHGlobal(handle, True, ctypes.byref(stream)) != 0 or not stream:
-        kernel.GlobalFree(handle)
-        message = "image format is unsupported"
-        raise RuntimeError(message)
-    bitmap = ctypes.c_void_p()
-    try:
-        if gdi.GdipCreateBitmapFromStream(stream, ctypes.byref(bitmap)) != 0 or not bitmap:
-            message = "image format is unsupported"
-            raise RuntimeError(message)
-        width = ctypes.c_uint()
-        height = ctypes.c_uint()
-        gdi.GdipGetImageWidth(bitmap, ctypes.byref(width))
-        gdi.GdipGetImageHeight(bitmap, ctypes.byref(height))
-        wide = int(width.value)
-        high = int(height.value)
-        if wide < 1 or high < 1:
-            message = "image format is unsupported"
-            raise RuntimeError(message)
-        stride = ((wide * 3 + 3) // 4) * 4
-        raw = (ctypes.c_ubyte * (stride * high))()
-
-        class _Rect(ctypes.Structure):
-            _fields_ = (
-                ("X", ctypes.c_int),
-                ("Y", ctypes.c_int),
-                ("Width", ctypes.c_int),
-                ("Height", ctypes.c_int),
-            )
-
-        class _Data(ctypes.Structure):
-            _fields_ = (
-                ("Width", ctypes.c_uint),
-                ("Height", ctypes.c_uint),
-                ("Stride", ctypes.c_int),
-                ("PixelFormat", ctypes.c_int),
-                ("Scan0", ctypes.c_void_p),
-                ("Reserved", ctypes.c_size_t),
-            )
-
-        data = _Data()
-        rect = _Rect(0, 0, wide, high)
-        pixel = 0x00021808
-        gdi.GdipBitmapLockBits.argtypes = [
-            ctypes.c_void_p,
-            ctypes.POINTER(_Rect),
-            ctypes.c_uint,
-            ctypes.c_int,
-            ctypes.POINTER(_Data),
-        ]
-        gdi.GdipBitmapLockBits.restype = ctypes.c_int
-        gdi.GdipBitmapUnlockBits.argtypes = [ctypes.c_void_p, ctypes.POINTER(_Data)]
-        gdi.GdipBitmapUnlockBits.restype = ctypes.c_int
-        if gdi.GdipBitmapLockBits(bitmap, ctypes.byref(rect), 1, pixel, ctypes.byref(data)) != 0:
-            message = "image format is unsupported"
-            raise RuntimeError(message)
-        try:
-            ctypes.memmove(raw, data.Scan0, abs(int(data.Stride)) * high)
-            step = int(data.Stride)
-        finally:
-            gdi.GdipBitmapUnlockBits(bitmap, ctypes.byref(data))
-        view = np.frombuffer(raw, dtype=np.uint8).reshape(high, abs(step))
-        if step < 0:
-            view = view[::-1]
-        rgb = np.ascontiguousarray(view[:, : wide * 3].reshape(high, wide, 3)[:, :, ::-1])
-        return rgb
-    finally:
-        if bitmap:
-            gdi.GdipDisposeImage(bitmap)
-        _release(stream)
-
-
-def _gdiplus() -> None:
-    global _GDIPLUS
-    if _GDIPLUS is not None:
-        return
-    token = ctypes.c_ulong()
-
-    class _Input(ctypes.Structure):
-        _fields_ = (
-            ("GdiplusVersion", ctypes.c_uint32),
-            ("DebugEventCallback", ctypes.c_void_p),
-            ("SuppressBackgroundThread", ctypes.c_int),
-            ("SuppressExternalCodecs", ctypes.c_int),
-        )
-
-    status = ctypes.WinDLL("gdiplus").GdiplusStartup(ctypes.byref(token), ctypes.byref(_Input(1, None, 0, 0)), None)
-    if status != 0:
-        message = "image format is unsupported"
-        raise RuntimeError(message)
-    _GDIPLUS = int(token.value)
-
-
-def _release(unknown: ctypes.c_void_p) -> None:
-    table = ctypes.cast(unknown, ctypes.POINTER(ctypes.c_void_p))
-    function = ctypes.cast(
-        ctypes.cast(table[0], ctypes.POINTER(ctypes.c_void_p))[2],
-        ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p),
-    )
-    function(unknown)
 
 
 def _merge_ids(grid_h: int, grid_w: int) -> tuple[np.ndarray, np.ndarray]:

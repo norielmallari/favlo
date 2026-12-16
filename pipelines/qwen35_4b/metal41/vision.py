@@ -100,9 +100,9 @@ def merged_grid(
     max_pixels: int = MAX_PIXELS,
 ) -> tuple[int, int]:
     """Merged height and width for one still. This does not run the tower."""
-    if rgb.ndim != 3 or rgb.shape[2] != 3:
-        message = f"image is {getattr(rgb, 'shape', None)}"
-        raise RuntimeError(message)
+    from favlo.still import as_rgb
+
+    rgb = as_rgb(rgb)
     height, width = smart_size(
         int(rgb.shape[0]),
         int(rgb.shape[1]),
@@ -123,10 +123,10 @@ def pack_image(
     min_pixels: int = MIN_PIXELS,
     max_pixels: int = MAX_PIXELS,
 ) -> tuple[np.ndarray, int, int]:
-    """Normalized patches ``[count, 1536]`` and the patch grid."""
-    if rgb.ndim != 3 or rgb.shape[2] != 3 or rgb.dtype != np.uint8:
-        message = f"image is {rgb.shape} {rgb.dtype}"
-        raise RuntimeError(message)
+    """Normalized patches ``[count, 1536]`` and the patch grid. ``rgb`` is uint8 RGB or RGBA."""
+    from favlo.still import as_rgb
+
+    rgb = as_rgb(rgb)
     height, width = smart_size(
         int(rgb.shape[0]),
         int(rgb.shape[1]),
@@ -297,8 +297,10 @@ def prepare_prompt(runtime: Any, messages: list[dict[str, Any]], ids: list[int])
     lengths: list[int] = []
     grids: list[tuple[int, int]] = []
     for blob, low, high in blobs:
+        from favlo.still import decode_still
+
         merged_h, merged_w = merged_grid(
-            _decode_bitmap(blob), min_pixels=low, max_pixels=high
+            decode_still(blob), min_pixels=low, max_pixels=high
         )
         lengths.append(merged_h * merged_w)
         grids.append((merged_h, merged_w))
@@ -374,8 +376,10 @@ def embed_image(
     max_pixels: int = MAX_PIXELS,
 ) -> tuple[np.ndarray, int, int]:
     """Merged rows ``[tokens, 2560]`` and the patch grid for one still image."""
+    from favlo.still import decode_still
+
     pixels, grid_h, grid_w = pack_image(
-        _decode_bitmap(blob), min_pixels=min_pixels, max_pixels=max_pixels
+        decode_still(blob), min_pixels=min_pixels, max_pixels=max_pixels
     )
     patches = int(pixels.shape[0])
     if patches % (MERGE * MERGE) != 0:
@@ -905,35 +909,6 @@ class _PublicRedirect(urllib.request.HTTPRedirectHandler):
     ) -> urllib.request.Request | None:
         _check_url(newurl)
         return super().redirect_request(req, fp, code, msg, headers, newurl)
-
-
-def _decode_bitmap(blob: bytes) -> np.ndarray:
-    from AppKit import NSBitmapImageRep
-    from Foundation import NSData
-
-    data = NSData.dataWithBytes_length_(blob, len(blob))
-    rep = NSBitmapImageRep.imageRepWithData_(data)
-    if rep is None:
-        message = "image format is unsupported"
-        raise RuntimeError(message)
-    width = int(rep.pixelsWide())
-    height = int(rep.pixelsHigh())
-    channels = int(rep.bitsPerPixel()) // 8
-    row_bytes = int(rep.bytesPerRow())
-    if (
-        width < 1
-        or height < 1
-        or channels < 3
-        or int(rep.bitsPerSample()) != 8
-        or bool(rep.isPlanar())
-        or row_bytes < width * channels
-    ):
-        message = "image format is unsupported"
-        raise RuntimeError(message)
-    raw = np.frombuffer(rep.bitmapData(), dtype=np.uint8, count=row_bytes * height)
-    view = raw.reshape(height, row_bytes)[:, : width * channels]
-    rgb = view.reshape(height, width, channels)
-    return np.ascontiguousarray(rgb[:, :, :3])
 
 
 def _merge_ids(grid_h: int, grid_w: int) -> tuple[np.ndarray, np.ndarray]:

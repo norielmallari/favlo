@@ -730,7 +730,12 @@ def _attach_vision(
             noted(text)
 
     images = collect_images(messages, note=_vision_note)
-    pixels = [prepare_image(blob, min_pixels=low, max_pixels=high) for blob, low, high in images]
+    from favlo.still import decode_still
+
+    pixels = [
+        prepare_image(decode_still(blob), min_pixels=low, max_pixels=high)
+        for blob, low, high in images
+    ]
     log_prepared(runtime, pixels)
     runtime._vision_images = images
     runtime._vision_prepared = pixels

@@ -12,12 +12,11 @@ import pytest
 from AppKit import NSBitmapImageRep, NSColor, NSGIFFileType, NSJPEGFileType
 
 from qwen36_35b_a3b.portable.chat import encode_text
+from favlo.still import decode_still
 from qwen36_35b_a3b.metal41.vision import (
     MIN_PIXELS,
     _image_bytes,
     _pixel_bounds,
-    decode_image,
-    decode_png,
     bind_vision,
     expand_image_tokens,
     interpolate_positions,
@@ -65,7 +64,7 @@ def test_smart_size_uses_the_processor_edges() -> None:
 def test_png_roundtrip_and_red_pack() -> None:
     image = np.zeros((32, 32, 3), dtype=np.uint8)
     image[:, :, 0] = 255
-    assert np.array_equal(decode_png(_png(image)), image)
+    assert np.array_equal(decode_still(_png(image)), image)
     packed, grid_h, grid_w = pack_image(image, min_pixels=32 * 32, max_pixels=32 * 32)
     assert (grid_h, grid_w) == (2, 2)
     assert packed.shape == (4, 1536)
@@ -105,14 +104,14 @@ def test_chat_image_accepts_a_data_url_and_a_public_budget() -> None:
     gif = _bitmap(NSGIFFileType)
     encoded = base64.b64encode(jpeg).decode()
     part = {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + encoded}}
-    decoded = decode_image(_image_bytes(part))
+    decoded = decode_still(_image_bytes(part))
     assert decoded.shape == (8, 8, 3)
     assert int(decoded[:, :, 0].min()) > 200
     assert int(decoded[:, :, 1].max()) < 30
-    assert decode_image(gif).shape[2] == 3
+    assert decode_still(gif).shape[2] == 3
     blank = base64.b64encode(_png(np.zeros((8, 8, 3), dtype=np.uint8))).decode()
     raw = {"type": "image_url", "image_url": {"url": blank}}
-    assert decode_image(_image_bytes(raw)).shape == (8, 8, 3)
+    assert decode_still(_image_bytes(raw)).shape == (8, 8, 3)
     low = {"type": "image_url", "image_url": {"url": "x", "detail": "low"}}
     assert _pixel_bounds(low) == (MIN_PIXELS, MIN_PIXELS)
     high = {"type": "image_url", "image_url": {"url": "x", "detail": "high"}}

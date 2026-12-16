@@ -7,8 +7,8 @@ import zlib
 
 import numpy as np
 
+from favlo.still import decode_still
 from qwen35_4b.cuda.vision import (
-    _decode_bitmap,
     expand_image_tokens,
     merged_grid,
     pack_image,
@@ -49,6 +49,6 @@ def _png(width: int, height: int, rgb: np.ndarray) -> bytes:
 def test_png_decodes_to_rgb() -> None:
     rgb = np.zeros((8, 8, 3), dtype=np.uint8)
     rgb[:, :, 0] = 200
-    decoded = _decode_bitmap(_png(8, 8, rgb))
+    decoded = decode_still(_png(8, 8, rgb))
     assert decoded.shape == (8, 8, 3)
     assert int(decoded[:, :, 0].min()) > 150

@@ -3,7 +3,7 @@
 The chat template writes one ``<|image_pad|>``. This module expands that token
 to the merged grid and builds the interleaved temporal, height, and width
 positions. A chat image is an ``http`` or ``https`` URL, a data URL, or
-base64, and PNG, JPEG, GIF, and WebP decode to RGB. Pixel values follow the
+base64. ``favlo.still`` decodes a still to uint8 RGB or RGBA, and this tower reads the color planes. Pixel values follow the
 checkpoint processor: rescale by 1/255, then mean 0.5 and standard deviation
 0.5. A side that is already a multiple of 32 is kept. Any other side is
 resampled with Catmull-Rom so both sides stay on that grid and the pixel
@@ -23,7 +23,6 @@ import struct
 import urllib.error
 import urllib.parse
 import urllib.request
-import zlib
 from typing import Any
 
 import numpy as np
@@ -173,13 +172,18 @@ def pack_segments(segments: tuple[tuple[int, int, int, int], ...]) -> bytes:
 
 
 def prepare_image(
-    blob: bytes,
+    image: np.ndarray,
     *,
     min_pixels: int = MIN_PIXELS,
     max_pixels: int = MAX_PIXELS,
 ) -> tuple[np.ndarray, tuple[int, int]]:
-    """Normalized patches in merge-block order, and the patch grid ``(h, w)``."""
-    image = decode_image(blob)
+    """Normalized patches in merge-block order, and the patch grid ``(h, w)``.
+
+    ``image`` is uint8 RGB or RGBA from ``favlo.still``.
+    """
+    from favlo.still import as_rgb
+
+    image = as_rgb(image)
     height, width = _smart_size(
         image.shape[0], image.shape[1], min_pixels=min_pixels, max_pixels=max_pixels
     )
@@ -208,65 +212,6 @@ def log_prepared(runtime: Any, prepared: list[tuple[np.ndarray, tuple[int, int]]
             f"vision image {index} patches {int(patches.shape[0])} "
             f"grid {grid[0]}x{grid[1]} merged {height * width}"
         )
-
-
-def decode_png(blob: bytes) -> np.ndarray:
-    """uint8 RGB from an 8-bit PNG. The alpha channel is dropped."""
-    if not blob.startswith(_PNG):
-        message = "image is not a PNG"
-        raise ValueError(message)
-    offset = len(_PNG)
-    width = height = 0
-    depth = color = interlace = 0
-    parts: list[bytes] = []
-    while offset + 8 <= len(blob):
-        length = struct.unpack_from(">I", blob, offset)[0]
-        kind = blob[offset + 4 : offset + 8]
-        start = offset + 8
-        end = start + length
-        if end + 4 > len(blob):
-            message = "PNG chunk is truncated"
-            raise ValueError(message)
-        chunk = blob[start:end]
-        if kind == b"IHDR":
-            width, height, depth, color, _comp, _filt, interlace = struct.unpack(">IIBBBBB", chunk)
-        elif kind == b"IDAT":
-            parts.append(chunk)
-        elif kind == b"IEND":
-            break
-        offset = end + 4
-    if depth != 8 or interlace != 0 or color not in {2, 6}:
-        message = "PNG must be 8-bit RGB or RGBA without interlacing"
-        raise ValueError(message)
-    channels = 3 if color == 2 else 4
-    raw = zlib.decompress(b"".join(parts))
-    stride = width * channels
-    rows = np.empty((height, width, 3), dtype=np.uint8)
-    cursor = 0
-    previous = np.zeros(stride, dtype=np.uint8)
-    for row in range(height):
-        if cursor + 1 + stride > len(raw):
-            message = "PNG rows are truncated"
-            raise ValueError(message)
-        filt = raw[cursor]
-        cursor += 1
-        current = np.frombuffer(raw[cursor : cursor + stride], dtype=np.uint8).copy()
-        cursor += stride
-        _unfilter(filt, current, previous, channels)
-        previous = current
-        view = current.reshape(width, channels)
-        rows[row] = view[:, :3]
-    return rows
-
-
-def decode_image(blob: bytes) -> np.ndarray:
-    """RGB uint8 from a PNG, JPEG, GIF, or WebP payload."""
-    if blob.startswith(_PNG):
-        try:
-            return decode_png(blob)
-        except (RuntimeError, ValueError):
-            pass
-    return _decode_bitmap(blob)
 
 
 def _walk_content(content: Any, found: list[tuple[bytes, int, int]], note: Any) -> None:
@@ -410,35 +355,6 @@ class _PublicRedirect(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def _decode_bitmap(blob: bytes) -> np.ndarray:
-    from AppKit import NSBitmapImageRep
-    from Foundation import NSData
-
-    data = NSData.dataWithBytes_length_(blob, len(blob))
-    rep = NSBitmapImageRep.imageRepWithData_(data)
-    if rep is None:
-        message = "image format is unsupported"
-        raise RuntimeError(message)
-    width = int(rep.pixelsWide())
-    height = int(rep.pixelsHigh())
-    channels = int(rep.bitsPerPixel()) // 8
-    row_bytes = int(rep.bytesPerRow())
-    if (
-        width < 1
-        or height < 1
-        or channels < 3
-        or int(rep.bitsPerSample()) != 8
-        or bool(rep.isPlanar())
-        or row_bytes < width * channels
-    ):
-        message = "image format is unsupported"
-        raise RuntimeError(message)
-    raw = np.frombuffer(rep.bitmapData(), dtype=np.uint8, count=row_bytes * height)
-    view = raw.reshape(height, row_bytes)[:, : width * channels]
-    rgb = view.reshape(height, width, channels)
-    return np.ascontiguousarray(rgb[:, :, :3])
-
-
 def _smart_size(
     height: int,
     width: int,
@@ -532,41 +448,3 @@ def _patches(pixels: np.ndarray, grid_h: int, grid_w: int) -> np.ndarray:
     return packed
 
 
-def _unfilter(kind: int, current: np.ndarray, previous: np.ndarray, channels: int) -> None:
-    """Undo one PNG scanline. The left neighbor is one pixel, ``channels`` bytes back."""
-    if kind == 0:
-        return
-    if kind == 1:
-        for index in range(len(current)):
-            left = int(current[index - channels]) if index >= channels else 0
-            current[index] = (int(current[index]) + left) & 0xFF
-        return
-    if kind == 2:
-        current[:] = (current.astype(np.uint16) + previous.astype(np.uint16)) & 0xFF
-        return
-    if kind == 3:
-        for index in range(len(current)):
-            left = int(current[index - channels]) if index >= channels else 0
-            current[index] = (int(current[index]) + ((left + int(previous[index])) // 2)) & 0xFF
-        return
-    if kind == 4:
-        for index in range(len(current)):
-            left = int(current[index - channels]) if index >= channels else 0
-            up = int(previous[index])
-            upper_left = int(previous[index - channels]) if index >= channels else 0
-            current[index] = (int(current[index]) + _paeth(left, up, upper_left)) & 0xFF
-        return
-    message = f"PNG filter {kind} is not supported"
-    raise ValueError(message)
-
-
-def _paeth(left: int, up: int, upper_left: int) -> int:
-    estimate = left + up - upper_left
-    dl = abs(estimate - left)
-    du = abs(estimate - up)
-    dul = abs(estimate - upper_left)
-    if dl <= du and dl <= dul:
-        return left
-    if du <= dul:
-        return up
-    return upper_left

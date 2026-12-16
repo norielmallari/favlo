@@ -2205,7 +2205,13 @@ def test_png_round_trip_and_square_grid() -> None:
     import struct
     import zlib
 
-    from qwen38_27b.metal41.vision import _paeth, decode_png, merged_grid, prepare_image
+    from favlo.still import decode_still
+    from qwen38_27b.metal41.vision import merged_grid, prepare_image
+
+    def _paeth(left: int, up: int, upper_left: int) -> int:
+        estimate = left + up - upper_left
+        nearest = min((abs(estimate - left), left), (abs(estimate - up), up), (abs(estimate - upper_left), upper_left))
+        return nearest[1]
 
     def png_of(image: np.ndarray) -> bytes:
         height, width, _channels = image.shape
@@ -2226,7 +2232,7 @@ def test_png_round_trip_and_square_grid() -> None:
 
     small = np.zeros((8, 8, 3), dtype=np.uint8)
     small[:, :, 0] = 255
-    assert decode_png(png_of(small)).shape == (8, 8, 3)
+    assert decode_still(png_of(small)).shape == (8, 8, 3)
 
     def png_filtered(image: np.ndarray) -> bytes:
         height, width, channels = image.shape
@@ -2267,11 +2273,11 @@ def test_png_round_trip_and_square_grid() -> None:
         )
 
     portrait = np.arange(6 * 5 * 3, dtype=np.uint8).reshape(6, 5, 3)
-    assert np.array_equal(decode_png(png_filtered(portrait)), portrait)
+    assert np.array_equal(decode_still(png_filtered(portrait)), portrait)
     rgba = np.arange(6 * 5 * 4, dtype=np.uint8).reshape(6, 5, 4)
-    assert np.array_equal(decode_png(png_filtered(rgba)), rgba[:, :, :3])
+    assert np.array_equal(decode_still(png_filtered(rgba)), rgba)
     square = np.zeros((512, 512, 3), dtype=np.uint8)
-    patches, grid = prepare_image(png_of(square))
+    patches, grid = prepare_image(decode_still(png_of(square)))
     assert grid == (32, 32)
     assert merged_grid(grid) == (16, 16)
     assert patches.shape == (32 * 32, 3 * 2 * 16 * 16)
@@ -2284,13 +2290,13 @@ def test_chat_image_accepts_a_data_url_and_the_processor_budget() -> None:
 
     from AppKit import NSBitmapImageRep, NSColor, NSGIFFileType, NSJPEGFileType
 
+    from favlo.still import decode_still
     from qwen38_27b.metal41.vision import (
         MAX_PIXELS,
         MIN_PIXELS,
         _image_bytes,
         _pixel_bounds,
         _smart_size,
-        decode_image,
     )
 
     assert _smart_size(256, 256) == (256, 256)
@@ -2339,14 +2345,14 @@ def test_chat_image_accepts_a_data_url_and_the_processor_budget() -> None:
     jpeg = bitmap(NSJPEGFileType)
     encoded = base64.b64encode(jpeg).decode()
     part = {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + encoded}}
-    decoded = decode_image(_image_bytes(part))
+    decoded = decode_still(_image_bytes(part))
     assert decoded.shape == (8, 8, 3)
     assert int(decoded[:, :, 0].min()) > 200
     assert int(decoded[:, :, 1].max()) < 30
-    assert decode_image(bitmap(NSGIFFileType)).shape[2] == 3
+    assert decode_still(bitmap(NSGIFFileType)).shape[2] == 3
     blank = base64.b64encode(png_of(np.zeros((8, 8, 3), dtype=np.uint8))).decode()
     raw = {"type": "image_url", "image_url": {"url": blank}}
-    assert decode_image(_image_bytes(raw)).shape == (8, 8, 3)
+    assert decode_still(_image_bytes(raw)).shape == (8, 8, 3)
     low = {"type": "image_url", "image_url": {"url": "x", "detail": "low"}}
     assert _pixel_bounds(low) == (MIN_PIXELS, MIN_PIXELS)
     high = {"type": "image_url", "image_url": {"url": "x", "detail": "high"}}

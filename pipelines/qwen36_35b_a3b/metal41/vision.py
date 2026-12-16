@@ -23,7 +23,6 @@ import struct
 import urllib.error
 import urllib.parse
 import urllib.request
-import zlib
 from pathlib import Path
 from typing import Any
 
@@ -99,62 +98,6 @@ def smart_size(
     return int(h_bar), int(w_bar)
 
 
-def decode_png(blob: bytes) -> np.ndarray:
-    """RGB uint8 ``[height, width, 3]``. 8-bit, non-interlaced."""
-    if not blob.startswith(b"\x89PNG\r\n\x1a\n"):
-        message = "image is not a png"
-        raise RuntimeError(message)
-    offset = 8
-    width = height = 0
-    color = 0
-    idat = bytearray()
-    while offset < len(blob):
-        kind, payload, offset = _chunk(blob, offset)
-        if kind == b"IHDR":
-            width, height, depth, color, _compression, _png_filter, interlace = struct.unpack(
-                ">IIBBBBB", payload
-            )
-            if depth != 8 or color not in {2, 6} or interlace != 0:
-                message = f"png {width}x{height} depth {depth} color {color} is unsupported"
-                raise RuntimeError(message)
-        elif kind == b"IDAT":
-            idat.extend(payload)
-        elif kind == b"IEND":
-            break
-    if width < 1 or height < 1 or not idat:
-        message = "png has no image"
-        raise RuntimeError(message)
-    raw = zlib.decompress(bytes(idat))
-    channels = 3 if color == 2 else 4
-    stride = width * channels
-    rows = np.empty((height, width, channels), dtype=np.uint8)
-    prev = np.zeros(stride, dtype=np.uint8)
-    cursor = 0
-    for y in range(height):
-        if cursor + 1 + stride > len(raw):
-            message = "png rows are short"
-            raise RuntimeError(message)
-        filt = raw[cursor]
-        row = np.frombuffer(raw[cursor + 1 : cursor + 1 + stride], dtype=np.uint8).copy()
-        cursor += 1 + stride
-        _unfilter(filt, row, prev, channels)
-        rows[y] = row.reshape(width, channels)
-        prev = row
-    if channels == 4:
-        rows = rows[:, :, :3]
-    return np.ascontiguousarray(rows)
-
-
-def decode_image(blob: bytes) -> np.ndarray:
-    """RGB uint8 from a PNG, JPEG, GIF, or WebP payload."""
-    if blob.startswith(b"\x89PNG\r\n\x1a\n"):
-        try:
-            return decode_png(blob)
-        except RuntimeError:
-            pass
-    return _decode_bitmap(blob)
-
-
 def pack_image(
     rgb: np.ndarray,
     *,
@@ -165,9 +108,9 @@ def pack_image(
 
     The flatten order is merge block, then channel, time, and the patch square.
     """
-    if rgb.ndim != 3 or rgb.shape[2] != 3 or rgb.dtype != np.uint8:
-        message = f"image is {rgb.shape} {rgb.dtype}"
-        raise RuntimeError(message)
+    from favlo.still import as_rgb
+
+    rgb = as_rgb(rgb)
     height, width = smart_size(
         int(rgb.shape[0]),
         int(rgb.shape[1]),
@@ -334,9 +277,9 @@ def merged_grid(
     max_pixels: int = MAX_PIXELS,
 ) -> tuple[int, int]:
     """Merged height and width for one still. This does not run the tower."""
-    if rgb.ndim != 3 or rgb.shape[2] != 3:
-        message = f"image is {getattr(rgb, 'shape', None)}"
-        raise RuntimeError(message)
+    from favlo.still import as_rgb
+
+    rgb = as_rgb(rgb)
     height, width = smart_size(
         int(rgb.shape[0]),
         int(rgb.shape[1]),
@@ -431,8 +374,10 @@ def prepare_prompt(runtime: Any, messages: list[dict[str, Any]], ids: list[int])
     lengths: list[int] = []
     grids: list[tuple[int, int]] = []
     for blob, low, high in blobs:
+        from favlo.still import decode_still
+
         merged_h, merged_w = merged_grid(
-            decode_image(blob), min_pixels=low, max_pixels=high
+            decode_still(blob), min_pixels=low, max_pixels=high
         )
         lengths.append(merged_h * merged_w)
         grids.append((merged_h, merged_w))
@@ -568,8 +513,10 @@ def embed_image(
     """Merged rows ``[tokens, 2048]`` and the patch grid for one still image."""
     vision, _image_id = _vision_config(runtime.root)
     _check_config(vision)
+    from favlo.still import decode_still
+
     pixels, grid_h, grid_w = pack_image(
-        decode_image(blob), min_pixels=min_pixels, max_pixels=max_pixels
+        decode_still(blob), min_pixels=min_pixels, max_pixels=max_pixels
     )
     patches = int(pixels.shape[0])
     _note(runtime, f"vision patches {patches}")
@@ -1021,35 +968,6 @@ class _PublicRedirect(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def _decode_bitmap(blob: bytes) -> np.ndarray:
-    from AppKit import NSBitmapImageRep
-    from Foundation import NSData
-
-    data = NSData.dataWithBytes_length_(blob, len(blob))
-    rep = NSBitmapImageRep.imageRepWithData_(data)
-    if rep is None:
-        message = "image format is unsupported"
-        raise RuntimeError(message)
-    width = int(rep.pixelsWide())
-    height = int(rep.pixelsHigh())
-    channels = int(rep.bitsPerPixel()) // 8
-    row_bytes = int(rep.bytesPerRow())
-    if (
-        width < 1
-        or height < 1
-        or channels < 3
-        or int(rep.bitsPerSample()) != 8
-        or bool(rep.isPlanar())
-        or row_bytes < width * channels
-    ):
-        message = "image format is unsupported"
-        raise RuntimeError(message)
-    raw = np.frombuffer(rep.bitmapData(), dtype=np.uint8, count=row_bytes * height)
-    view = raw.reshape(height, row_bytes)[:, : width * channels]
-    rgb = view.reshape(height, width, channels)
-    return np.ascontiguousarray(rgb[:, :, :3])
-
-
 def _merge_ids(grid_h: int, grid_w: int) -> tuple[np.ndarray, np.ndarray]:
     h_ids = np.arange(grid_h, dtype=np.int64)[:, None].repeat(grid_w, axis=1)
     w_ids = np.arange(grid_w, dtype=np.int64)[None, :].repeat(grid_h, axis=0)
@@ -1076,46 +994,6 @@ def _resize(image: np.ndarray, height: int, width: int) -> np.ndarray:
     bot += image[y1[:, None], x1[None, :]].astype(np.float32) * wx
     out = top * (1.0 - wy) + bot * wy
     return np.rint(np.clip(out, 0, 255)).astype(np.uint8)
-
-
-def _chunk(blob: bytes, offset: int) -> tuple[bytes, bytes, int]:
-    if offset + 8 > len(blob):
-        message = "png chunk is short"
-        raise RuntimeError(message)
-    length = struct.unpack(">I", blob[offset : offset + 4])[0]
-    kind = blob[offset + 4 : offset + 8]
-    end = offset + 8 + length
-    if end + 4 > len(blob):
-        message = "png chunk is short"
-        raise RuntimeError(message)
-    payload = blob[offset + 8 : end]
-    crc = struct.unpack(">I", blob[end : end + 4])[0]
-    expect = zlib.crc32(kind + payload) & 0xFFFFFFFF
-    if crc != expect:
-        message = "png chunk is corrupt"
-        raise RuntimeError(message)
-    return kind, payload, end + 4
-
-
-def _unfilter(kind: int, row: np.ndarray, prev: np.ndarray, channels: int) -> None:
-    for index, value in enumerate(row.tolist()):
-        left = int(row[index - channels]) if index >= channels else 0
-        up = int(prev[index])
-        upper_left = int(prev[index - channels]) if index >= channels else 0
-        if kind == 0:
-            mixed = value
-        elif kind == 1:
-            mixed = value + left
-        elif kind == 2:
-            mixed = value + up
-        elif kind == 3:
-            mixed = value + ((left + up) // 2)
-        elif kind == 4:
-            mixed = value + _paeth(left, up, upper_left)
-        else:
-            message = f"png filter {kind} is unsupported"
-            raise RuntimeError(message)
-        row[index] = mixed & 255
 
 
 def _paeth(left: int, up: int, upper_left: int) -> int:

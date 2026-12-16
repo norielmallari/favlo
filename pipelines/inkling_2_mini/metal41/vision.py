@@ -14,8 +14,6 @@ from __future__ import annotations
 import base64
 import hashlib
 import os
-import struct
-import zlib
 from pathlib import Path
 from typing import Any
 
@@ -142,32 +140,6 @@ def rope_tables(coords: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return cos_full.astype(np.float32), sin_full.astype(np.float32)
 
 
-def png_size(blob: bytes) -> tuple[int, int]:
-    """Height and width of an 8-bit RGB or RGBA PNG."""
-    _check_png(blob)
-    return _ihdr(blob)[:2]
-
-
-def decode_png(blob: bytes) -> np.ndarray:
-    """RGB uint8, height by width by 3. An alpha plane is composited on the checkerboard."""
-    _check_png(blob)
-    height, width, depth, color, interlace = _ihdr(blob)
-    if depth != 8 or interlace != 0 or color not in (2, 6):
-        message = "the image is not an 8-bit PNG"
-        raise ValueError(message)
-    channels = 3 if color == 2 else 4
-    raw = _inflate(blob)
-    stride = width * channels
-    if len(raw) != height * (stride + 1):
-        message = "the PNG rows do not match its header"
-        raise ValueError(message)
-    plane = _unfilter(raw, height, width, channels)
-    rgb = plane.reshape(height, width, channels)
-    if channels == 3:
-        return np.ascontiguousarray(rgb)
-    return _composite(rgb)
-
-
 def expand_prompt(
     messages: list[dict[str, Any]], ids: list[int]
 ) -> tuple[list[int], list[tuple[int, int, bytes]]]:
@@ -184,7 +156,9 @@ def expand_prompt(
     cursor = 0
     for spot, blob in zip(spots, blobs, strict=True):
         out.extend(ids[cursor:spot])
-        height, width = png_size(blob)
+        from favlo.still import decode_still
+
+        height, width = decode_still(blob).shape[:2]
         rows, cols = token_grid(height, width)
         count = rows * cols
         start = len(out)
@@ -303,7 +277,10 @@ class Tower:
 
     def encode_blob(self, blob: bytes) -> np.ndarray:
         """Merged language rows, float16 ``[tokens, 2304]``."""
-        rgb = decode_png(blob)
+        from favlo.still import decode_still
+
+        image = decode_still(blob)
+        rgb = _composite(image) if image.shape[2] == 4 else image
         rows, cols = token_grid(rgb.shape[0], rgb.shape[1])
         return self._encode(rgb, rows, cols)
 
@@ -660,73 +637,6 @@ def _patch_matrix(tokens: np.ndarray) -> np.ndarray:
     shaped = shaped.transpose(0, 1, 3, 2, 4, 5)
     flat = shaped.reshape(count * MERGE * MERGE, PATCH * PATCH * 3)
     return np.ascontiguousarray(flat, dtype=np.float16)
-
-
-def _check_png(blob: bytes) -> None:
-    if not blob.startswith(_PNG):
-        message = "the image is not a PNG"
-        raise ValueError(message)
-
-
-def _ihdr(blob: bytes) -> tuple[int, int, int, int, int]:
-    if len(blob) < 26 or blob[12:16] != b"IHDR":
-        message = "the image is not a PNG"
-        raise ValueError(message)
-    width, height = struct.unpack(">II", blob[16:24])
-    depth, color = blob[24], blob[25]
-    interlace = blob[28] if len(blob) > 28 else 1
-    return int(height), int(width), int(depth), int(color), int(interlace)
-
-
-def _inflate(blob: bytes) -> bytes:
-    parts: list[bytes] = []
-    offset = 8
-    while offset + 8 <= len(blob):
-        length = struct.unpack(">I", blob[offset : offset + 4])[0]
-        kind = blob[offset + 4 : offset + 8]
-        start = offset + 8
-        end = start + length
-        if end + 4 > len(blob):
-            break
-        if kind == b"IDAT":
-            parts.append(blob[start:end])
-        elif kind == b"IEND":
-            break
-        offset = end + 4
-    try:
-        return zlib.decompress(b"".join(parts))
-    except zlib.error as exc:
-        message = "the image is not a PNG"
-        raise ValueError(message) from exc
-
-
-def _unfilter(raw: bytes, height: int, width: int, channels: int) -> np.ndarray:
-    stride = width * channels
-    src = np.frombuffer(raw, np.uint8)
-    out = np.zeros((height, stride), np.int16)
-    offset = 0
-    for y in range(height):
-        kind = int(src[offset])
-        offset += 1
-        for x in range(stride):
-            value = int(src[offset + x])
-            left = int(out[y, x - channels]) if x >= channels else 0
-            up = int(out[y - 1, x]) if y else 0
-            upper_left = int(out[y - 1, x - channels]) if y and x >= channels else 0
-            if kind == 1:
-                value += left
-            elif kind == 2:
-                value += up
-            elif kind == 3:
-                value += (left + up) // 2
-            elif kind == 4:
-                value += _paeth(left, up, upper_left)
-            elif kind != 0:
-                message = "the PNG filter is not supported"
-                raise ValueError(message)
-            out[y, x] = value & 255
-        offset += stride
-    return out.astype(np.uint8)
 
 
 def _paeth(left: int, up: int, upper_left: int) -> int:

@@ -763,10 +763,10 @@ def test_vision_grid_and_expand() -> None:
 
     import pytest
 
+    from favlo.still import decode_still
     from inkling_2_mini.metal41.vision import (
         IMAGE_TOKEN,
         axis_taps,
-        decode_png,
         dequant_fp8,
         expand_prompt,
         patch_hw,
@@ -776,7 +776,7 @@ def test_vision_grid_and_expand() -> None:
 
     horse = Path(__file__).resolve().parent / "assets" / "favlo-horse.png"
     blob = horse.read_bytes()
-    image = decode_png(blob)
+    image = decode_still(blob)
     assert image.shape == (320, 576, 3)
     assert token_grid(320, 576) == (8, 15)
     url = "data:image/png;base64," + base64.b64encode(blob).decode()

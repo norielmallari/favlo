@@ -51,8 +51,10 @@ def bind_request(runtime: Any, prompt: list[int], hit: int) -> None:
 
     prepared = getattr(runtime, "_vision_prepared", None)
     if not prepared:
+        from favlo.still import decode_still
+
         prepared = [
-            prepare_image(blob, min_pixels=low, max_pixels=high)
+            prepare_image(decode_still(blob), min_pixels=low, max_pixels=high)
             for blob, low, high in images
         ]
     merged = [merged_grid(grid) for _patches, grid in prepared]
@@ -106,7 +108,9 @@ def embed_image(
     """Merged rows ``[tokens, 5120]`` and the patch grid for one still image."""
     from qwen38_27b.metal41.vision import merged_grid
 
-    prepared = prepare_image(blob, min_pixels=min_pixels, max_pixels=max_pixels)
+    from favlo.still import decode_still
+
+    prepared = prepare_image(decode_still(blob), min_pixels=min_pixels, max_pixels=max_pixels)
     patches, (grid_h, grid_w) = prepared
     rows = _encode(runtime, [prepared])
     height, width = merged_grid((grid_h, grid_w))

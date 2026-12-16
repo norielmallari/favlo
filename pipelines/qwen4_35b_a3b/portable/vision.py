@@ -100,7 +100,9 @@ def _embed(engine: Any, blob: bytes, console: Any) -> np.ndarray:
     if cached is not None:
         _note(console, "cache", int(cached.shape[0]))
         return cached
-    rgb = _decode(blob)
+    from favlo.still import as_rgb, decode_still
+
+    rgb = as_rgb(decode_still(blob))
     engine.record.vision()
     try:
         embedded = _project(engine, _pack_frames([rgb, rgb]), console)
@@ -729,28 +731,6 @@ def _resize(image: np.ndarray, height: int, width: int) -> np.ndarray:
     bot = image[y1[:, None], x0[None, :]].astype(np.float32) * (1.0 - wx)
     bot += image[y1[:, None], x1[None, :]].astype(np.float32) * wx
     return np.rint(np.clip(top * (1.0 - wy) + bot * wy, 0, 255)).astype(np.uint8)
-
-
-def _decode(blob: bytes) -> np.ndarray:
-    from AppKit import NSBitmapImageRep
-    from Foundation import NSData
-
-    data = NSData.dataWithBytes_length_(blob, len(blob))
-    rep = NSBitmapImageRep.imageRepWithData_(data)
-    if rep is None:
-        message = "image format is unsupported"
-        raise RuntimeError(message)
-    width = int(rep.pixelsWide())
-    height = int(rep.pixelsHigh())
-    channels = int(rep.bitsPerPixel()) // 8
-    row_bytes = int(rep.bytesPerRow())
-    planar = bool(rep.isPlanar())
-    if width < 1 or height < 1 or channels < 3 or int(rep.bitsPerSample()) != 8 or planar:
-        message = "image format is unsupported"
-        raise RuntimeError(message)
-    raw = np.frombuffer(rep.bitmapData(), dtype=np.uint8, count=row_bytes * height)
-    view = raw.reshape(height, row_bytes)[:, : width * channels]
-    return np.ascontiguousarray(view.reshape(height, width, channels)[:, :, :3])
 
 
 def image_bytes(part: dict) -> bytes | None:
