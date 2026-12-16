@@ -508,28 +508,36 @@ def _attend_fp8(
     ctx = int(engine.ctx)
     record = int(engine.kv_record)
     key = (slot * 4 + kv) * ctx * record
-    _dispatch(
-        engine,
-        "copy_fp8_window",
-        (
-            (engine.kv, key + start * 256),
-            (engine.kv, key + ctx * 256 + start * 8),
-            work.kwin,
-            (work.kwin, _WIN * 256),
-        ),
-        (valid, padded),
-        padded * 256,
-    )
+    # A window whose 128-wide tail still sits in the cache is already the
+    # matmul's code and scale layout. Columns past ``valid`` are ignored.
+    if start + padded <= ctx:
+        codes = (engine.kv, key + start * 256)
+        scales = (engine.kv, key + ctx * 256 + start * 8)
+    else:
+        _dispatch(
+            engine,
+            "copy_fp8_window",
+            (
+                (engine.kv, key + start * 256),
+                (engine.kv, key + ctx * 256 + start * 8),
+                work.kwin,
+                (work.kwin, _WIN * 256),
+            ),
+            (valid, padded),
+            padded * 256,
+        )
+        codes = work.kwin
+        scales = (work.kwin, _WIN * 256)
     engine.lib.matmul(
         engine.encoder,
         "matmul_fp8",
         work.qpack,
-        work.kwin,
+        codes,
         work.scores,
         rows,
         padded,
         256,
-        scale=(work.kwin, _WIN * 256),
+        scale=scales,
         out_stride=padded,
         held=engine.held,
     )
@@ -543,18 +551,17 @@ def _attend_fp8(
     value = (slot * 4 + 2 + kv) * ctx * record
     _dispatch(
         engine,
-        "dequant_rows",
+        "dequant_transposed",
         (
             (engine.kv, value + start * 256),
             (engine.kv, value + ctx * 256 + start * 8),
-            work.kwin,
+            work.vt,
         ),
         (valid, padded),
         padded * 256,
     )
     q_pad = _tile(rows)
     _zero_at(engine, work.probs, rows * padded * 2, (q_pad - rows) * padded, "zero_f16")
-    _dispatch(engine, "transpose_half", (work.kwin, work.vt), (padded,), padded * 256)
     engine.lib.matmul(
         engine.encoder,
         "matmul_f16",

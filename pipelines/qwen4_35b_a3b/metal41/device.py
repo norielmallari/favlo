@@ -118,6 +118,7 @@ _NAMES = (
     "attend_split_fp8",
     "store_kv_fp8",
     "dequant_rows",
+    "dequant_transposed",
     "copy_fp8_window",
     "attend_combine",
     "vision_layernorm",

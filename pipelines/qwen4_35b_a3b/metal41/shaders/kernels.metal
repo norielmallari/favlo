@@ -2653,6 +2653,30 @@ kernel void dequant_rows(
     dst[gid] = half(qwen4_e4m3(codes[row * 256u + lane]) * scale);
 }
 
+// Same expansion as dequant_rows, stored as [256, rows] for the value matmul.
+kernel void dequant_transposed(
+    device const uchar* codes [[buffer(0)]],
+    device const uchar* scales [[buffer(1)]],
+    device half* dst [[buffer(2)]],
+    constant uint& rows [[buffer(3)]],
+    constant uint& padded [[buffer(4)]],
+    uint gid [[thread_position_in_grid]])
+{
+    uint token = gid >> 8u;
+    uint lane = gid & 255u;
+    if (token >= padded) {
+        return;
+    }
+    ulong at = (ulong)lane * padded + token;
+    if (token >= rows) {
+        dst[at] = half(0.0);
+        return;
+    }
+    uint block = lane >> 5u;
+    float scale = decode_e8m0(scales[token * 8u + block]);
+    dst[at] = half(qwen4_e4m3(codes[token * 256u + lane]) * scale);
+}
+
 // Copy one key window into a dense code plane and a dense scale plane.
 // Columns past ``valid`` stay zero so the fp8 matmul tile can read them.
 kernel void copy_fp8_window(
