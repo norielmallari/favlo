@@ -65,6 +65,7 @@ The public tree under `docs/` is **as-built** detail. The process and the write 
 | [qwen36_35b_a3b/performance.md](qwen36_35b_a3b/performance.md) | Qwen3.6-35B-A3B recorded prefill and decode rates |
 | [qwen4_35b_a3b/README.md](qwen4_35b_a3b/README.md) | Qwen4-35B-A3B language pipeline |
 | [qwen4_35b_a3b/ceilings.md](qwen4_35b_a3b/ceilings.md) | Qwen4-35B-A3B bandwidth ceiling and isolated decode kernels |
+| [qwen4_35b_a3b/research/coding-agent-fp8.md](qwen4_35b_a3b/research/coding-agent-fp8.md) | Qwen4-35B-A3B vision coding agent on fp8 keys and values |
 | [qwen4_35b_a3b/research/coding-agent-half.md](qwen4_35b_a3b/research/coding-agent-half.md) | Qwen4-35B-A3B vision coding agent on half keys and values |
 | [qwen4_35b_a3b/research/coding-agent-mtp-half.md](qwen4_35b_a3b/research/coding-agent-mtp-half.md) | Qwen4-35B-A3B vision coding agent with MTP on |
 | [qwen4_35b_a3b/research/coding-text-half.md](qwen4_35b_a3b/research/coding-text-half.md) | Qwen4-35B-A3B text coding agent on half keys and values |
