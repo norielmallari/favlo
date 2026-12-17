@@ -50,13 +50,13 @@
 
 ## All-fp4 experts
 
-- Bandwidth ceiling for one decode token when every routed expert image is fp4, 1,671,168 bytes. Language projections stay the fp8 and fp16 mix in the table above. The streaming rate is the same 293.72 GB/s.
-- A token draws eight images, 13,369,344 bytes, 534,773,760 bytes across the 40 layers. That is 257,949,696 bytes under the e50 expert total. The other bytes in the table above are unchanged. Decode of an all-fp4 pack stays on `gemv_mixed_x4`, and the fp4 scale is the E8M0 lookup. Prefill stays on `routed_fp4`. Those kernel times were not measured.
+- Bandwidth ceiling for one decode token when every routed expert image is fp4, 1,671,168 bytes, and the 30 Gated DeltaNet `in_proj_z` and `out_proj` matrices are fp4, 4,456,448 bytes each. `in_proj_qkv` stays fp8. `self_attn.o_proj` stays fp16. The streaming rate is the same 293.72 GB/s.
+- A token draws eight images, 13,369,344 bytes, 534,773,760 bytes across the 40 layers. That is 257,949,696 bytes under the e50 expert total. The two fp4 projections are 495,452,160 bytes under the fp8 `in_proj_z` and fp16 `out_proj` they replace. Decode of `in_proj_qkv`, `in_proj_z`, `in_proj_a`, and `in_proj_b` is one grid, `gemv_gdn_in`, when those shapes match. Attention `q_proj`, `k_proj`, and `v_proj` use that grid too. The shared gate and up projections use it as well. An fp8 matrix whose K is at most 512 uses `gemv_fp8_short`. `out_proj` stays on `gemv_fp4_half`. An expert stays on `gemv_mixed_x4`. The fp4 scale is the E8M0 lookup. Prefill of an expert stays on `routed_fp4`, and prefill of a resident fp4 matrix stays on `matmul_fp4`. Those kernel times were not measured.
 
 | Context | Decode bytes | Decode tok/s |
 |---|---:|---:|
-| 512 | 3,376,516,416 | 86.99 |
-| 1024 | 3,387,002,176 | 86.72 |
-| 4096 | 3,449,916,736 | 85.14 |
-| 10000 | 3,570,830,656 | 82.26 |
-| 32768 | 4,037,119,296 | 72.75 |
+| 512 | 2,881,064,256 | 101.95 |
+| 1024 | 2,891,550,016 | 101.58 |
+| 4096 | 2,954,464,576 | 99.42 |
+| 10000 | 3,075,378,496 | 95.51 |
+| 32768 | 3,541,667,136 | 82.93 |
