@@ -27,7 +27,7 @@ from qwen4_35b_a3b.portable.context import (
 from qwen4_35b_a3b.portable.layout import RowCache, coalesce_rows, pread_into, pread_rows, read_rows
 from qwen4_35b_a3b.portable.prefix import pack_planes, unpack_planes
 from qwen4_35b_a3b.portable.progress import LoadRow, begin_decode, end_phase, note_decode
-from qwen4_35b_a3b.portable.quantize import _dense_job, fp8_expert_count, promote_hits
+from qwen4_35b_a3b.portable.quantize import _dense_job, fp8_expert_count, gdn_layer, pack_matrix, promote_hits
 from qwen4_35b_a3b.portable.sampling import VARIANTS
 from qwen4_35b_a3b.portable.stream import Live, growth, suppress_trace, trace_open
 
@@ -53,6 +53,25 @@ def test_output_projections_stay_fp16() -> None:
         assert shape == [4, 128]
         assert found == dtype
         assert len(payload) > 0
+
+
+def test_gdn_fp4_pack_leaves_qkv_fp8() -> None:
+    values = np.ones((4, 256), np.float32)
+    rows = {
+        "model.language_model.layers.0.linear_attn.in_proj_z.weight": "fp4",
+        "model.language_model.layers.0.linear_attn.out_proj.weight": "fp4",
+        "model.language_model.layers.0.linear_attn.in_proj_qkv.weight": "fp8",
+        "model.language_model.layers.3.self_attn.o_proj.weight": "f16",
+    }
+    for name, dtype in rows.items():
+        _name, shape, payload, found = pack_matrix(name, values, gdn_fp4=True)
+        assert shape == [4, 256]
+        assert found == dtype
+        if dtype == "fp4":
+            assert len(payload) == 4 * (256 // 2) + 4 * (256 // 32)
+    assert sum(gdn_layer(layer) for layer in range(40)) == 30
+    _name, _shape, _payload, found = pack_matrix(next(iter(rows)), values, gdn_fp4=False)
+    assert found == "fp8"
 
 
 def test_fp4_roundtrip_exact_magnitudes() -> None:

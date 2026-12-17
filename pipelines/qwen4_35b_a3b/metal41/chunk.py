@@ -269,8 +269,9 @@ def _chunk_body(
         _mix(engine, work, prefix + "attn_hyper_connection.", count)
         if layer % 4 == 3:
             _attention(engine, work, prefix, layer // 4, count, pos0)
-        else:
-            _deltanet(engine, work, prefix, layer - layer // 4, count)
+        elif _deltanet(engine, work, prefix, layer - layer // 4, count, layer):
+            captured = True
+            break
         _inject(engine, work, prefix + "attn_hyper_connection.", count)
         _mix(engine, work, prefix + "mlp_hyper_connection.", count)
         _route(engine, work, prefix, count)
@@ -405,7 +406,7 @@ def _mix(engine, work: _Work, prefix: str, count: int) -> None:
     )
 
 
-def _deltanet(engine, work: _Work, prefix: str, slot: int, count: int) -> None:
+def _deltanet(engine, work: _Work, prefix: str, slot: int, count: int, language: int | None = None) -> bool:
     base = prefix + "linear_attn."
     _dense(engine, work.hidden, base + "in_proj_qkv.weight", count, work.qkv)
     _dense(engine, work.hidden, base + "in_proj_z.weight", count, work.z)
@@ -443,7 +444,10 @@ def _deltanet(engine, work: _Work, prefix: str, slot: int, count: int) -> None:
     gain, gain_at, _shape = engine.weight(base + "norm.weight")
     _norm_rows(engine, work.y, gain, gain_at, count * 32)
     engine._threads("sigmoid_mul", (work.y, work.z), count * 4096)
+    if _capture_gdn(engine, work, language, count):
+        return True
     _dense(engine, work.y, base + "out_proj.weight", count, work.acc)
+    return False
 
 
 def _l2_rows(engine, data, byte_at: int, heads: int, count: int, extra: float) -> None:
@@ -792,6 +796,18 @@ def _bin_routes(engine, work: _Work, count: int) -> None:
     )
 
 
+def _capture_gdn(engine, work: _Work, language: int | None, count: int) -> bool:
+    """Drain until the gate input and the gated output are visible, then record them."""
+    recorder = getattr(engine, "gdn_grams", None)
+    if recorder is None or language is None or getattr(recorder, "layer", None) != language:
+        return False
+    if engine.encoder is not None:
+        _submit(engine)
+        _drain(engine)
+    recorder.capture(work, language, count)
+    return True
+
+
 def _sync_grams(engine, layer: int) -> None:
     """Finish the open command so a calibration read sees this layer."""
     recorder = getattr(engine, "expert_grams", None)
@@ -919,18 +935,29 @@ def _inject(engine, work: _Work, prefix: str, count: int) -> None:
 def _dense(engine, src, name: str, rows: int, dst) -> None:
     handle, offset, shape = engine.weight(name)
     cols, inner = int(shape[0]), int(shape[1])
-    fp8 = engine.tensors[name].get("dtype") == "fp8"
-    stride = ((cols + 127) // 128) * 128 if fp8 else ((cols + 63) // 64) * 64
+    dtype = engine.tensors[name].get("dtype")
+    if dtype == "fp4":
+        kind = "matmul_fp4"
+        scale = (handle, offset + cols * (inner // 2))
+        stride = ((cols + 127) // 128) * 128
+    elif dtype == "fp8":
+        kind = "matmul_fp8"
+        scale = (handle, offset + cols * inner)
+        stride = ((cols + 127) // 128) * 128
+    else:
+        kind = "matmul_f16"
+        scale = None
+        stride = ((cols + 63) // 64) * 64
     engine.lib.matmul(
         engine.encoder,
-        "matmul_fp8" if fp8 else "matmul_f16",
+        kind,
         src,
         (handle, offset),
         engine.chunk.f32,
         rows,
         cols,
         inner,
-        scale=(handle, offset + cols * inner) if fp8 else None,
+        scale=scale,
         out_stride=stride,
         held=engine.held,
     )
