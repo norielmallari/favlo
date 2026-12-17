@@ -119,6 +119,7 @@ def _chunk_body(engine, ids: list[int], pos0: int, total: int, progress, origin:
     work = engine.chunk
     ngram = _ngram_start(engine, ids)
     _embed(engine, work, ids, pos0)
+    captured = False
     for layer in range(40):
         if layer == 1:
             _ngram_join(engine, work, ngram)
@@ -137,9 +138,13 @@ def _chunk_body(engine, ids: list[int], pos0: int, total: int, progress, origin:
         engine._count_routes(work.route, layer, count, prefill=True, stride=16)
         _experts(engine, work, prefix, layer, count)
         _submit(engine)
+        recorder = getattr(engine, "expert_grams", None)
+        if recorder is not None and recorder.layer == layer:
+            captured = True
+            break
         if progress is not None:
             progress(pos0 - origin + count * (layer + 1) // 40)
-    if pos0 + count == total:
+    if pos0 + count == total and not captured:
         _open(engine)
         engine._copy((work.streams, (count - 1) * _STREAM * 2), engine.streams, _STREAM)
         engine._head()
@@ -646,7 +651,18 @@ def _bin_routes(engine, work: _Work, count: int) -> None:
     )
 
 
+def _sync_grams(engine, layer: int) -> None:
+    """Finish the open command so a calibration read sees this layer."""
+    recorder = getattr(engine, "expert_grams", None)
+    if recorder is None or getattr(recorder, "layer", None) != layer or engine.encoder is None:
+        return
+    _submit(engine)
+    _drain(engine)
+    _open(engine)
+
+
 def _experts(engine, work: _Work, prefix: str, layer: int, count: int) -> None:
+    recorder = getattr(engine, "expert_grams", None)
     _groups(
         engine,
         "gather_routed",
@@ -679,6 +695,10 @@ def _experts(engine, work: _Work, prefix: str, layer: int, count: int) -> None:
         (_STAGED,),
         _STAGED * 512,
     )
+    if recorder is not None and recorder.layer == layer:
+        _sync_grams(engine, layer)
+        recorder.capture(work, layer, count)
+        return
     _groups(
         engine,
         "routed_down",

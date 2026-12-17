@@ -291,6 +291,7 @@ def quantize(
     firing: Path | None = None,
     alias: str | None = PIPELINE,
     root: Path | None = None,
+    fp4: str = "nearest",
 ) -> Path:
     """Write the pack and register it. ``src`` is the BF16 snapshot.
 
@@ -302,6 +303,9 @@ def quantize(
         raise ValueError(message)
     if promote not in {"error", "firing"}:
         message = "promote must be error or firing"
+        raise ValueError(message)
+    if fp4 not in {"nearest", "gptq-foem"}:
+        message = "fp4 must be nearest or gptq-foem"
         raise ValueError(message)
     if promote == "firing" and firing is None:
         message = "firing promote needs a firing log"
@@ -322,6 +326,7 @@ def quantize(
         )
         if matches and _sizes_match(output, finished):
             _register(output, src, alias, root)
+            _maybe_foem(output, src, fp4)
             return output
         message = "record does not match this quantize"
         raise RuntimeError(message)
@@ -338,7 +343,9 @@ def quantize(
 
     with ThreadPoolExecutor(max_workers=_worker_count()) as pool:
         print(f"quantize workers {_worker_count()}", flush=True)
-        if promote == "firing":
+        if promote_count == 0:
+            chosen = set()
+        elif promote == "firing":
             stored = _parse_promoted(progress.get("promoted"), promote_count)
             chosen = (
                 stored
@@ -358,7 +365,16 @@ def quantize(
     _publish_manifest(manifest_path, manifest)
     _copy_tokenizer(src, output)
     _register(output, src, alias, root)
+    _maybe_foem(output, src, fp4)
     return output
+
+
+def _maybe_foem(output: Path, src: Path, fp4: str) -> None:
+    if fp4 != "gptq-foem":
+        return
+    from qwen4_35b_a3b.portable.calibrate import rewrite_fp4
+
+    rewrite_fp4(output, src)
 
 
 def record_preserve_thinking(name: str, *, root: Path | None = None) -> None:
