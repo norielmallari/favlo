@@ -65,16 +65,20 @@ The public tree under `docs/` is **as-built** detail. The process and the write 
 | [qwen36_35b_a3b/performance.md](qwen36_35b_a3b/performance.md) | Qwen3.6-35B-A3B recorded prefill and decode rates |
 | [qwen4_35b_a3b/README.md](qwen4_35b_a3b/README.md) | Qwen4-35B-A3B language pipeline |
 | [qwen4_35b_a3b/ceilings.md](qwen4_35b_a3b/ceilings.md) | Qwen4-35B-A3B bandwidth ceiling and isolated decode kernels |
+| [qwen4_35b_a3b/research/coding-agent-fp4.md](qwen4_35b_a3b/research/coding-agent-fp4.md) | Qwen4-35B-A3B coding agent on the GPTQ-FOEM fp4 expert pack |
 | [qwen4_35b_a3b/research/coding-agent-fp8.md](qwen4_35b_a3b/research/coding-agent-fp8.md) | Qwen4-35B-A3B vision coding agent on fp8 keys and values |
 | [qwen4_35b_a3b/research/coding-agent-half.md](qwen4_35b_a3b/research/coding-agent-half.md) | Qwen4-35B-A3B vision coding agent on half keys and values |
 | [qwen4_35b_a3b/research/coding-agent-mtp-half.md](qwen4_35b_a3b/research/coding-agent-mtp-half.md) | Qwen4-35B-A3B vision coding agent with MTP on |
 | [qwen4_35b_a3b/research/coding-text-half.md](qwen4_35b_a3b/research/coding-text-half.md) | Qwen4-35B-A3B text coding agent on half keys and values |
+| [qwen4_35b_a3b/research/file-agent-fp4.md](qwen4_35b_a3b/research/file-agent-fp4.md) | Qwen4-35B-A3B instruct file agent on the GPTQ-FOEM fp4 expert pack |
 | [qwen4_35b_a3b/research/file-agent-half.md](qwen4_35b_a3b/research/file-agent-half.md) | Qwen4-35B-A3B instruct file agent on half keys and values |
 | [qwen4_35b_a3b/research/synthetic-prompt-half.md](qwen4_35b_a3b/research/synthetic-prompt-half.md) | Qwen4-35B-A3B cold 512, 1024, 4096, and 10000-token prompts on the fp8-e20 and fp8-e50 packs with half keys and values |
 | [qwen4_35b_a3b/research/synthetic-prompt-half-out.md](qwen4_35b_a3b/research/synthetic-prompt-half-out.md) | Qwen4-35B-A3B cold 512, 1024, 4096, and 10000-token prompts with half output projections and half keys and values |
 | [qwen4_35b_a3b/research/synthetic-prompt-mtp-half.md](qwen4_35b_a3b/research/synthetic-prompt-mtp-half.md) | Qwen4-35B-A3B cold 512, 1024, 4096, and 10000-token prompts on the fp8-e50 pack with half keys and values and MTP on |
 | [qwen4_35b_a3b/research/needle-page-half.md](qwen4_35b_a3b/research/needle-page-half.md) | Qwen4-35B-A3B page needle at 65536 tokens on the fp8-e50 pack with half keys and values |
+| [qwen4_35b_a3b/research/needle-page-fp4.md](qwen4_35b_a3b/research/needle-page-fp4.md) | Qwen4-35B-A3B page needle at 65536 tokens on the GPTQ-FOEM fp4 expert pack |
 | [qwen4_35b_a3b/research/needle-page-fp8.md](qwen4_35b_a3b/research/needle-page-fp8.md) | Qwen4-35B-A3B page needle at 65536 tokens on the fp8-e50 pack with fp8 keys and values |
+| [qwen4_35b_a3b/research/synthetic-prompt-fp4.md](qwen4_35b_a3b/research/synthetic-prompt-fp4.md) | Qwen4-35B-A3B cold 512, 1024, 4096, and 10000-token prompts on the GPTQ-FOEM fp4 expert pack |
 | [qwen4_35b_a3b/research/synthetic-prompt-fp8.md](qwen4_35b_a3b/research/synthetic-prompt-fp8.md) | Qwen4-35B-A3B cold 512, 1024, 4096, and 10000-token prompts with fp8 keys and values |
 | [qwen35_4b/README.md](qwen35_4b/README.md) | Qwen3.5-4B language pipeline |
 | [qwen35_4b/references.md](qwen35_4b/references.md) | Papers and specifications for the Qwen3.5-4B pipeline |

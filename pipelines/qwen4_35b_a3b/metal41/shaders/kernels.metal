@@ -425,19 +425,19 @@ kernel void gemv_mixed_x4(
             float4 a0 = float4(h0);
             float4 a1 = float4(h1);
             acc.x = fma(
-                exp2(float(row_scales[block]) - 127.0f),
+                QWEN4_E8M0_LUT[row_scales[block]],
                 qwen4_fp4_dot(((device const uint*)rows)[i], a0, a1),
                 acc.x);
             acc.y = fma(
-                exp2(float(row_scales[blocks + block]) - 127.0f),
+                QWEN4_E8M0_LUT[row_scales[blocks + block]],
                 qwen4_fp4_dot(((device const uint*)(rows + stride))[i], a0, a1),
                 acc.y);
             acc.z = fma(
-                exp2(float(row_scales[blocks * 2u + block]) - 127.0f),
+                QWEN4_E8M0_LUT[row_scales[blocks * 2u + block]],
                 qwen4_fp4_dot(((device const uint*)(rows + stride * 2u))[i], a0, a1),
                 acc.z);
             acc.w = fma(
-                exp2(float(row_scales[blocks * 3u + block]) - 127.0f),
+                QWEN4_E8M0_LUT[row_scales[blocks * 3u + block]],
                 qwen4_fp4_dot(((device const uint*)(rows + stride * 3u))[i], a0, a1),
                 acc.w);
         }

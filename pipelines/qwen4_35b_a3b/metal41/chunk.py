@@ -11,7 +11,10 @@ from __future__ import annotations
 
 import array
 import ctypes
+import os
+import struct
 import threading
+from pathlib import Path
 
 import Metal
 import objc
@@ -114,18 +117,154 @@ def _chunk(engine, ids: list[int], pos0: int, total: int, progress, origin: int 
         _chunk_body(engine, ids, pos0, total, progress, origin)
 
 
-def _chunk_body(engine, ids: list[int], pos0: int, total: int, progress, origin: int = 0) -> None:
+def run_span(engine, ids: list[int], first: int, last: int, *, embed: bool) -> None:
+    """Run layers ``[first, last)``.
+
+    ``embed`` starts from the token table and clears the recurrent state.
+    A restored calibration snapshot uses ``embed`` false so this layer sees
+    the same input the capture pass measured.
+    """
+    if not ids:
+        return
+    _workspace(engine)
+    if embed:
+        engine.kv_len = 0
+        engine.tokens = []
+        engine.past = [_EOS, _EOS]
+        weights.zero(engine.gdn, 0, weights.nbytes(engine.gdn))
+        weights.zero(engine.conv, 0, weights.nbytes(engine.conv))
+        weights.zero(engine.ple_hist, 0, weights.nbytes(engine.ple_hist))
+        weights.zero(engine.kv, 0, weights.nbytes(engine.kv))
+    elif first <= 1 < last:
+        engine.tokens = []
+        engine.past = [_EOS, _EOS]
+    with objc.autorelease_pool():
+        _chunk_body(engine, ids, 0, len(ids), None, 0, first, last, embed)
+
+
+_STATE_MAGIC = b"q4st1"
+
+
+def save_state(engine, path, count: int) -> None:
+    """Write the layer input. Replay reads it after the experts change."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    parts = _state_parts(engine, count)
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    with temporary.open("wb") as handle:
+        handle.write(_STATE_MAGIC)
+        handle.write(struct.pack("<II", int(count), len(parts)))
+        for part in parts:
+            handle.write(struct.pack("<Q", len(part)))
+        for part in parts:
+            handle.write(part)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(temporary, path)
+
+
+def load_state(engine, path) -> int:
+    """Restore a snapshot written by ``save_state``."""
+    data = Path(path).read_bytes()
+    if not data.startswith(_STATE_MAGIC):
+        message = f"layer state {path} is not a qwen4 snapshot"
+        raise RuntimeError(message)
+    at = len(_STATE_MAGIC)
+    count, nparts = struct.unpack_from("<II", data, at)
+    at += 8
+    if nparts != 6:
+        message = f"layer state {path} has {nparts} parts"
+        raise RuntimeError(message)
+    lengths = struct.unpack_from("<6Q", data, at)
+    at += 48
+    parts: list[bytes] = []
+    for length in lengths:
+        part = data[at : at + length]
+        if len(part) != length:
+            message = f"layer state {path} is short"
+            raise RuntimeError(message)
+        parts.append(part)
+        at += length
+    if at != len(data):
+        message = f"layer state {path} is short"
+        raise RuntimeError(message)
+    _workspace(engine)
+    _install_state(engine, int(count), parts)
+    return int(count)
+
+
+def _state_parts(engine, count: int) -> list[bytes]:
+    from qwen4_35b_a3b.portable.prefix import pack_planes
+
+    work = engine.chunk
+    ctx = int(engine.ctx)
+    record = int(engine.kv_record)
+    kv = pack_planes(weights.load(engine.kv, 0, weights.nbytes(engine.kv)), count, ctx, record)
+    return [
+        weights.load(work.hidden, 0, count * _HIDDEN * 2),
+        weights.load(work.streams, 0, count * _STREAM * 2),
+        weights.load(engine.gdn, 0, weights.nbytes(engine.gdn)),
+        weights.load(engine.conv, 0, weights.nbytes(engine.conv)),
+        weights.load(engine.ple_hist, 0, weights.nbytes(engine.ple_hist)),
+        kv,
+    ]
+
+
+def _install_state(engine, count: int, parts: list[bytes]) -> None:
+    from qwen4_35b_a3b.portable.kv import PLANES
+    from qwen4_35b_a3b.portable.prefix import unpack_planes
+
+    work = engine.chunk
+    hidden, streams, gdn, conv, ple, kv = parts
+    if len(hidden) != count * _HIDDEN * 2 or len(streams) != count * _STREAM * 2:
+        message = "layer state row bytes do not match the sequence"
+        raise RuntimeError(message)
+    weights.store(work.hidden, 0, hidden)
+    weights.store(work.streams, 0, streams)
+    if len(gdn) != weights.nbytes(engine.gdn) or len(conv) != weights.nbytes(engine.conv):
+        message = "layer state recurrent bytes do not match the engine"
+        raise RuntimeError(message)
+    if len(ple) != weights.nbytes(engine.ple_hist):
+        message = "layer state n-gram bytes do not match the engine"
+        raise RuntimeError(message)
+    weights.store(engine.gdn, 0, gdn)
+    weights.store(engine.conv, 0, conv)
+    weights.store(engine.ple_hist, 0, ple)
+    ctx = int(engine.ctx)
+    record = int(engine.kv_record)
+    if len(kv) != PLANES * count * record:
+        message = "layer state key cache does not match the sequence"
+        raise RuntimeError(message)
+    weights.zero(engine.kv, 0, weights.nbytes(engine.kv))
+    weights.store(engine.kv, 0, unpack_planes(kv, count, ctx, record))
+    engine.kv_len = count
+
+
+def _chunk_body(
+    engine,
+    ids: list[int],
+    pos0: int,
+    total: int,
+    progress,
+    origin: int = 0,
+    first: int = 0,
+    last: int = 40,
+    embed: bool = True,
+) -> None:
     count = len(ids)
     work = engine.chunk
-    ngram = _ngram_start(engine, ids)
-    _embed(engine, work, ids, pos0)
+    ngram = _ngram_start(engine, ids) if embed or first <= 1 < last else None
+    if embed:
+        _embed(engine, work, ids, pos0)
     captured = False
-    for layer in range(40):
-        if layer == 1:
+    joined = False
+    for layer in range(first, last):
+        if ngram is not None and layer == 1:
             _ngram_join(engine, work, ngram)
+            joined = True
         _open(engine)
         prefix = f"model.language_model.layers.{layer}."
-        if layer == 1:
+        if ngram is not None and layer == 1:
             _ngram_apply(engine, work, count)
         _mix(engine, work, prefix + "attn_hyper_connection.", count)
         if layer % 4 == 3:
@@ -144,7 +283,9 @@ def _chunk_body(engine, ids: list[int], pos0: int, total: int, progress, origin:
             break
         if progress is not None:
             progress(pos0 - origin + count * (layer + 1) // 40)
-    if pos0 + count == total and not captured:
+    if embed and ngram is not None and not joined:
+        _ngram_join(engine, work, ngram)
+    if pos0 + count == total and not captured and last >= 40:
         _open(engine)
         engine._copy((work.streams, (count - 1) * _STREAM * 2), engine.streams, _STREAM)
         engine._head()

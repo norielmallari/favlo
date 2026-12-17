@@ -47,3 +47,16 @@
 
 - `gemv_fp8_half` is the kernel time that remains above the byte floor. The head GEMV alone, 524,451,840 bytes in 1790.0 µs, is 293 GB/s.
 - That sum was not measured again. It is the four-row simdgroup, taken before the fused Gated DeltaNet kernels and before the 32-row activation slice, and 371 dispatches are missing from it. It is not the kernel ceiling of the forward in the bandwidth table.
+
+## All-fp4 experts
+
+- Bandwidth ceiling for one decode token when every routed expert image is fp4, 1,671,168 bytes. Language projections stay the fp8 and fp16 mix in the table above. The streaming rate is the same 293.72 GB/s.
+- A token draws eight images, 13,369,344 bytes, 534,773,760 bytes across the 40 layers. That is 257,949,696 bytes under the e50 expert total. The other bytes in the table above are unchanged. Decode of an all-fp4 pack stays on `gemv_mixed_x4`, and the fp4 scale is the E8M0 lookup. Prefill stays on `routed_fp4`. Those kernel times were not measured.
+
+| Context | Decode bytes | Decode tok/s |
+|---|---:|---:|
+| 512 | 3,376,516,416 | 86.99 |
+| 1024 | 3,387,002,176 | 86.72 |
+| 4096 | 3,449,916,736 | 85.14 |
+| 10000 | 3,570,830,656 | 82.26 |
+| 32768 | 4,037,119,296 | 72.75 |
