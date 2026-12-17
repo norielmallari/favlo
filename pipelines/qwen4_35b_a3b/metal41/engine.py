@@ -135,6 +135,9 @@ class Engine:
     def _fp8(self, name: str) -> bool:
         return self.tensors[name].get("dtype") == "fp8"
 
+    def _fp4(self, name: str) -> bool:
+        return self.tensors[name].get("dtype") == "fp4"
+
     def weight(self, name: str):
         item = self.tensors[name]
         handle = self.record.resident
@@ -722,16 +725,65 @@ class Engine:
         encoder.setBytes_length_atIndex_(width, 4, 3)
         encoder.dispatchThreads_threadsPerThreadgroup_(_size(4 * _HIDDEN), _size(256))
 
+    def _gemv_batch(self, source, prefix: str, names, dests) -> bool:
+        handle = None
+        packed: list[int] = []
+        tiles = 0
+        for suffix, dest, cols_need, kind_need in names:
+            full = prefix + suffix
+            item_handle, offset, shape = self.weight(full)
+            if handle is None:
+                handle = item_handle
+            elif item_handle != handle:
+                return False
+            cols, inner = int(shape[0]), int(shape[1])
+            if inner != 2048 or cols != cols_need or cols % 32:
+                return False
+            kind = 0 if self._fp8(full) else 1 if self._fp4(full) else -1
+            if kind < 0 or (kind_need is not None and kind != kind_need):
+                return False
+            stride = inner if kind == 0 else inner // 2
+            packed.extend((offset, offset + cols * stride, cols, inner, stride, kind, dest, cols // 4))
+            tiles += cols // 4
+        words = (ctypes.c_uint32 * len(packed))(*packed)
+        count = ctypes.c_uint32(len(names))
+        self.held.extend((words, count))
+        encoder = self.encoder
+        encoder.setComputePipelineState_(self.lib.pipelines["gemv_gdn_in"])
+        if isinstance(source, tuple):
+            bind(encoder, 0, source[0], int(source[1]))
+        else:
+            bind(encoder, 0, source)
+        bind(encoder, 1, handle)
+        for index, dest in enumerate(dests):
+            bind(encoder, 2 + index, dest)
+        encoder.setBytes_length_atIndex_(words, ctypes.sizeof(words), 6)
+        encoder.setBytes_length_atIndex_(count, 4, 7)
+        encoder.dispatchThreadgroups_threadsPerThreadgroup_(_size(tiles), _size(32))
+        return True
+
+    def _gdn_inputs(self, source, prefix: str) -> bool:
+        names = (
+            ("linear_attn.in_proj_qkv.weight", 0, 8192, 0),
+            ("linear_attn.in_proj_z.weight", 1, 4096, None),
+            ("linear_attn.in_proj_a.weight", 2, 32, 0),
+            ("linear_attn.in_proj_b.weight", 3, 32, 0),
+        )
+        return self._gemv_batch(
+            source, prefix, names, (self.qkv, self.gate, self.proj_a, self.proj_b)
+        )
+
     def _deltanet(self, prefix: str, slot: int, hidden):
         self._copy(hidden, (self.extra, 0), _HIDDEN)
-        self._linear_from((self.extra, 0), prefix + "linear_attn.in_proj_qkv.weight")
-        self._copy(self.wide, self.qkv, 8192)
-        self._linear_from((self.extra, 0), prefix + "linear_attn.in_proj_z.weight")
-        self._copy(self.wide, self.gate, 4096)
-        self._linear_from((self.extra, 0), prefix + "linear_attn.in_proj_a.weight")
-        self._copy(self.wide, self.proj_a, 32)
-        self._linear_from((self.extra, 0), prefix + "linear_attn.in_proj_b.weight")
-        self._copy(self.wide, self.proj_b, 32)
+        if not self._gdn_inputs((self.extra, 0), prefix):
+            self._linear_from((self.extra, 0), prefix + "linear_attn.in_proj_qkv.weight")
+            self._copy(self.wide, self.qkv, 8192)
+            self._linear_from((self.extra, 0), prefix + "linear_attn.in_proj_z.weight")
+            self._copy(self.wide, self.gate, 4096)
+            self._linear_from((self.extra, 0), prefix + "linear_attn.in_proj_a.weight")
+            self._copy(self.wide, self.proj_a, 32)
+            self._linear_from((self.extra, 0), prefix + "linear_attn.in_proj_b.weight")
+            self._copy(self.wide, self.proj_b, 32)
         self._conv_silu(prefix + "linear_attn.conv1d.weight", slot, 8192)
         self._gdn_fused(prefix, slot)
         gain, gain_at, _shape = self.weight(prefix + "linear_attn.norm.weight")
@@ -742,19 +794,30 @@ class Engine:
 
     def _attention(self, prefix: str, slot: int, hidden):
         self._copy(hidden, (self.extra, 0), _HIDDEN)
-        self._linear_from((self.extra, 0), prefix + "self_attn.q_proj.weight")
-        self._copy(self.wide, self.qkv, 8192)
+        qkv_names = (
+            ("self_attn.q_proj.weight", 0, 8192, 0),
+            ("self_attn.k_proj.weight", 1, 512, 0),
+            ("self_attn.v_proj.weight", 2, 512, 0),
+        )
+        batched = self._gemv_batch(
+            (self.extra, 0), prefix, qkv_names, (self.qkv, self.keyr, self.wide, self.wide)
+        )
+        if not batched:
+            self._linear_from((self.extra, 0), prefix + "self_attn.q_proj.weight")
+            self._copy(self.wide, self.qkv, 8192)
         self._split_q()
         gain, gain_at, _shape = self.weight(prefix + "self_attn.q_norm.weight")
         self._norm_heads(self.query, gain, gain_at, 16, 256)
         self._rope(self.query, 16, 256)
-        self._linear_from((self.extra, 0), prefix + "self_attn.k_proj.weight")
-        self._copy(self.wide, self.keyr, 512)
+        if not batched:
+            self._linear_from((self.extra, 0), prefix + "self_attn.k_proj.weight")
+            self._copy(self.wide, self.keyr, 512)
         gain, gain_at, _shape = self.weight(prefix + "self_attn.k_norm.weight")
         self._norm_heads(self.keyr, gain, gain_at, 2, 256)
         self._rope(self.keyr, 2, 256)
         self._store_kv(self.keyr, slot, 0)
-        self._linear_from((self.extra, 0), prefix + "self_attn.v_proj.weight")
+        if not batched:
+            self._linear_from((self.extra, 0), prefix + "self_attn.v_proj.weight")
         self._store_kv(self.wide, slot, 1)
         self._gqa(slot)
         self._threads("sigmoid_mul", (self.half, self.gate), 4096)
@@ -910,9 +973,14 @@ class Engine:
         self._cast(_HIDDEN, self.half)
 
     def _shared_gpu(self, prefix: str, hidden) -> None:
-        self._span_linear(hidden, prefix + "mlp.shared_expert.gate_proj.weight")
-        self._threads("copy_f16", (self.wide, self.gate), 512)
-        self._span_linear(hidden, prefix + "mlp.shared_expert.up_proj.weight")
+        shared_in = (
+            ("mlp.shared_expert.gate_proj.weight", 0, 512, 0),
+            ("mlp.shared_expert.up_proj.weight", 1, 512, 0),
+        )
+        if not self._gemv_batch(hidden, prefix, shared_in, (self.gate, self.wide, self.wide, self.wide)):
+            self._span_linear(hidden, prefix + "mlp.shared_expert.gate_proj.weight")
+            self._threads("copy_f16", (self.wide, self.gate), 512)
+            self._span_linear(hidden, prefix + "mlp.shared_expert.up_proj.weight")
         self._threads("silu_f16", (self.gate, self.half), 512)
         self._threads("mul_f16", (self.half, self.wide), 512)
         self._span_linear(self.half, prefix + "mlp.shared_expert.down_proj.weight")
@@ -1042,6 +1110,37 @@ class Engine:
     def _linear_from(self, source, name: str) -> int:
         handle, offset, shape = self.weight(name)
         cols, inner = int(shape[0]), int(shape[1])
+        if self._fp4(name):
+            if cols % 32 or inner % 32:
+                message = f"{name} fp4 shape {cols}x{inner} is not a 32-row group"
+                raise RuntimeError(message)
+            encoder = self.encoder
+            encoder.setComputePipelineState_(self.lib.pipelines["gemv_fp4_half"])
+            if isinstance(source, tuple):
+                bind(encoder, 0, source[0], int(source[1]))
+            else:
+                bind(encoder, 0, source)
+            bind(encoder, 1, handle, offset)
+            bind(encoder, 2, handle, offset + cols * (inner // 2))
+            bind(encoder, 3, self.wide)
+            self.lib._uints(encoder, 4, (inner, cols), self.held)
+            encoder.dispatchThreadgroups_threadsPerThreadgroup_(
+                _size((cols + 31) // 32), _size(256)
+            )
+            return cols
+        if self._fp8(name) and cols % 4 == 0 and inner <= 512 and inner % 4 == 0:
+            encoder = self.encoder
+            encoder.setComputePipelineState_(self.lib.pipelines["gemv_fp8_short"])
+            if isinstance(source, tuple):
+                bind(encoder, 0, source[0], int(source[1]))
+            else:
+                bind(encoder, 0, source)
+            bind(encoder, 1, handle, offset)
+            bind(encoder, 2, handle, offset + cols * inner)
+            bind(encoder, 3, self.wide)
+            self.lib._uints(encoder, 4, (inner,), self.held)
+            encoder.dispatchThreadgroups_threadsPerThreadgroup_(_size(cols // 4), _size(32))
+            return cols
         if self._fp8(name) and cols % 4 == 0:
             parts = 0
             if inner >= 8192 and inner % 32 == 0 and 4 < cols <= 32:
