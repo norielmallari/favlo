@@ -302,8 +302,7 @@ def test_sampler_reads_the_registry_variant() -> None:
     assert cleared["min_p"] == 0.0
     assert cleared["repetition_penalty"] == 1.0
     assert "seed" not in cleared
-    seeded = _sampler(selection, {"seed": 7})
-    assert seeded["seed"] == 7
+    assert "seed" not in _sampler(selection, {"seed": 7})
     assert "seed" not in _sampler(selection, {"seed": True})
 
 

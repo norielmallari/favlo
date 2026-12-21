@@ -26,6 +26,7 @@ from qwen4_35b_a3b.portable.context import (
 from qwen4_35b_a3b.portable.kv import cache_bytes, kv_mode, record_bytes
 from qwen4_35b_a3b.portable.layout import RowCache, read_rows
 from qwen4_35b_a3b.portable.record import Record
+from qwen4_35b_a3b.portable.sampling import draw_seed
 
 _HIDDEN = 2048
 _GROUP_ACT = 8 * 32 * 512 * 2
@@ -1573,7 +1574,7 @@ class Engine:
         raw_p = sampler.get("top_p")
         top_p = 1.0 if raw_p is None else float(raw_p)
         min_p = float(sampler.get("min_p") or 0.0)
-        seed = (int(sampler.get("seed") or 1) + self.sample_at) & 0xFFFFFFFF
+        seed = draw_seed(None, self.sample_at)
         self._nucleus(top_k, temperature, top_p, seed, min_p)
 
     def _ban(self, token: int) -> None:
