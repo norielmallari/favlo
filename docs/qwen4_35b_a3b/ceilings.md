@@ -1,22 +1,22 @@
 # Ceilings
 
-- Bandwidth ceiling for one decode token of the fp8-e50 pack, with `self_attn.o_proj` and `linear_attn.out_proj` in fp16 and the Gated DeltaNet state in float.
+- Bandwidth ceiling for one decode token of the fp8-e50 pack, with `self_attn.o_proj` in fp16, `linear_attn.out_proj` in fp8, and the Gated DeltaNet state in float.
 - The streaming rate is the earlier 2 GiB read, 7311.4 µs, 293.72 GB/s. It was not measured again. The ceiling divides the bytes below by that rate.
-- Language projections and `lm_head` are fp8. The token embedding, the shared-expert gate, the indexer, and the two output projections are fp16. The indexer is not read on this decode, so its bytes are not in the table.
+- Language projections and `lm_head` are fp8, including `linear_attn.out_proj` at 8,650,752 bytes. The token embedding, the shared-expert gate, the indexer, and `self_attn.o_proj` are fp16. The indexer is not read on this decode, so its bytes are not in the table.
 - Routed experts are 10,496 images, 5,248 fp8 at 3,244,032 bytes and 5,248 fp4 at 1,671,168 bytes. The MTP block stays fp4, so 5,248 of the 10,240 language experts are fp8. A token draws eight images at that mix, 2,477,261 bytes expected, 792,723,456 bytes across the 40 layers.
-- One token reads 2,702,472,448 bytes of those projections, including the fp8 head, plus one embedding row of 4,096 bytes and 2,112 bytes of n-gram payload. It reads and writes the float Gated DeltaNet state, 125,829,120 bytes, and the convolution history, 2,949,120 bytes.
+- One token reads 2,458,678,528 bytes of those projections, including the fp8 head, plus one embedding row of 4,096 bytes and 2,112 bytes of n-gram payload. It reads and writes the float Gated DeltaNet state, 125,829,120 bytes, and the convolution history, 2,949,120 bytes.
 - Attention bytes are the half cache already stored: ten layers, two key/value heads, one key and one value, 20,480 bytes per token of context.
 
 | Context | Decode bytes | Decode tok/s |
 |---|---:|---:|
-| 512 | 3,634,466,112 | 80.82 |
-| 1024 | 3,644,951,872 | 80.58 |
-| 4096 | 3,707,866,432 | 79.22 |
-| 10000 | 3,828,780,352 | 76.71 |
-| 32768 | 4,295,068,992 | 68.39 |
+| 512 | 3,390,672,192 | 86.63 |
+| 1024 | 3,401,157,952 | 86.36 |
+| 4096 | 3,464,072,512 | 84.79 |
+| 10000 | 3,584,986,432 | 81.93 |
+| 32768 | 4,051,275,072 | 72.50 |
 
 - These are the byte floor for this pack. A keep is a higher prefill or decode tok/s than the last kept probe. A fraction of this table is not a stop. The row is the prompt length.
-- The earlier table counted the e20 mix and counted the two output projections as fp8, so its 93 tok/s row is not this floor.
+- The earlier table counted `linear_attn.out_proj` as fp16, so its 80.82 tok/s row is not this floor.
 - The n-gram file stays on SSD. Sixteen rows are 2,112 bytes. The first touch of 512 tokens took 0.165 s, of 1024 tokens 0.343 s, of 4096 tokens 1.264 s, and of 10000 tokens 2.976 s. With those pages resident, 512 tokens took 0.032 s and 10000 tokens took 0.649 s, about 33 MB/s. One resident token took 23 µs on one thread. That read sits in front of layer 1, and a later request uses the host cache.
 
 ## Decode kernels
@@ -50,13 +50,13 @@
 
 ## All-fp4 experts
 
-- Bandwidth ceiling for one decode token when every routed expert image is fp4, 1,671,168 bytes, and the 30 Gated DeltaNet `in_proj_z` and `out_proj` matrices are fp4, 4,456,448 bytes each. `in_proj_qkv` stays fp8. `self_attn.o_proj` stays fp16. The streaming rate is the same 293.72 GB/s.
-- A token draws eight images, 13,369,344 bytes, 534,773,760 bytes across the 40 layers. That is 257,949,696 bytes under the e50 expert total. The two fp4 projections are 495,452,160 bytes under the fp8 `in_proj_z` and fp16 `out_proj` they replace. Decode of `in_proj_qkv`, `in_proj_z`, `in_proj_a`, and `in_proj_b` is one grid, `gemv_gdn_in`, when those shapes match. Attention `q_proj`, `k_proj`, and `v_proj` use that grid too. The shared gate and up projections use it as well. An fp8 matrix whose K is at most 512 uses `gemv_fp8_short`. `out_proj` stays on `gemv_fp4_half`. An expert stays on `gemv_mixed_x4`. The fp4 scale is the E8M0 lookup. Prefill of an expert stays on `routed_fp4`, and prefill of a resident fp4 matrix stays on `matmul_fp4`. Those kernel times were not measured.
+- Bandwidth ceiling for one decode token when every routed expert image is fp4, 1,671,168 bytes, and the 30 Gated DeltaNet `in_proj_z` and `out_proj` matrices are fp8, 8,650,752 bytes each. `in_proj_qkv` stays fp8. `self_attn.o_proj` stays fp16. The streaming rate is the same 293.72 GB/s.
+- A token draws eight images, 13,369,344 bytes, 534,773,760 bytes across the 40 layers. That is 257,949,696 bytes under the e50 expert total. `in_proj_z` and `out_proj` are the same fp8 size as on the e50 pack. Decode of `in_proj_qkv`, `in_proj_z`, `in_proj_a`, and `in_proj_b` is one grid, `gemv_gdn_in`, when those shapes match. Attention `q_proj`, `k_proj`, and `v_proj` use that grid too. The shared gate and up projections use it as well. An fp8 matrix whose K is at most 512, or whose row count is at least 512, uses `gemv_fp8_short`. `out_proj` is that second case. An expert stays on `gemv_mixed_x4`. The fp4 scale is the E8M0 lookup. Prefill of an expert stays on `routed_fp4`. Those kernel times were not measured.
 
 | Context | Decode bytes | Decode tok/s |
 |---|---:|---:|
-| 512 | 2,881,064,256 | 101.95 |
-| 1024 | 2,891,550,016 | 101.58 |
-| 4096 | 2,954,464,576 | 99.42 |
-| 10000 | 3,075,378,496 | 95.51 |
-| 32768 | 3,541,667,136 | 82.93 |
+| 512 | 3,132,722,496 | 93.76 |
+| 1024 | 3,143,208,256 | 93.45 |
+| 4096 | 3,206,122,816 | 91.61 |
+| 10000 | 3,327,036,736 | 88.28 |
+| 32768 | 3,793,325,376 | 77.43 |

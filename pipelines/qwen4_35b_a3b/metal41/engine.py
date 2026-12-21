@@ -765,7 +765,7 @@ class Engine:
     def _gdn_inputs(self, source, prefix: str) -> bool:
         names = (
             ("linear_attn.in_proj_qkv.weight", 0, 8192, 0),
-            ("linear_attn.in_proj_z.weight", 1, 4096, None),
+            ("linear_attn.in_proj_z.weight", 1, 4096, 0),
             ("linear_attn.in_proj_a.weight", 2, 32, 0),
             ("linear_attn.in_proj_b.weight", 3, 32, 0),
         )
@@ -1111,24 +1111,9 @@ class Engine:
         handle, offset, shape = self.weight(name)
         cols, inner = int(shape[0]), int(shape[1])
         if self._fp4(name):
-            if cols % 32 or inner % 32:
-                message = f"{name} fp4 shape {cols}x{inner} is not a 32-row group"
-                raise RuntimeError(message)
-            encoder = self.encoder
-            encoder.setComputePipelineState_(self.lib.pipelines["gemv_fp4_half"])
-            if isinstance(source, tuple):
-                bind(encoder, 0, source[0], int(source[1]))
-            else:
-                bind(encoder, 0, source)
-            bind(encoder, 1, handle, offset)
-            bind(encoder, 2, handle, offset + cols * (inner // 2))
-            bind(encoder, 3, self.wide)
-            self.lib._uints(encoder, 4, (inner, cols), self.held)
-            encoder.dispatchThreadgroups_threadsPerThreadgroup_(
-                _size((cols + 31) // 32), _size(256)
-            )
-            return cols
-        if self._fp8(name) and cols % 4 == 0 and inner <= 512 and inner % 4 == 0:
+            message = f"{name} is fp4"
+            raise RuntimeError(message)
+        if self._fp8(name) and cols % 4 == 0 and inner % 4 == 0 and (inner <= 512 or cols >= 512):
             encoder = self.encoder
             encoder.setComputePipelineState_(self.lib.pipelines["gemv_fp8_short"])
             if isinstance(source, tuple):

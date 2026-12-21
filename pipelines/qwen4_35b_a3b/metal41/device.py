@@ -78,7 +78,6 @@ _NAMES = (
     "sigmoid_add",
     "gemv_f16",
     "gemv_fp8_half",
-    "gemv_fp4_half",
     "gemv_gdn_in",
     "gemv_fp8_part",
     "gemv_fp8_reduce",

@@ -2330,84 +2330,7 @@ kernel void gemv_fp8_half(
     }
 }
 
-// Thirty-two fp4 rows share one staged activation. Each simdgroup owns four rows.
-kernel void gemv_fp4_half(
-    device const half* activation [[buffer(0)]],
-    device const uchar* codes [[buffer(1)]],
-    device const uchar* scales [[buffer(2)]],
-    device half* destination [[buffer(3)]],
-    constant uint& inner [[buffer(4)]],
-    constant uint& cols [[buffer(5)]],
-    uint lane [[thread_index_in_simdgroup]],
-    uint sg [[simdgroup_index_in_threadgroup]],
-    uint tid [[thread_index_in_threadgroup]],
-    uint group [[threadgroup_position_in_grid]])
-{
-    uint row0 = group * 32u + sg * 4u;
-    bool live = row0 + 3u < cols;
-    uint stride = inner >> 1u;
-    uint blocks = inner >> 5u;
-    device const uchar* rows = codes + (ulong)row0 * stride;
-    device const uchar* row_scales = scales + (ulong)row0 * blocks;
-    threadgroup half staged[2048];
-    float4 acc = float4(0.0f);
-    float4 acc2 = float4(0.0f);
-    for (uint base = 0u; base < inner; base += 2048u) {
-        uint n = min(2048u, inner - base);
-        for (uint i = tid; i < n; i += 256u) {
-            staged[i] = activation[base + i];
-        }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-        if (live) {
-            uint slice_words = n >> 3u;
-            uint i = lane;
-            for (; i + 32u < slice_words; i += 64u) {
-                uint local = i << 3u;
-                uint k = base + local;
-                uint block = k >> 5u;
-                float4 a0 = float4(*(threadgroup const half4*)(staged + local));
-                float4 a1 = float4(*(threadgroup const half4*)(staged + local + 4u));
-                acc.x = fma(QWEN4_E8M0_LUT[row_scales[block]], qwen4_fp4_dot(((device const uint*)rows)[k >> 3u], a0, a1), acc.x);
-                acc.y = fma(QWEN4_E8M0_LUT[row_scales[blocks + block]], qwen4_fp4_dot(((device const uint*)(rows + stride))[k >> 3u], a0, a1), acc.y);
-                acc.z = fma(QWEN4_E8M0_LUT[row_scales[blocks * 2u + block]], qwen4_fp4_dot(((device const uint*)(rows + stride * 2u))[k >> 3u], a0, a1), acc.z);
-                acc.w = fma(QWEN4_E8M0_LUT[row_scales[blocks * 3u + block]], qwen4_fp4_dot(((device const uint*)(rows + stride * 3u))[k >> 3u], a0, a1), acc.w);
-                uint local2 = local + 256u;
-                uint k2 = k + 256u;
-                uint block2 = k2 >> 5u;
-                float4 b0 = float4(*(threadgroup const half4*)(staged + local2));
-                float4 b1 = float4(*(threadgroup const half4*)(staged + local2 + 4u));
-                acc2.x = fma(QWEN4_E8M0_LUT[row_scales[block2]], qwen4_fp4_dot(((device const uint*)rows)[k2 >> 3u], b0, b1), acc2.x);
-                acc2.y = fma(QWEN4_E8M0_LUT[row_scales[blocks + block2]], qwen4_fp4_dot(((device const uint*)(rows + stride))[k2 >> 3u], b0, b1), acc2.y);
-                acc2.z = fma(QWEN4_E8M0_LUT[row_scales[blocks * 2u + block2]], qwen4_fp4_dot(((device const uint*)(rows + stride * 2u))[k2 >> 3u], b0, b1), acc2.z);
-                acc2.w = fma(QWEN4_E8M0_LUT[row_scales[blocks * 3u + block2]], qwen4_fp4_dot(((device const uint*)(rows + stride * 3u))[k2 >> 3u], b0, b1), acc2.w);
-            }
-            for (; i < slice_words; i += 32u) {
-                uint local = i << 3u;
-                uint k = base + local;
-                uint block = k >> 5u;
-                float4 a0 = float4(*(threadgroup const half4*)(staged + local));
-                float4 a1 = float4(*(threadgroup const half4*)(staged + local + 4u));
-                acc.x = fma(QWEN4_E8M0_LUT[row_scales[block]], qwen4_fp4_dot(((device const uint*)rows)[k >> 3u], a0, a1), acc.x);
-                acc.y = fma(QWEN4_E8M0_LUT[row_scales[blocks + block]], qwen4_fp4_dot(((device const uint*)(rows + stride))[k >> 3u], a0, a1), acc.y);
-                acc.z = fma(QWEN4_E8M0_LUT[row_scales[blocks * 2u + block]], qwen4_fp4_dot(((device const uint*)(rows + stride * 2u))[k >> 3u], a0, a1), acc.z);
-                acc.w = fma(QWEN4_E8M0_LUT[row_scales[blocks * 3u + block]], qwen4_fp4_dot(((device const uint*)(rows + stride * 3u))[k >> 3u], a0, a1), acc.w);
-            }
-        }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-    }
-    if (live) {
-        acc += acc2;
-        acc.x = simd_sum(acc.x);
-        acc.y = simd_sum(acc.y);
-        acc.z = simd_sum(acc.z);
-        acc.w = simd_sum(acc.w);
-        if (lane < 4u) {
-            destination[row0 + lane] = half(acc[lane]);
-        }
-    }
-}
-
-// One grid for several projections. Each threadgroup owns four rows of one matrix.
+// One grid for several projections. Each threadgroup owns four rows of one fp8 matrix.
 kernel void gemv_gdn_in(
     device const half* activation [[buffer(0)]],
     device const uchar* resident [[buffer(1)]],
@@ -2436,8 +2359,6 @@ kernel void gemv_gdn_in(
     uint code = item[0];
     uint scale = item[1];
     uint inner = item[3];
-    uint stride = item[4];
-    uint kind = item[5];
     uint which = item[6];
     uint row0 = tile * 4u;
     device half* destination = qkv_out;
@@ -2448,38 +2369,20 @@ kernel void gemv_gdn_in(
     } else if (which == 3u) {
         destination = b_out;
     }
-    device const uchar* rows = resident + code + (ulong)row0 * stride;
+    device const uchar* rows = resident + code + (ulong)row0 * inner;
     float4 acc = float4(0.0f);
-    if (kind == 0u) {
-        uint blocks = inner >> 5u;
-        device const uchar* row_scales = resident + scale + (ulong)row0 * blocks;
-        uint words = inner >> 2u;
-        for (uint i = lane; i < words; i += 32u) {
-            uint k = i << 2u;
-            uint block = k >> 5u;
-            half4 loaded = *(device const half4*)(activation + k);
-            float4 a = float4(loaded);
-            acc.x = fma(qwen4_fp8_dot4(*(device const uint*)(rows + k), QWEN4_E8M0_LUT[row_scales[block]], a.x, a.y, a.z, a.w), 1.0f, acc.x);
-            acc.y = fma(qwen4_fp8_dot4(*(device const uint*)(rows + inner + k), QWEN4_E8M0_LUT[row_scales[blocks + block]], a.x, a.y, a.z, a.w), 1.0f, acc.y);
-            acc.z = fma(qwen4_fp8_dot4(*(device const uint*)(rows + inner * 2u + k), QWEN4_E8M0_LUT[row_scales[blocks * 2u + block]], a.x, a.y, a.z, a.w), 1.0f, acc.z);
-            acc.w = fma(qwen4_fp8_dot4(*(device const uint*)(rows + inner * 3u + k), QWEN4_E8M0_LUT[row_scales[blocks * 3u + block]], a.x, a.y, a.z, a.w), 1.0f, acc.w);
-        }
-    } else {
-        uint blocks = inner >> 5u;
-        device const uchar* row_scales = resident + scale + (ulong)row0 * blocks;
-        uint words = inner >> 3u;
-        for (uint i = lane; i < words; i += 32u) {
-            uint k = i << 3u;
-            uint block = k >> 5u;
-            half4 h0 = *(device const half4*)(activation + k);
-            half4 h1 = *(device const half4*)(activation + k + 4u);
-            float4 a0 = float4(h0);
-            float4 a1 = float4(h1);
-            acc.x = fma(QWEN4_E8M0_LUT[row_scales[block]], qwen4_fp4_dot(((device const uint*)rows)[i], a0, a1), acc.x);
-            acc.y = fma(QWEN4_E8M0_LUT[row_scales[blocks + block]], qwen4_fp4_dot(((device const uint*)(rows + stride))[i], a0, a1), acc.y);
-            acc.z = fma(QWEN4_E8M0_LUT[row_scales[blocks * 2u + block]], qwen4_fp4_dot(((device const uint*)(rows + stride * 2u))[i], a0, a1), acc.z);
-            acc.w = fma(QWEN4_E8M0_LUT[row_scales[blocks * 3u + block]], qwen4_fp4_dot(((device const uint*)(rows + stride * 3u))[i], a0, a1), acc.w);
-        }
+    uint blocks = inner >> 5u;
+    device const uchar* row_scales = resident + scale + (ulong)row0 * blocks;
+    uint words = inner >> 2u;
+    for (uint i = lane; i < words; i += 32u) {
+        uint k = i << 2u;
+        uint block = k >> 5u;
+        half4 loaded = *(device const half4*)(activation + k);
+        float4 a = float4(loaded);
+        acc.x = fma(qwen4_fp8_dot4(*(device const uint*)(rows + k), QWEN4_E8M0_LUT[row_scales[block]], a.x, a.y, a.z, a.w), 1.0f, acc.x);
+        acc.y = fma(qwen4_fp8_dot4(*(device const uint*)(rows + inner + k), QWEN4_E8M0_LUT[row_scales[blocks + block]], a.x, a.y, a.z, a.w), 1.0f, acc.y);
+        acc.z = fma(qwen4_fp8_dot4(*(device const uint*)(rows + inner * 2u + k), QWEN4_E8M0_LUT[row_scales[blocks * 2u + block]], a.x, a.y, a.z, a.w), 1.0f, acc.z);
+        acc.w = fma(qwen4_fp8_dot4(*(device const uint*)(rows + inner * 3u + k), QWEN4_E8M0_LUT[row_scales[blocks * 3u + block]], a.x, a.y, a.z, a.w), 1.0f, acc.w);
     }
     acc.x = simd_sum(acc.x);
     acc.y = simd_sum(acc.y);

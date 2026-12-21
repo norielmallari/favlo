@@ -5,10 +5,9 @@ The default share is the worst fp4 restoration. ``--promote firing`` ranks
 the same count by hits in a firing log. The n-gram table is fp8 with the
 scale bytes beside each row. Language projections are fp8, one E8M0 scale
 per 32 values along K. MTP projections use that same rule. The embedding,
-the shared-expert gate, the indexer, ``self_attn.o_proj``, ``linear_attn.out_proj``,
-and the remaining vectors stay fp16. ``--fp4 gptq-foem`` then stores
-``linear_attn.in_proj_z`` and ``linear_attn.out_proj`` as fp4.
-``linear_attn.in_proj_qkv`` stays fp8. ``pread`` opens ``resident.bin`` and
+the shared-expert gate, the indexer, ``self_attn.o_proj``, and the remaining
+vectors stay fp16. ``linear_attn.in_proj_z`` and ``linear_attn.out_proj`` are
+fp8. ``pread`` opens ``resident.bin`` and
 ``experts.bin`` as one forward scan. Scoring and packing use up to eight
 workers. A restarted quantize resumes from ``quantize_progress.json`` and
 rewrites a span whose digest does not match. A stored promote list keeps
@@ -164,27 +163,6 @@ def _score_stack(stack: np.ndarray, pool: ThreadPoolExecutor) -> np.ndarray:
 def _pack_expert(job: tuple[np.ndarray, np.ndarray, int]) -> bytes:
     gate, down, bits = job
     return _pack_matrix(gate, bits) + _pack_matrix(down, bits)
-
-
-def gdn_fp4_name(name: str) -> bool:
-    """The two Gated DeltaNet projections a gptq-foem pack stores as fp4."""
-    return name.endswith(("linear_attn.in_proj_z.weight", "linear_attn.out_proj.weight"))
-
-
-def gdn_layer(layer: int) -> bool:
-    """Language layers whose mixer is Gated DeltaNet. Every fourth layer is attention."""
-    return int(layer) % 4 != 3
-
-
-def pack_matrix(
-    name: str, values: np.ndarray, *, gdn_fp4: bool = False
-) -> tuple[str, list[int], bytes, str]:
-    """Pack one matrix. ``gdn_fp4`` selects fp4 for the two Gated DeltaNet projections."""
-    if gdn_fp4 and gdn_fp4_name(name):
-        shape = [int(part) for part in values.shape]
-        codes, scales = quantize_rows(values, 4)
-        return name, shape, codes.tobytes() + scales.tobytes(), "fp4"
-    return _dense_job((name, values))
 
 
 def _dense_job(item: tuple[str, np.ndarray]) -> tuple[str, list[int], bytes, str]:
@@ -396,10 +374,8 @@ def _maybe_foem(output: Path, src: Path, fp4: str) -> None:
     if fp4 != "gptq-foem":
         return
     from qwen4_35b_a3b.portable.calibrate import rewrite_fp4
-    from qwen4_35b_a3b.portable.gdn_foem import rewrite_gdn_fp4
 
     rewrite_fp4(output, src)
-    rewrite_gdn_fp4(output, src)
 
 
 def record_preserve_thinking(name: str, *, root: Path | None = None) -> None:
@@ -833,7 +809,7 @@ def rewrite_mtp(src: Path, pack: Path) -> Path:
 
 
 def rewrite_language(src: Path, pack: Path) -> Path:
-    """Repack ``resident.bin`` and ``mtp.bin``. The two output projections stay fp16."""
+    """Repack ``resident.bin`` and ``mtp.bin``. ``self_attn.o_proj`` stays fp16."""
     catalog = _paths(_catalog(src))
     manifest_path = pack / "manifest.json"
     body = json.loads(manifest_path.read_text())
@@ -858,12 +834,13 @@ def rewrite_language(src: Path, pack: Path) -> Path:
             shard.close()
     for role, record in written.items():
         body[role] = record
+    body.pop("gdn_fp4", None)
     manifest_path.write_text(json.dumps(body, indent=2) + "\n")
     return pack / "resident.bin"
 
 
 def _fp8_projection(name: str, shape: list[int]) -> bool:
-    """Language and MTP matrices other than the embedding, the gate, the indexer, and the two output projections."""
+    """Language and MTP matrices other than the embedding, the gate, the indexer, and ``self_attn.o_proj``."""
     if name.startswith(("model.visual.", "visual.")):
         return False
     if len(shape) != 2 or shape[0] % 4 or shape[1] % 128:
@@ -873,7 +850,6 @@ def _fp8_projection(name: str, shape: list[int]) -> bool:
         "shared_expert_gate.weight",
         "index_qk_proj.weight",
         "self_attn.o_proj.weight",
-        "linear_attn.out_proj.weight",
     )
     return not any(part in name for part in skip)
 

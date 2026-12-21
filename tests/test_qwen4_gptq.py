@@ -6,7 +6,6 @@ import threading
 import numpy as np
 
 from qwen4_35b_a3b.portable.calibrate import accumulate_grams, fold_grams
-from qwen4_35b_a3b.portable.gdn_foem import accumulate_gdn
 from qwen4_35b_a3b.portable.codec import quantize_rows
 from qwen4_35b_a3b.portable.gptq import foem_fp4, relative_error
 
@@ -44,16 +43,6 @@ def test_foem_beta_moves_a_correlated_matrix() -> None:
     nearest = foem_fp4(matrix, hessian, beta=0.0)
     moved = foem_fp4(matrix, hessian, beta=0.1)
     assert not np.array_equal(nearest[0], moved[0])
-
-
-def test_gdn_gram_is_the_input_outer_product() -> None:
-    hidden_gram = np.zeros((2, 2), np.float32)
-    y_gram = np.zeros((2, 2), np.float32)
-    hidden = np.array([[1.0, 0.0], [4.0, 0.0]], np.float32)
-    gated = np.array([[0.0, 2.0]], np.float32)
-    accumulate_gdn(hidden_gram, y_gram, hidden, gated)
-    assert np.array_equal(hidden_gram, np.array([[17.0, 0.0], [0.0, 0.0]], np.float32))
-    assert np.array_equal(y_gram, np.array([[0.0, 0.0], [0.0, 4.0]], np.float32))
 
 
 def test_gram_uses_the_routed_rows_only() -> None:

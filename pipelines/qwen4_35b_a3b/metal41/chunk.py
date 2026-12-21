@@ -269,9 +269,8 @@ def _chunk_body(
         _mix(engine, work, prefix + "attn_hyper_connection.", count)
         if layer % 4 == 3:
             _attention(engine, work, prefix, layer // 4, count, pos0)
-        elif _deltanet(engine, work, prefix, layer - layer // 4, count, layer):
-            captured = True
-            break
+        else:
+            _deltanet(engine, work, prefix, layer - layer // 4, count)
         _inject(engine, work, prefix + "attn_hyper_connection.", count)
         _mix(engine, work, prefix + "mlp_hyper_connection.", count)
         _route(engine, work, prefix, count)
@@ -406,7 +405,7 @@ def _mix(engine, work: _Work, prefix: str, count: int) -> None:
     )
 
 
-def _deltanet(engine, work: _Work, prefix: str, slot: int, count: int, language: int | None = None) -> bool:
+def _deltanet(engine, work: _Work, prefix: str, slot: int, count: int) -> None:
     base = prefix + "linear_attn."
     _dense(engine, work.hidden, base + "in_proj_qkv.weight", count, work.qkv)
     _dense(engine, work.hidden, base + "in_proj_z.weight", count, work.z)
@@ -444,10 +443,7 @@ def _deltanet(engine, work: _Work, prefix: str, slot: int, count: int, language:
     gain, gain_at, _shape = engine.weight(base + "norm.weight")
     _norm_rows(engine, work.y, gain, gain_at, count * 32)
     engine._threads("sigmoid_mul", (work.y, work.z), count * 4096)
-    if _capture_gdn(engine, work, language, count):
-        return True
     _dense(engine, work.y, base + "out_proj.weight", count, work.acc)
-    return False
 
 
 def _l2_rows(engine, data, byte_at: int, heads: int, count: int, extra: float) -> None:
@@ -794,18 +790,6 @@ def _bin_routes(engine, work: _Work, count: int) -> None:
         256,
         32,
     )
-
-
-def _capture_gdn(engine, work: _Work, language: int | None, count: int) -> bool:
-    """Drain until the gate input and the gated output are visible, then record them."""
-    recorder = getattr(engine, "gdn_grams", None)
-    if recorder is None or language is None or getattr(recorder, "layer", None) != language:
-        return False
-    if engine.encoder is not None:
-        _submit(engine)
-        _drain(engine)
-    recorder.capture(work, language, count)
-    return True
 
 
 def _sync_grams(engine, layer: int) -> None:
