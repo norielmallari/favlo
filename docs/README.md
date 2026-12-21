@@ -74,6 +74,7 @@ The public tree under `docs/` is **as-built** detail. The process and the write 
 | [qwen4_35b_a3b/research/file-agent-half.md](qwen4_35b_a3b/research/file-agent-half.md) | Qwen4-35B-A3B instruct file agent on half keys and values |
 | [qwen4_35b_a3b/research/synthetic-prompt-half.md](qwen4_35b_a3b/research/synthetic-prompt-half.md) | Qwen4-35B-A3B cold 512, 1024, 4096, and 10000-token prompts on the fp8-e20 and fp8-e50 packs with half keys and values |
 | [qwen4_35b_a3b/research/synthetic-prompt-half-out.md](qwen4_35b_a3b/research/synthetic-prompt-half-out.md) | Qwen4-35B-A3B cold 512, 1024, 4096, and 10000-token prompts with half output projections and half keys and values |
+| [qwen4_35b_a3b/research/synthetic-prompt-half-fp8-out.md](qwen4_35b_a3b/research/synthetic-prompt-half-fp8-out.md) | Qwen4-35B-A3B cold 512, 1024, 4096, and 10000-token prompts after the fp8-e50 Gated DeltaNet out projection moved to fp8 |
 | [qwen4_35b_a3b/research/synthetic-prompt-mtp-half.md](qwen4_35b_a3b/research/synthetic-prompt-mtp-half.md) | Qwen4-35B-A3B cold 512, 1024, 4096, and 10000-token prompts on the fp8-e50 pack with half keys and values and MTP on |
 | [qwen4_35b_a3b/research/needle-page-half.md](qwen4_35b_a3b/research/needle-page-half.md) | Qwen4-35B-A3B page needle at 65536 tokens on the fp8-e50 pack with half keys and values |
 | [qwen4_35b_a3b/research/needle-page-fp4.md](qwen4_35b_a3b/research/needle-page-fp4.md) | Qwen4-35B-A3B page needle at 65536 tokens on the GPTQ-FOEM fp4 expert pack |
