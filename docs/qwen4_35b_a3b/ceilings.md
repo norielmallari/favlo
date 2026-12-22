@@ -22,7 +22,7 @@
 ## Decode kernels
 
 - Decode attention is `attend_split` and `attend_combine`. A slice is 256 keys. Eight query heads share each key load, and a slice stages eight keys.
-- An fp8 GEMV with K of 8192 and more than 4 rows, up to 256, is `gemv_fp8_part` plus `gemv_fp8_reduce`. A 4-row matrix of that K, and every wider fp8 matrix, stays on `gemv_fp8_half`.
+- An fp8 GEMV with K of 8192 and up to 256 rows is `gemv_fp8_part` plus `gemv_fp8_reduce`. Every wider fp8 matrix stays on `gemv_fp8_half`.
 - Context 1024, first token, the isolated dispatches that returned a GPU start. Three hundred seventy-one dispatches per token, including `gemv_fp8_reduce`, returned a zero GPU start and are absent from this table and from the totals. This table is that forward, before the fused Gated DeltaNet kernels and before `gemv_fp8_half` kept two partial sums, so it is not the current kernel ceiling.
 
 | Kernel | Count | µs |
@@ -50,13 +50,34 @@
 
 ## All-fp4 experts
 
-- Bandwidth ceiling for one decode token when every routed expert image is fp4, 1,671,168 bytes, and the 30 Gated DeltaNet `in_proj_z` and `out_proj` matrices are fp8, 8,650,752 bytes each. `in_proj_qkv` stays fp8. `self_attn.o_proj` stays fp16. The streaming rate is the same 293.72 GB/s.
-- A token draws eight images, 13,369,344 bytes, 534,773,760 bytes across the 40 layers. That is 257,949,696 bytes under the e50 expert total. `in_proj_z` and `out_proj` are the same fp8 size as on the e50 pack. Decode of `in_proj_qkv`, `in_proj_z`, `in_proj_a`, and `in_proj_b` is one grid, `gemv_gdn_in`, when those shapes match. Attention `q_proj`, `k_proj`, and `v_proj` use that grid too. The shared gate and up projections use it as well. An fp8 matrix whose K is at most 512, or whose row count is at least 512, uses `gemv_fp8_short`. `out_proj` is that second case. An expert stays on `gemv_mixed_x4`. The fp4 scale is the E8M0 lookup. Prefill of an expert stays on `routed_fp4`. Those kernel times were not measured.
+- Bandwidth ceiling for one decode token when every routed expert image is fp4, 1,671,168 bytes, and the 30 Gated DeltaNet `in_proj_z` and `out_proj` matrices are fp8, 8,650,752 bytes each. `in_proj_qkv` stays fp8. `self_attn.o_proj` is fp8, 8,650,752 bytes. The streaming rate is the same 293.72 GB/s.
+- A token draws eight images, 13,369,344 bytes, 534,773,760 bytes across the 40 layers. That is 257,949,696 bytes under the e50 expert total. `in_proj_z` and `out_proj` are the same fp8 size as on the e50 pack. Decode of `in_proj_qkv`, `in_proj_z`, `in_proj_a`, and `in_proj_b` is one grid, `gemv_gdn_in`, when those shapes match. Attention `q_proj`, `k_proj`, and `v_proj` use that grid too. The shared gate and up projections use it as well. An fp8 matrix whose K is at most 512 uses `gemv_fp8_short`. A wider fp8 matrix, including `linear_attn.out_proj` and `self_attn.o_proj`, uses `gemv_fp8_half`. A pure-fp4 pack decodes an expert on `gemv_fp4_pure` and prefills it on `routed_gate_fp4` and `routed_down_fp4`. The default key/value plane on that pack is `fp8_e4m3`, 10,560 bytes per token of context.
+- Isolated decode times on an M5 Pro with 48 GB, median of eight batches of 32 repeats in one command buffer, context 512. The composed listed kernels are 14,287 µs. Layer 0 is 391 µs and layer 3 is 403 µs. The head is 1,866 µs. `attend_split_fp8` dequantizes each staged key and value into float threadgroup tiles.
+
+| Kernel | Count | µs |
+|---|---:|---:|
+| `gemv_gdn_in` | 30 | 77.9 |
+| attention q/k/v grid | 10 | 59.5 |
+| `linear_attn.out_proj` | 30 | 32.0 |
+| `self_attn.o_proj` | 10 | 31.7 |
+| mix down | 80 | 12.3 |
+| mix up | 80 | 11.4 |
+| inject | 80 | 8.4 |
+| router | 40 | 9.7 |
+| shared gate and up | 40 | 12.7 |
+| shared down | 40 | 8.7 |
+| `gemv_fp4_pure` gate | 40 | 33.0 |
+| `gemv_fp4_pure` down | 40 | 20.2 |
+| `gdn_fused` | 30 | 9.5 |
+| `attend_split_fp8` | 10 | 45.9 |
+| copy of 2048 halves | 200 | 4.9 |
+| `rmsnorm4` | 80 | 7.0 |
+| `lm_head` | 1 | 1866.3 |
 
 | Context | Decode bytes | Decode tok/s |
 |---|---:|---:|
-| 512 | 3,132,722,496 | 93.76 |
-| 1024 | 3,143,208,256 | 93.45 |
-| 4096 | 3,206,122,816 | 91.61 |
-| 10000 | 3,327,036,736 | 88.28 |
-| 32768 | 3,793,325,376 | 77.43 |
+| 512 | 3,046,378,816 | 96.42 |
+| 1024 | 3,051,785,536 | 96.25 |
+| 4096 | 3,084,225,856 | 95.23 |
+| 10000 | 3,146,572,096 | 93.35 |
+| 32768 | 3,387,002,176 | 86.72 |

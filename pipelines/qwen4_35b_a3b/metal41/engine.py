@@ -56,6 +56,7 @@ class Engine:
         }
         root = record.root / "experts"
         self.widths = np.fromfile(root / "widths.bin", dtype=np.uint8)
+        self.pure_fp4 = bool(self.widths.size) and bool(np.all(self.widths == 4))
         self.offsets = np.fromfile(root / "offsets.bin", dtype=np.uint64)
         self.table = None
         self._widths_at = int(self.offsets.nbytes)
@@ -707,7 +708,6 @@ class Engine:
         gain, gain_at, _shape = self.weight(prefix + "hc_norm.weight")
         self._norm4(self.streams, gain, gain_at, self.extra)
         self._linear_from(self.extra, prefix + "block_inject_weight.weight")
-        self._copy(self.keyr, self.half, _HIDDEN)
         encoder = self.encoder
         encoder.setComputePipelineState_(self.lib.pipelines["inject_scales"])
         bind(encoder, 0, self.wide)
@@ -720,7 +720,7 @@ class Engine:
         encoder = self.encoder
         encoder.setComputePipelineState_(self.lib.pipelines["residual_write"])
         bind(encoder, 0, self.streams)
-        bind(encoder, 1, self.half)
+        bind(encoder, 1, self.keyr)
         bind(encoder, 2, self.scales4)
         width = ctypes.c_uint32(_HIDDEN)
         self.held.append(width)
@@ -776,8 +776,9 @@ class Engine:
         )
 
     def _deltanet(self, prefix: str, slot: int, hidden):
-        self._copy(hidden, (self.extra, 0), _HIDDEN)
-        if not self._gdn_inputs((self.extra, 0), prefix):
+        origin = hidden if isinstance(hidden, tuple) else (hidden, 0)
+        if not self._gdn_inputs(origin, prefix):
+            self._copy(origin, (self.extra, 0), _HIDDEN)
             self._linear_from((self.extra, 0), prefix + "linear_attn.in_proj_qkv.weight")
             self._copy(self.wide, self.qkv, 8192)
             self._linear_from((self.extra, 0), prefix + "linear_attn.in_proj_z.weight")
@@ -795,16 +796,17 @@ class Engine:
         return (self.wide, 0)
 
     def _attention(self, prefix: str, slot: int, hidden):
-        self._copy(hidden, (self.extra, 0), _HIDDEN)
+        origin = hidden if isinstance(hidden, tuple) else (hidden, 0)
         qkv_names = (
             ("self_attn.q_proj.weight", 0, 8192, 0),
             ("self_attn.k_proj.weight", 1, 512, 0),
             ("self_attn.v_proj.weight", 2, 512, 0),
         )
         batched = self._gemv_batch(
-            (self.extra, 0), prefix, qkv_names, (self.qkv, self.keyr, self.wide, self.wide)
+            origin, prefix, qkv_names, (self.qkv, self.keyr, self.half, self.wide)
         )
         if not batched:
+            self._copy(origin, (self.extra, 0), _HIDDEN)
             self._linear_from((self.extra, 0), prefix + "self_attn.q_proj.weight")
             self._copy(self.wide, self.qkv, 8192)
         self._split_q()
@@ -820,7 +822,9 @@ class Engine:
         self._store_kv(self.keyr, slot, 0)
         if not batched:
             self._linear_from((self.extra, 0), prefix + "self_attn.v_proj.weight")
-        self._store_kv(self.wide, slot, 1)
+            self._store_kv(self.wide, slot, 1)
+        else:
+            self._store_kv(self.half, slot, 1)
         self._gqa(slot)
         self._threads("sigmoid_mul", (self.half, self.gate), 4096)
         self._linear_from(self.half, prefix + "self_attn.o_proj.weight")
@@ -836,9 +840,14 @@ class Engine:
         self._handoff()
         self._threads("zero_f16", (self.extra,), _HIDDEN)
         self._copy(self.keyr, self.pad, _HIDDEN)
-        self._mixed(layer, 0, 1024, _HIDDEN, 0)
-        self._swiglu_experts(8, 0, 0)
-        self._mixed(layer, 1, _HIDDEN, 512, 32 * 512)
+        if self.pure_fp4:
+            self._fp4_pure(layer, 0, 1024, _HIDDEN, 0)
+            self._swiglu_experts(8, 0, 0)
+            self._fp4_pure(layer, 1, _HIDDEN, 512, 32 * 512)
+        else:
+            self._mixed(layer, 0, 1024, _HIDDEN, 0)
+            self._swiglu_experts(8, 0, 0)
+            self._mixed(layer, 1, _HIDDEN, 512, 32 * 512)
         self._accumulate(8, None, 32, 0)
         self._shared_gpu(prefix, self.keyr)
         return (self.extra, 0)
@@ -862,6 +871,17 @@ class Engine:
         bind(encoder, 5, self.floats)
         self.lib._uints(encoder, 6, (cols, inner, layer, mode, act_stride), self.held)
         encoder.dispatchThreadgroups_threadsPerThreadgroup_(_size(cols // 4, 8), _size(32))
+
+    def _fp4_pure(self, layer: int, mode: int, cols: int, inner: int, act_stride: int) -> None:
+        encoder = self.encoder
+        encoder.setComputePipelineState_(self.lib.pipelines["gemv_fp4_pure"])
+        bind(encoder, 0, self.pad)
+        bind(encoder, 1, self.record.experts)
+        bind(encoder, 2, self.table)
+        bind(encoder, 3, self.pack)
+        bind(encoder, 4, self.floats)
+        self.lib._uints(encoder, 5, (cols, inner, layer, mode, act_stride), self.held)
+        encoder.dispatchThreadgroups_threadsPerThreadgroup_(_size(cols // 32, 8), _size(256))
 
     def _routed_group(self, group: list[tuple[int, float]], bits: int, region: int) -> None:
         kind = "matmul_fp8_experts" if bits == 8 else "matmul_fp4_experts"
@@ -1088,11 +1108,10 @@ class Engine:
 
     def _head(self, mixer: str = "model.language_model.hyper_connection_mixer.") -> None:
         self._read(mixer)
-        self._copy(self.wide, self.pad, _HIDDEN)
         head, offset, shape = self.weight("lm_head.weight")
         cols, inner = int(shape[0]), int(shape[1])
         encoder = self.encoder
-        bind(encoder, 0, self.pad)
+        bind(encoder, 0, self.wide)
         if self._fp8("lm_head.weight"):
             encoder.setComputePipelineState_(self.lib.pipelines["gemv_fp8_f32"])
             bind(encoder, 1, head, offset)
@@ -1116,7 +1135,7 @@ class Engine:
         if self._fp4(name):
             message = f"{name} is fp4"
             raise RuntimeError(message)
-        if self._fp8(name) and cols % 4 == 0 and inner % 4 == 0 and (inner <= 512 or cols >= 512):
+        if self._fp8(name) and cols % 4 == 0 and inner % 4 == 0 and inner <= 512:
             encoder = self.encoder
             encoder.setComputePipelineState_(self.lib.pipelines["gemv_fp8_short"])
             if isinstance(source, tuple):
@@ -1134,7 +1153,7 @@ class Engine:
             if inner >= 8192 and inner % 32 == 0 and 4 < cols <= 32:
                 parts = 32
             elif inner >= 8192 and inner % 16 == 0 and cols <= 256:
-                parts = 16
+                parts = 8
             if parts:
                 self._gemv_split(source, handle, offset, cols, inner, parts)
                 return cols
@@ -1418,6 +1437,16 @@ class Engine:
         encoder.dispatchThreadgroups_threadsPerThreadgroup_(_size(16), _size(32))
 
     def _copy(self, src, dest, count: int) -> None:
+        if count % 4 == 0:
+            encoder = self.encoder
+            encoder.setComputePipelineState_(self.lib.pipelines["copy_f16x4"])
+            for index, item in enumerate((src, dest)):
+                if isinstance(item, tuple):
+                    bind(encoder, index, item[0], int(item[1]))
+                else:
+                    bind(encoder, index, item)
+            encoder.dispatchThreads_threadsPerThreadgroup_(_size(count // 4), _size(256))
+            return
         self._threads("copy_f16", (src, dest), count)
 
     def _rope(self, data, heads: int, stride: int) -> None:

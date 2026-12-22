@@ -27,8 +27,8 @@ CHUNK = 2048
 _HIDDEN = 2048
 _WIN = 2048
 _QPACK = CHUNK * 8
-# Each group writes a 32-row tile, so 256 experts can add up to 31 empty rows each.
-_STAGED = CHUNK * 8 + 31 * 256
+# Each group writes a padded tile. Mixed packs pad to 32. A pure-fp4 pack pads to 64.
+_STAGED = CHUNK * 8 + 63 * 256
 _TILES = _STAGED // 32
 _STREAM = 8192
 _EOS = 248044
@@ -57,7 +57,7 @@ class _Work:
         self.gate512 = alloc(rows * 512 * 2)
         self.up512 = alloc(rows * 512 * 2)
         # Gather is packed, plus one tile the last group may read. Outputs keep the tile padding.
-        self.gather = alloc((rows * 8 + 32) * _HIDDEN * 2)
+        self.gather = alloc((rows * 8 + 64) * _HIDDEN * 2)
         self.expert = alloc(_STAGED * _HIDDEN * 4)
         self.mid = alloc(_STAGED * 512 * 2)
         self.index = alloc(_STAGED * 4)
@@ -767,11 +767,12 @@ def _route(engine, work: _Work, prefix: str, count: int) -> None:
 def _bin_routes(engine, work: _Work, count: int) -> None:
     _dispatch(engine, "zero_u32", (work.route_counts,), (), 256)
     _groups(engine, "route_count", (work.route, work.route_counts), (count,), 256, 32)
+    tile = 64 if engine.pure_fp4 else 32
     _dispatch(
         engine,
         "route_bases",
         (work.route, work.route_counts, work.bins),
-        (count,),
+        (count, tile),
         1,
         threads=1,
     )
@@ -779,7 +780,7 @@ def _bin_routes(engine, work: _Work, count: int) -> None:
         engine,
         "route_tiles",
         (work.route_counts, work.bins, work.tiles),
-        (),
+        (tile,),
         1,
         threads=1,
     )
@@ -813,23 +814,41 @@ def _experts(engine, work: _Work, prefix: str, layer: int, count: int) -> None:
         256,
         256,
     )
-    _groups(
-        engine,
-        "routed_gate",
-        (
-            work.gather,
-            engine.record.experts,
-            engine.table,
-            (engine.table, engine._widths_at),
-            work.route_counts,
-            work.tiles,
-            work.expert,
-        ),
-        (layer,),
-        8,
-        128,
-        _TILES,
-    )
+    if engine.pure_fp4:
+        _groups(
+            engine,
+            "routed_gate_fp4",
+            (
+                work.gather,
+                engine.record.experts,
+                engine.table,
+                work.route_counts,
+                work.tiles,
+                work.expert,
+            ),
+            (layer,),
+            16,
+            128,
+            _TILES,
+        )
+    else:
+        _groups(
+            engine,
+            "routed_gate",
+            (
+                work.gather,
+                engine.record.experts,
+                engine.table,
+                (engine.table, engine._widths_at),
+                work.route_counts,
+                work.tiles,
+                work.expert,
+            ),
+            (layer,),
+            8,
+            128,
+            _TILES,
+        )
     _dispatch(
         engine,
         "swiglu_rows",
@@ -841,23 +860,41 @@ def _experts(engine, work: _Work, prefix: str, layer: int, count: int) -> None:
         _sync_grams(engine, layer)
         recorder.capture(work, layer, count)
         return
-    _groups(
-        engine,
-        "routed_down",
-        (
-            engine.record.experts,
-            engine.table,
-            (engine.table, engine._widths_at),
-            work.route_counts,
-            work.tiles,
-            work.expert,
-            work.mid,
-        ),
-        (layer,),
-        16,
-        128,
-        _TILES,
-    )
+    if engine.pure_fp4:
+        _groups(
+            engine,
+            "routed_down_fp4",
+            (
+                engine.record.experts,
+                engine.table,
+                work.route_counts,
+                work.tiles,
+                work.expert,
+                work.mid,
+            ),
+            (layer,),
+            32,
+            128,
+            _TILES,
+        )
+    else:
+        _groups(
+            engine,
+            "routed_down",
+            (
+                engine.record.experts,
+                engine.table,
+                (engine.table, engine._widths_at),
+                work.route_counts,
+                work.tiles,
+                work.expert,
+                work.mid,
+            ),
+            (layer,),
+            16,
+            128,
+            _TILES,
+        )
     engine._threads("zero_f32", (work.f32,), count * _HIDDEN)
     _groups(
         engine,
