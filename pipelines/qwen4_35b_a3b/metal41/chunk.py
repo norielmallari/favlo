@@ -273,7 +273,7 @@ def _chunk_body(
             _deltanet(engine, work, prefix, layer - layer // 4, count)
         _inject(engine, work, prefix + "attn_hyper_connection.", count)
         _mix(engine, work, prefix + "mlp_hyper_connection.", count)
-        _route(engine, work, prefix, count)
+        _route(engine, work, prefix, layer, count)
         engine._count_routes(work.route, layer, count, prefill=True, stride=16)
         _experts(engine, work, prefix, layer, count)
         _submit(engine)
@@ -758,29 +758,29 @@ def _tile128(n: int) -> int:
     return ((n + 127) // 128) * 128
 
 
-def _route(engine, work: _Work, prefix: str, count: int) -> None:
+def _route(engine, work: _Work, prefix: str, layer: int, count: int) -> None:
     _dense(engine, work.hidden, prefix + "mlp.gate.weight", count, work.logits)
     _groups(engine, "router8_rows", (work.logits, work.route), (), count, 256)
-    _bin_routes(engine, work, count)
+    _bin_routes(engine, work, layer, count)
 
 
-def _bin_routes(engine, work: _Work, count: int) -> None:
+def _bin_routes(engine, work: _Work, layer: int, count: int) -> None:
     _dispatch(engine, "zero_u32", (work.route_counts,), (), 256)
     _groups(engine, "route_count", (work.route, work.route_counts), (count,), 256, 32)
-    tile = 64 if engine.pure_fp4 else 32
+    tile = 64
     _dispatch(
         engine,
         "route_bases",
-        (work.route, work.route_counts, work.bins),
-        (count, tile),
+        (work.route, work.route_counts, work.bins, (engine.table, engine._widths_at)),
+        (count, tile, layer),
         1,
         threads=1,
     )
     _dispatch(
         engine,
         "route_tiles",
-        (work.route_counts, work.bins, work.tiles),
-        (tile,),
+        (work.route_counts, work.bins, work.tiles, (engine.table, engine._widths_at)),
+        (tile, layer),
         1,
         threads=1,
     )
@@ -845,7 +845,7 @@ def _experts(engine, work: _Work, prefix: str, layer: int, count: int) -> None:
                 work.expert,
             ),
             (layer,),
-            8,
+            16,
             128,
             _TILES,
         )
@@ -891,7 +891,7 @@ def _experts(engine, work: _Work, prefix: str, layer: int, count: int) -> None:
                 work.mid,
             ),
             (layer,),
-            16,
+            32,
             128,
             _TILES,
         )

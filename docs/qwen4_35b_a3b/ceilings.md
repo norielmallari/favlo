@@ -21,7 +21,7 @@
 
 ## Decode kernels
 
-- Decode attention is `attend_split` and `attend_combine`. A slice is 256 keys. Eight query heads share each key load, and a slice stages eight keys.
+- Decode attention is `attend_split` and `attend_combine`. A slice is 256 keys. Eight query heads share each key load, a slice stages eight keys, and each of those eight simdgroups loads one staged key and value.
 - An fp8 GEMV with K of 8192 and up to 256 rows is `gemv_fp8_part` plus `gemv_fp8_reduce`. Every wider fp8 matrix stays on `gemv_fp8_half`.
 - Context 1024, first token, the isolated dispatches that returned a GPU start. Three hundred seventy-one dispatches per token, including `gemv_fp8_reduce`, returned a zero GPU start and are absent from this table and from the totals. This table is that forward, before the fused Gated DeltaNet kernels and before `gemv_fp8_half` kept two partial sums, so it is not the current kernel ceiling.
 

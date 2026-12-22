@@ -870,7 +870,7 @@ class Engine:
         bind(encoder, 4, self.pack)
         bind(encoder, 5, self.floats)
         self.lib._uints(encoder, 6, (cols, inner, layer, mode, act_stride), self.held)
-        encoder.dispatchThreadgroups_threadsPerThreadgroup_(_size(cols // 4, 8), _size(32))
+        encoder.dispatchThreadgroups_threadsPerThreadgroup_(_size(cols // 32, 8), _size(256))
 
     def _fp4_pure(self, layer: int, mode: int, cols: int, inner: int, act_stride: int) -> None:
         encoder = self.encoder

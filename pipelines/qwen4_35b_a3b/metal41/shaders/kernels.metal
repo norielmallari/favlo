@@ -362,6 +362,7 @@ kernel void gemv_fp8_x4_experts(
     }
 }
 
+// Mixed decode. Thirty-two rows share one staged activation. Width 8 stays fp8.
 kernel void gemv_mixed_x4(
     device const half* activation [[buffer(0)]],
     device const uchar* images [[buffer(1)]],
@@ -375,9 +376,11 @@ kernel void gemv_mixed_x4(
     constant uint& mode [[buffer(9)]],
     constant uint& act_stride [[buffer(10)]],
     uint lane [[thread_index_in_simdgroup]],
+    uint sg [[simdgroup_index_in_threadgroup]],
+    uint tid [[thread_index_in_threadgroup]],
     uint2 tgid [[threadgroup_position_in_grid]])
 {
-    uint row0 = tgid.x * 4u;
+    uint row0 = tgid.x * 32u + sg * 4u;
     uint slot = layer * 256u + ids[tgid.y];
     bool fp8 = widths[slot] == 8u;
     uint gate_data = fp8 ? 2097152u : 1048576u;
@@ -389,59 +392,93 @@ kernel void gemv_mixed_x4(
         scale_at = data + down_data;
     }
     device const half* act = activation + (act_stride == 0u ? 0u : tgid.y * act_stride);
+    threadgroup half staged[2048];
+    for (uint i = tid; i < inner; i += 256u) {
+        staged[i] = act[i];
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
     device const uchar* codes = images + data;
     device const uchar* scales = images + scale_at;
+    uint blocks = inner >> 5u;
     float4 acc = float4(0.0f);
+    float4 acc2 = float4(0.0f);
     if (fp8) {
-        uint blocks = inner >> 5u;
         device const uchar* rows = codes + (ulong)row0 * inner;
         device const uchar* row_scales = scales + (ulong)row0 * blocks;
         uint words = inner >> 2u;
-        for (uint i = lane; i < words; i += 32u) {
+        uint i = lane;
+        for (; i + 32u < words; i += 64u) {
             uint k = i << 2u;
             uint block = k >> 5u;
-            half4 loaded = *(device const half4*)(act + k);
+            half4 loaded = *(threadgroup const half4*)(staged + k);
             float4 a = float4(loaded);
-            uint w0 = *(device const uint*)(rows + k);
-            uint w1 = *(device const uint*)(rows + inner + k);
-            uint w2 = *(device const uint*)(rows + inner * 2u + k);
-            uint w3 = *(device const uint*)(rows + inner * 3u + k);
-            acc.x = fma(qwen4_fp8_dot4(w0, QWEN4_E8M0_LUT[row_scales[block]], a.x, a.y, a.z, a.w), 1.0f, acc.x);
-            acc.y = fma(qwen4_fp8_dot4(w1, QWEN4_E8M0_LUT[row_scales[blocks + block]], a.x, a.y, a.z, a.w), 1.0f, acc.y);
-            acc.z = fma(qwen4_fp8_dot4(w2, QWEN4_E8M0_LUT[row_scales[blocks * 2u + block]], a.x, a.y, a.z, a.w), 1.0f, acc.z);
-            acc.w = fma(qwen4_fp8_dot4(w3, QWEN4_E8M0_LUT[row_scales[blocks * 3u + block]], a.x, a.y, a.z, a.w), 1.0f, acc.w);
+            acc.x = fma(qwen4_fp8_dot4(*(device const uint*)(rows + k), QWEN4_E8M0_LUT[row_scales[block]], a.x, a.y, a.z, a.w), 1.0f, acc.x);
+            acc.y = fma(qwen4_fp8_dot4(*(device const uint*)(rows + inner + k), QWEN4_E8M0_LUT[row_scales[blocks + block]], a.x, a.y, a.z, a.w), 1.0f, acc.y);
+            acc.z = fma(qwen4_fp8_dot4(*(device const uint*)(rows + inner * 2u + k), QWEN4_E8M0_LUT[row_scales[blocks * 2u + block]], a.x, a.y, a.z, a.w), 1.0f, acc.z);
+            acc.w = fma(qwen4_fp8_dot4(*(device const uint*)(rows + inner * 3u + k), QWEN4_E8M0_LUT[row_scales[blocks * 3u + block]], a.x, a.y, a.z, a.w), 1.0f, acc.w);
+            uint i2 = i + 32u;
+            uint k2 = i2 << 2u;
+            uint block2 = k2 >> 5u;
+            half4 loaded2 = *(threadgroup const half4*)(staged + k2);
+            float4 b = float4(loaded2);
+            acc2.x = fma(qwen4_fp8_dot4(*(device const uint*)(rows + k2), QWEN4_E8M0_LUT[row_scales[block2]], b.x, b.y, b.z, b.w), 1.0f, acc2.x);
+            acc2.y = fma(qwen4_fp8_dot4(*(device const uint*)(rows + inner + k2), QWEN4_E8M0_LUT[row_scales[blocks + block2]], b.x, b.y, b.z, b.w), 1.0f, acc2.y);
+            acc2.z = fma(qwen4_fp8_dot4(*(device const uint*)(rows + inner * 2u + k2), QWEN4_E8M0_LUT[row_scales[blocks * 2u + block2]], b.x, b.y, b.z, b.w), 1.0f, acc2.z);
+            acc2.w = fma(qwen4_fp8_dot4(*(device const uint*)(rows + inner * 3u + k2), QWEN4_E8M0_LUT[row_scales[blocks * 3u + block2]], b.x, b.y, b.z, b.w), 1.0f, acc2.w);
+        }
+        for (; i < words; i += 32u) {
+            uint k = i << 2u;
+            uint block = k >> 5u;
+            half4 loaded = *(threadgroup const half4*)(staged + k);
+            float4 a = float4(loaded);
+            acc.x = fma(qwen4_fp8_dot4(*(device const uint*)(rows + k), QWEN4_E8M0_LUT[row_scales[block]], a.x, a.y, a.z, a.w), 1.0f, acc.x);
+            acc.y = fma(qwen4_fp8_dot4(*(device const uint*)(rows + inner + k), QWEN4_E8M0_LUT[row_scales[blocks + block]], a.x, a.y, a.z, a.w), 1.0f, acc.y);
+            acc.z = fma(qwen4_fp8_dot4(*(device const uint*)(rows + inner * 2u + k), QWEN4_E8M0_LUT[row_scales[blocks * 2u + block]], a.x, a.y, a.z, a.w), 1.0f, acc.z);
+            acc.w = fma(qwen4_fp8_dot4(*(device const uint*)(rows + inner * 3u + k), QWEN4_E8M0_LUT[row_scales[blocks * 3u + block]], a.x, a.y, a.z, a.w), 1.0f, acc.w);
         }
     } else {
         uint stride = inner >> 1u;
-        uint blocks = inner >> 5u;
         device const uchar* rows = codes + (ulong)row0 * stride;
         device const uchar* row_scales = scales + (ulong)row0 * blocks;
         uint words = inner >> 3u;
-        for (uint i = lane; i < words; i += 32u) {
+        uint i = lane;
+        for (; i + 32u < words; i += 64u) {
             uint block = i >> 2u;
             uint k = i << 3u;
-            half4 h0 = *(device const half4*)(act + k);
-            half4 h1 = *(device const half4*)(act + k + 4u);
+            half4 h0 = *(threadgroup const half4*)(staged + k);
+            half4 h1 = *(threadgroup const half4*)(staged + k + 4u);
             float4 a0 = float4(h0);
             float4 a1 = float4(h1);
-            acc.x = fma(
-                QWEN4_E8M0_LUT[row_scales[block]],
-                qwen4_fp4_dot(((device const uint*)rows)[i], a0, a1),
-                acc.x);
-            acc.y = fma(
-                QWEN4_E8M0_LUT[row_scales[blocks + block]],
-                qwen4_fp4_dot(((device const uint*)(rows + stride))[i], a0, a1),
-                acc.y);
-            acc.z = fma(
-                QWEN4_E8M0_LUT[row_scales[blocks * 2u + block]],
-                qwen4_fp4_dot(((device const uint*)(rows + stride * 2u))[i], a0, a1),
-                acc.z);
-            acc.w = fma(
-                QWEN4_E8M0_LUT[row_scales[blocks * 3u + block]],
-                qwen4_fp4_dot(((device const uint*)(rows + stride * 3u))[i], a0, a1),
-                acc.w);
+            acc.x = fma(QWEN4_E8M0_LUT[row_scales[block]], qwen4_fp4_dot(((device const uint*)rows)[i], a0, a1), acc.x);
+            acc.y = fma(QWEN4_E8M0_LUT[row_scales[blocks + block]], qwen4_fp4_dot(((device const uint*)(rows + stride))[i], a0, a1), acc.y);
+            acc.z = fma(QWEN4_E8M0_LUT[row_scales[blocks * 2u + block]], qwen4_fp4_dot(((device const uint*)(rows + stride * 2u))[i], a0, a1), acc.z);
+            acc.w = fma(QWEN4_E8M0_LUT[row_scales[blocks * 3u + block]], qwen4_fp4_dot(((device const uint*)(rows + stride * 3u))[i], a0, a1), acc.w);
+            uint i2 = i + 32u;
+            uint block2 = i2 >> 2u;
+            uint k2 = i2 << 3u;
+            half4 g0 = *(threadgroup const half4*)(staged + k2);
+            half4 g1 = *(threadgroup const half4*)(staged + k2 + 4u);
+            float4 b0 = float4(g0);
+            float4 b1 = float4(g1);
+            acc2.x = fma(QWEN4_E8M0_LUT[row_scales[block2]], qwen4_fp4_dot(((device const uint*)rows)[i2], b0, b1), acc2.x);
+            acc2.y = fma(QWEN4_E8M0_LUT[row_scales[blocks + block2]], qwen4_fp4_dot(((device const uint*)(rows + stride))[i2], b0, b1), acc2.y);
+            acc2.z = fma(QWEN4_E8M0_LUT[row_scales[blocks * 2u + block2]], qwen4_fp4_dot(((device const uint*)(rows + stride * 2u))[i2], b0, b1), acc2.z);
+            acc2.w = fma(QWEN4_E8M0_LUT[row_scales[blocks * 3u + block2]], qwen4_fp4_dot(((device const uint*)(rows + stride * 3u))[i2], b0, b1), acc2.w);
+        }
+        for (; i < words; i += 32u) {
+            uint block = i >> 2u;
+            uint k = i << 3u;
+            half4 h0 = *(threadgroup const half4*)(staged + k);
+            half4 h1 = *(threadgroup const half4*)(staged + k + 4u);
+            float4 a0 = float4(h0);
+            float4 a1 = float4(h1);
+            acc.x = fma(QWEN4_E8M0_LUT[row_scales[block]], qwen4_fp4_dot(((device const uint*)rows)[i], a0, a1), acc.x);
+            acc.y = fma(QWEN4_E8M0_LUT[row_scales[blocks + block]], qwen4_fp4_dot(((device const uint*)(rows + stride))[i], a0, a1), acc.y);
+            acc.z = fma(QWEN4_E8M0_LUT[row_scales[blocks * 2u + block]], qwen4_fp4_dot(((device const uint*)(rows + stride * 2u))[i], a0, a1), acc.z);
+            acc.w = fma(QWEN4_E8M0_LUT[row_scales[blocks * 3u + block]], qwen4_fp4_dot(((device const uint*)(rows + stride * 3u))[i], a0, a1), acc.w);
         }
     }
+    acc += acc2;
     acc.x = simd_sum(acc.x);
     acc.y = simd_sum(acc.y);
     acc.z = simd_sum(acc.z);
@@ -2770,15 +2807,13 @@ kernel void attend_split(
     uint step = begin;
     uint phase = 0u;
     uint held = min(8u, end - step);
-    if (sim == 0u) {
-        for (uint t = 0u; t < held; ++t) {
-            device const half* ks = cache + (key_slot + step + t) * 256u;
-            device const half* vs = cache + (value_slot + step + t) * 256u;
-            *(threadgroup half4*)(shared_k[0][t] + qbase) = *(device const half4*)(ks + qbase);
-            *(threadgroup half4*)(shared_k[0][t] + qbase + 4u) = *(device const half4*)(ks + qbase + 4u);
-            *(threadgroup half4*)(shared_v[0][t] + qbase) = *(device const half4*)(vs + qbase);
-            *(threadgroup half4*)(shared_v[0][t] + qbase + 4u) = *(device const half4*)(vs + qbase + 4u);
-        }
+    if (sim < held) {
+        device const half* ks = cache + (key_slot + step + sim) * 256u;
+        device const half* vs = cache + (value_slot + step + sim) * 256u;
+        *(threadgroup half4*)(shared_k[0][sim] + qbase) = *(device const half4*)(ks + qbase);
+        *(threadgroup half4*)(shared_k[0][sim] + qbase + 4u) = *(device const half4*)(ks + qbase + 4u);
+        *(threadgroup half4*)(shared_v[0][sim] + qbase) = *(device const half4*)(vs + qbase);
+        *(threadgroup half4*)(shared_v[0][sim] + qbase + 4u) = *(device const half4*)(vs + qbase + 4u);
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     step += held;
@@ -2786,16 +2821,14 @@ kernel void attend_split(
         uint next = 0u;
         if (step < end) {
             next = min(8u, end - step);
-            if (sim == 0u) {
+            if (sim < next) {
                 uint dest = phase ^ 1u;
-                for (uint t = 0u; t < next; ++t) {
-                    device const half* ks = cache + (key_slot + step + t) * 256u;
-                    device const half* vs = cache + (value_slot + step + t) * 256u;
-                    *(threadgroup half4*)(shared_k[dest][t] + qbase) = *(device const half4*)(ks + qbase);
-                    *(threadgroup half4*)(shared_k[dest][t] + qbase + 4u) = *(device const half4*)(ks + qbase + 4u);
-                    *(threadgroup half4*)(shared_v[dest][t] + qbase) = *(device const half4*)(vs + qbase);
-                    *(threadgroup half4*)(shared_v[dest][t] + qbase + 4u) = *(device const half4*)(vs + qbase + 4u);
-                }
+                device const half* ks = cache + (key_slot + step + sim) * 256u;
+                device const half* vs = cache + (value_slot + step + sim) * 256u;
+                *(threadgroup half4*)(shared_k[dest][sim] + qbase) = *(device const half4*)(ks + qbase);
+                *(threadgroup half4*)(shared_k[dest][sim] + qbase + 4u) = *(device const half4*)(ks + qbase + 4u);
+                *(threadgroup half4*)(shared_v[dest][sim] + qbase) = *(device const half4*)(vs + qbase);
+                *(threadgroup half4*)(shared_v[dest][sim] + qbase + 4u) = *(device const half4*)(vs + qbase + 4u);
             }
         }
         for (uint t = 0u; t < held; ++t) {
@@ -3405,8 +3438,10 @@ kernel void route_bases(
     device const uchar* route [[buffer(0)]],
     device const uint* counts [[buffer(1)]],
     device uint* packed [[buffer(2)]],
-    constant uint& tokens [[buffer(3)]],
-    constant uint& tile [[buffer(4)]],
+    device const uchar* widths [[buffer(3)]],
+    constant uint& tokens [[buffer(4)]],
+    constant uint& tile [[buffer(5)]],
+    constant uint& layer [[buffer(6)]],
     uint tid [[thread_position_in_grid]])
 {
     if (tid != 0u) {
@@ -3414,12 +3449,13 @@ kernel void route_bases(
     }
     uint cursor = 0u;
     uint gather = 0u;
-    uint mask = tile - 1u;
     device uint* bases = packed;
     device uint* rows = packed + 256u;
     device uint* order = packed + 512u;
     for (uint expert = 0u; expert < 256u; ++expert) {
         uint n = counts[expert];
+        uint width = widths[layer * 256u + expert] == 8u ? 32u : tile;
+        uint mask = width - 1u;
         bases[expert] = cursor;
         rows[expert] = gather;
         if (n > 0u) {
@@ -3451,7 +3487,9 @@ kernel void route_tiles(
     device const uint* counts [[buffer(0)]],
     device const uint* packed [[buffer(1)]],
     device uint* jobs [[buffer(2)]],
-    constant uint& tile [[buffer(3)]],
+    device const uchar* widths [[buffer(3)]],
+    constant uint& tile [[buffer(4)]],
+    constant uint& layer [[buffer(5)]],
     uint tid [[thread_position_in_grid]])
 {
     if (tid != 0u) {
@@ -3459,11 +3497,12 @@ kernel void route_tiles(
     }
     uint nused = packed[768];
     uint written = 0u;
-    uint mask = tile - 1u;
-    uint shift = tile == 64u ? 6u : 5u;
     for (uint step = 0u; step < nused && written < 760u; ++step) {
         uint expert = packed[512u + step];
         uint count = counts[expert];
+        uint width = widths[layer * 256u + expert] == 8u ? 32u : tile;
+        uint mask = width - 1u;
+        uint shift = width == 64u ? 6u : 5u;
         uint tiles = ((count + mask) & ~mask) >> shift;
         uint base = packed[expert];
         uint gather = packed[256u + expert];
@@ -3643,8 +3682,6 @@ kernel void routed_gate(
     uint out_row = jobs[at + 2u];
     uint src = jobs[at + 3u];
     uint count = counts[expert];
-    uint rows = (count + 31u) & ~31u;
-    uint col = tgid.x * 128u;
     ulong image = bases[layer * 256u + expert];
     bool fp8 = bits[layer * 256u + expert] == 8u;
     uint gate_span = fp8 ? 2097152u : 1048576u;
@@ -3652,9 +3689,16 @@ kernel void routed_gate(
     device half* act = (device half*)(gather + src * 2048u);
     device float* gated = expert_out + out_row * 1024u;
     if (fp8) {
+        if (tgid.x >= 8u) {
+            return;
+        }
+        uint rows = (count + 31u) & ~31u;
+        uint col = tgid.x * 128u;
         routed_fp8(act, gate, gate + gate_span, gated, rows, 1024u, 2048u, col, row_tile);
     } else {
-        routed_fp4(act, gate, gate + gate_span, gated, rows, 1024u, 2048u, col, row_tile);
+        uint rows = (count + 63u) & ~63u;
+        uint col = tgid.x * 64u;
+        routed_fp4_wide(act, gate, gate + gate_span, gated, rows, 1024u, 2048u, col, row_tile);
     }
 }
 
@@ -3680,8 +3724,6 @@ kernel void routed_down(
     uint row_tile = jobs[at + 1u];
     uint out_row = jobs[at + 2u];
     uint count = counts[expert];
-    uint rows = (count + 31u) & ~31u;
-    uint col = tgid.x * 128u;
     ulong image = bases[layer * 256u + expert];
     bool fp8 = bits[layer * 256u + expert] == 8u;
     uint gate_span = fp8 ? 2097152u : 1048576u;
@@ -3690,9 +3732,16 @@ kernel void routed_down(
     device half* mid_rows = (device half*)(mid + out_row * 512u);
     device float* down_rows = expert_out + out_row * 2048u;
     if (fp8) {
+        if (tgid.x >= 16u) {
+            return;
+        }
+        uint rows = (count + 31u) & ~31u;
+        uint col = tgid.x * 128u;
         routed_fp8(mid_rows, down, down + down_span, down_rows, rows, 2048u, 512u, col, row_tile);
     } else {
-        routed_fp4(mid_rows, down, down + down_span, down_rows, rows, 2048u, 512u, col, row_tile);
+        uint rows = (count + 63u) & ~63u;
+        uint col = tgid.x * 64u;
+        routed_fp4_wide(mid_rows, down, down + down_span, down_rows, rows, 2048u, 512u, col, row_tile);
     }
 }
 
