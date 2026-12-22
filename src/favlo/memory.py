@@ -221,6 +221,7 @@ class Memory:
         self._budget_query: Any = None
         self._account_dirty = False
         self._reclaim_mark = 0
+        self._reclaim_ready = False
         self._fence: Any = None
         self._wait_fence = False
         self._commands: dict[int, Any] = {}
@@ -242,7 +243,9 @@ class Memory:
     def pending(self) -> int:
         with self._lock:
             self._retire_pending()
-            return self._pending
+            value = self._pending
+        self._flush_account()
+        return value
 
     def set_max_memory(self, text: str | int | None) -> None:
         """Cap ``budget()``. Empty clears the cap. Reclaim waits stay uncapped."""
@@ -316,7 +319,10 @@ class Memory:
         """
         with self._lock:
             query = self._budget_query
+            if query is not None:
+                self._retire_pending()
         if query is not None:
+            self._flush_account()
             answer = query()
             if isinstance(answer, bool) or not isinstance(answer, int) or answer < 0:
                 message = "the serve process returned no budget"
@@ -333,7 +339,9 @@ class Memory:
 
     def room(self) -> int:
         """Bytes a new span may take after this process's own live and pending counts."""
-        return max(0, self.budget() - self.live - self.pending)
+        pending = self.pending
+        live = self.live
+        return max(0, self.budget() - live - pending)
 
     def wire_room(self) -> int:
         """Bytes this device can still wire inside its recommended working set.
@@ -863,6 +871,7 @@ class Memory:
         sample = device.heapBufferSizeAndAlignWithLength_options_(16, self._options("shared"))
         self._align = max(int(sample.align), 256)
         self._reclaim_mark = reclaimable_bytes()
+        self._reclaim_ready = True
         return device
 
     def _options(self, storage: str) -> int:
@@ -1121,7 +1130,17 @@ class Memory:
         self._drop_idle_segments()
 
     def _retire_pending(self) -> None:
+        """Drain returning and pending bytes when reclaimable pages rise.
+
+        The mark follows the last sample, including a drop. A rise is measured
+        from that sample, so pages that return after a load still clear the
+        bytes this process kept as returning.
+        """
         now = reclaimable_bytes()
+        if not self._reclaim_ready:
+            self._reclaim_mark = now
+            self._reclaim_ready = True
+            return
         delta = now - self._reclaim_mark
         if delta > 0:
             take = min(self._returning, delta)
@@ -1132,8 +1151,7 @@ class Memory:
             if rest > 0 and self._pending:
                 self._pending = max(0, self._pending - rest)
                 self._account_dirty = True
-        if now > self._reclaim_mark:
-            self._reclaim_mark = now
+        self._reclaim_mark = now
 
     def _require(self, handle: Any) -> _Span:
         found = self._lookup(handle)

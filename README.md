@@ -170,7 +170,7 @@ Weights follow the Open Compute Project *Microscaling Formats (MX) Specification
 - `close` frees that owner's spans.
 - The next request stays queued while an allocation or a release is still open.
 - The reclaim wait ends when those pages are reclaimable, or when the reclaimable count stops rising.
-- Bytes still held stay in the budget as returning.
+- Bytes still held stay in the budget as returning until reclaimable pages rise.
 - At open, the pipeline reads the budget and shrinks the one knob it owns until the request fits.
 - The request keeps the resolution, the frame count, and the duration it named.
 - When the minimum working set does not fit, the pipeline refuses to open.

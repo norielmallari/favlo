@@ -53,7 +53,7 @@ def confirm_release(owner: str, before: int, held: int) -> None:
     if freed <= 0:
         return
     if not memory.confirm_released(int(before), freed):
-        memory.note_returning(freed)
+        memory.note_shortfall(int(before), freed)
 
 
 def finish_release(owner: str, before: int, held: int) -> None:

@@ -71,6 +71,7 @@ def _freeze_reclaimable(monkeypatch: Any, value: int) -> dict[str, int]:
     monkeypatch.setattr("favlo.memory.reclaimable_bytes", lambda: state["n"])
     with memory._lock:
         memory._reclaim_mark = value
+        memory._reclaim_ready = True
     return state
 
 
@@ -78,7 +79,12 @@ def test_a_released_heap_stays_in_the_budget_until_the_kernel_reports_it(monkeyp
     owner = mint_owner("returning")
     handle = memory.allocate(1 << 20, owner=owner, heap="scratch")
     with memory._lock:
-        saved = (memory._reclaim_mark, memory._pending, memory._returning)
+        saved = (
+            memory._reclaim_mark,
+            memory._reclaim_ready,
+            memory._pending,
+            memory._returning,
+        )
     state = _freeze_reclaimable(monkeypatch, 90_000_000_000)
     try:
         before = memory.budget()
@@ -92,14 +98,24 @@ def test_a_released_heap_stays_in_the_budget_until_the_kernel_reports_it(monkeyp
             memory.release(handle)
         memory.sweep(owner)
         with memory._lock:
-            memory._reclaim_mark, memory._pending, memory._returning = saved
+            (
+                memory._reclaim_mark,
+                memory._reclaim_ready,
+                memory._pending,
+                memory._returning,
+            ) = saved
 
 
 def test_discard_then_release_counts_the_span_once(monkeypatch: Any) -> None:
     owner = mint_owner("returning")
     handle = memory.allocate(1 << 20, owner=owner, heap="scratch")
     with memory._lock:
-        saved = (memory._reclaim_mark, memory._pending, memory._returning)
+        saved = (
+            memory._reclaim_mark,
+            memory._reclaim_ready,
+            memory._pending,
+            memory._returning,
+        )
     state = _freeze_reclaimable(monkeypatch, 90_000_000_000)
     try:
         before = memory.budget()
@@ -114,7 +130,70 @@ def test_discard_then_release_counts_the_span_once(monkeypatch: Any) -> None:
             memory.release(handle)
         memory.sweep(owner)
         with memory._lock:
-            memory._reclaim_mark, memory._pending, memory._returning = saved
+            (
+                memory._reclaim_mark,
+                memory._reclaim_ready,
+                memory._pending,
+                memory._returning,
+            ) = saved
+
+
+def test_returning_bytes_drain_after_reclaimable_pages_drop_and_rise(
+    monkeypatch: Any,
+) -> None:
+    held = 1 << 20
+    high = 90_000_000_000
+    low = high - held
+    with memory._lock:
+        saved = (
+            memory._reclaim_mark,
+            memory._reclaim_ready,
+            memory._pending,
+            memory._returning,
+        )
+    state = _freeze_reclaimable(monkeypatch, high)
+    try:
+        memory._returning = 0
+        memory.budget()
+        state["n"] = low
+        memory.budget()
+        memory.note_returning(held)
+        assert memory._returning == held
+        state["n"] = high
+        memory.budget()
+        assert memory._returning == 0
+        assert memory._reclaim_mark == high
+    finally:
+        with memory._lock:
+            (
+                memory._reclaim_mark,
+                memory._reclaim_ready,
+                memory._pending,
+                memory._returning,
+            ) = saved
+
+
+def test_a_short_media_reclaim_notes_only_the_pages_still_missing(
+    monkeypatch: Any,
+) -> None:
+    from favlo.media_memory import confirm_release
+
+    owner = "media:shortfall"
+    before = 4_000_000_000
+    held = 128 << 20
+    rose = 40 << 20
+    saved = memory._returning
+    memory.report({owner: held})
+    monkeypatch.setattr(memory, "confirm_released", lambda *_args, **_kwargs: False)
+    monkeypatch.setattr("favlo.memory.reclaimable_bytes", lambda: before + rose)
+    try:
+        memory._returning = 0
+        memory.report({owner: 0})
+        confirm_release(owner, before, held)
+        assert memory._returning == held - (64 << 20) - rose
+    finally:
+        memory._returning = saved
+        memory.forget((owner,))
 
 
 def test_confirm_released_blocks_until_the_pages_are_back(monkeypatch: Any) -> None:
