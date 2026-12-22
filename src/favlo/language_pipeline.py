@@ -79,6 +79,9 @@ class LanguagePipeline(Pipeline):
 
         try:
             presented, turn = present(body, state)
+            from favlo.responses import apply_effort_alias
+
+            apply_effort_alias(presented)
         except ChainError as exc:
             reply.json(
                 400,

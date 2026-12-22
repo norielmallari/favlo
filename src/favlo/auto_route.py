@@ -95,7 +95,9 @@ def prepare(body: dict[str, Any], state: dict[str, Any] | None = None) -> dict[s
     if effort is not None:
         current = routed.get("reasoning")
         reasoning = dict(current) if isinstance(current, dict) else {}
-        reasoning["effort"] = effort
+        from favlo.responses import canonical_effort
+
+        reasoning["effort"] = canonical_effort(effort)
         routed["reasoning"] = reasoning
     _log(f"auto {task} {alias}" if effort is None else f"auto {task} {alias} {effort}")
     return routed

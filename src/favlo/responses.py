@@ -70,9 +70,12 @@ def chat_to_responses(body: dict[str, Any]) -> dict[str, Any]:
     if effort is None:
         effort = _effort(body.get("reasoning"))
     if effort is not None:
-        translated["reasoning"] = {"effort": effort}
+        translated["reasoning"] = {"effort": canonical_effort(effort)}
     elif isinstance(body.get("reasoning"), dict):
-        translated["reasoning"] = body["reasoning"]
+        translated["reasoning"] = dict(body["reasoning"])
+        named = translated["reasoning"].get("effort")
+        if isinstance(named, str) and named:
+            translated["reasoning"]["effort"] = canonical_effort(named)
     limit = body.get("max_completion_tokens", body.get("max_tokens"))
     if limit is not None:
         translated["max_output_tokens"] = int(limit)
@@ -125,27 +128,46 @@ def chat_to_responses(body: dict[str, Any]) -> dict[str, Any]:
     return translated
 
 
+def apply_effort_alias(body: dict[str, Any]) -> dict[str, Any]:
+    """Rewrite ``reasoning.effort`` ``off`` to ``none``. Other names stay."""
+    reasoning = body.get("reasoning")
+    if not isinstance(reasoning, dict):
+        return body
+    named = reasoning.get("effort")
+    if not isinstance(named, str) or not named:
+        return body
+    canonical = canonical_effort(named)
+    if canonical == named:
+        return body
+    rewritten = dict(reasoning)
+    rewritten["effort"] = canonical
+    body["reasoning"] = rewritten
+    return body
+
+
 def prepare_request(body: dict[str, Any], state: dict[str, Any] | None) -> dict[str, Any]:
     """Reject a body this plan does not run.
 
     The response chain has already rebuilt ``input`` when ``store`` is on.
     This function does not read ``store`` or ``previous_response_id``.
+    ``off`` is rewritten to ``none`` before the listed-effort check.
     """
     del state
-    if _has_audio(body):
+    prepared = apply_effort_alias(dict(body))
+    if _has_audio(prepared):
         raise RequestError("audio is an invalid request")
-    tools = body.get("tools")
+    tools = prepared.get("tools")
     if isinstance(tools, list):
         for tool in tools:
             if isinstance(tool, dict) and tool.get("type") in _HOSTED:
                 raise RequestError(f"{tool.get('type')} is not run")
-    limit = body.get("max_output_tokens")
+    limit = prepared.get("max_output_tokens")
     if limit is not None and int(limit) < 16:
         raise RequestError("max_output_tokens below 16 is rejected")
-    effort = _effort(body.get("reasoning"))
+    effort = _effort(prepared.get("reasoning"))
     if effort is not None and effort not in _EFFORTS:
         raise RequestError("reasoning.effort is not a listed value")
-    return dict(body)
+    return prepared
 
 
 def thinking_enabled(body: dict[str, Any]) -> bool | None:
@@ -945,13 +967,21 @@ def _chat_effort(body: dict[str, Any]) -> str | None:
     return "medium" if bool(flag) else "none"
 
 
+def canonical_effort(name: str) -> str:
+    """``off`` is the thinking-off alias. The listed name is ``none``."""
+    stripped = name.strip()
+    if stripped.lower() == "off":
+        return "none"
+    return stripped
+
+
 def _effort(reasoning: Any) -> str | None:
     if not isinstance(reasoning, dict):
         return None
     effort = reasoning.get("effort")
     if not isinstance(effort, str) or not effort:
         return None
-    return effort
+    return canonical_effort(effort)
 
 
 def _has_audio(body: dict[str, Any]) -> bool:

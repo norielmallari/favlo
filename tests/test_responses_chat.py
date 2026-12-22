@@ -3,7 +3,15 @@
 from __future__ import annotations
 
 from favlo.reply import MemoryReply
-from favlo.responses import ChatWire, ResponseWire, chat_to_responses, response_to_chat, template_messages
+from favlo.responses import (
+    ChatWire,
+    ResponseWire,
+    apply_effort_alias,
+    chat_to_responses,
+    prepare_request,
+    response_to_chat,
+    template_messages,
+)
 
 
 def test_chat_forwards_min_p_and_repetition_penalty() -> None:
@@ -149,6 +157,25 @@ def test_chat_effort_fields_map_onto_reasoning() -> None:
         }
     )
     assert by_body["reasoning"] == {"effort": "medium"}
+    by_off = chat_to_responses(
+        {"messages": [{"role": "user", "content": "x"}], "reasoning_effort": "off"}
+    )
+    assert by_off["reasoning"] == {"effort": "none"}
+    by_off_body = chat_to_responses(
+        {
+            "messages": [{"role": "user", "content": "x"}],
+            "reasoning": {"effort": "off"},
+        }
+    )
+    assert by_off_body["reasoning"] == {"effort": "none"}
+
+
+def test_responses_effort_off_becomes_none() -> None:
+    body = {"reasoning": {"effort": "off"}}
+    apply_effort_alias(body)
+    assert body["reasoning"] == {"effort": "none"}
+    prepared = prepare_request({"input": "x", "reasoning": {"effort": "OFF"}}, None)
+    assert prepared["reasoning"] == {"effort": "none"}
 
 
 def test_chat_prefix_fields_stay_on_the_responses_body() -> None:
