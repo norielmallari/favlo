@@ -2,9 +2,9 @@
 
 Routed experts are fp4, except the ``--expert-fp8`` share stored as fp8.
 The default share is the worst fp4 restoration. ``--promote firing`` ranks
-the same count by hits in a firing log. The n-gram table is fp8 with the
-scale bytes beside each row. Language projections are fp8, one E8M0 scale
-per 32 values along K. MTP projections use that same rule. The embedding,
+the same count by hits in a firing log. The n-gram table is fp16. Language
+projections are fp8, one E8M0 scale per 32 values along K. MTP projections
+use that same rule. The embedding,
 the shared-expert gate, the indexer, ``self_attn.o_proj``, and the remaining
 vectors stay fp16. ``linear_attn.in_proj_z`` and ``linear_attn.out_proj`` are
 fp8. ``pread`` opens ``resident.bin`` and
@@ -34,7 +34,7 @@ from qwen4_35b_a3b.portable.codec import (
     relative_rms,
     restore_rows,
 )
-from qwen4_35b_a3b.portable.layout import NGRAM_STRIDE
+from qwen4_35b_a3b.portable.codec import NGRAM_HALF_STRIDE
 from qwen4_35b_a3b.portable.source import Shard
 
 PIPELINE = "qwen4_35b_a3b"
@@ -460,7 +460,7 @@ def _estimate_bytes(
             dense += count + count // 32 if _fp8_projection(name, shape) else count * 2
     fp4 = experts - promote
     expert_bytes = promote * 3_244_032 + fp4 * 1_671_168
-    table_bytes = ngram_rows * NGRAM_STRIDE
+    table_bytes = ngram_rows * NGRAM_HALF_STRIDE
     return expert_bytes + table_bytes + dense + ALIGN * len(catalog)
 
 
@@ -1025,13 +1025,10 @@ def _fill_expert_index(
 
 
 def _ngram_blob(values: np.ndarray) -> bytes:
-    codes, scales = quantize_rows(values, 8)
-    coded = codes.reshape(values.shape[0], -1)
-    scaled = scales.reshape(values.shape[0], -1)
-    blob = np.empty((values.shape[0], coded.shape[1] + scaled.shape[1]), np.uint8)
-    blob[:, : coded.shape[1]] = coded
-    blob[:, coded.shape[1] :] = scaled
-    return blob.tobytes()
+    if values.ndim != 2 or int(values.shape[1]) != 128:
+        message = "ngram shard is not [rows, 128]"
+        raise ValueError(message)
+    return fp32_to_fp16_bytes(values)
 
 
 def _write_ngram(catalog: dict[str, Path], output: Path, progress: dict, save) -> dict[str, object]:
@@ -1040,7 +1037,8 @@ def _write_ngram(catalog: dict[str, Path], output: Path, progress: dict, save) -
     if not path.is_file():
         path.touch()
     done = list(progress.get("ngram") or [])
-    if [item.get("name") for item in done] != names[: len(done)]:
+    stride_ok = all(int(item.get("bytes", 0)) == int(item.get("rows", 0)) * NGRAM_HALF_STRIDE for item in done)
+    if [item.get("name") for item in done] != names[: len(done)] or not stride_ok:
         done = []
         os.truncate(path, 0)
     else:
@@ -1055,8 +1053,8 @@ def _write_ngram(catalog: dict[str, Path], output: Path, progress: dict, save) -
             for name in names[len(done) :]:
                 values = _shard(open_shards, catalog[name]).read_fp32(name)
                 blob = _ngram_blob(values)
-                if len(blob) != int(values.shape[0]) * NGRAM_STRIDE:
-                    message = f"{name} ngram row is not stride {NGRAM_STRIDE}"
+                if len(blob) != int(values.shape[0]) * NGRAM_HALF_STRIDE:
+                    message = f"{name} ngram row is not stride {NGRAM_HALF_STRIDE}"
                     raise RuntimeError(message)
                 handle.write(blob)
                 handle.flush()
@@ -1069,7 +1067,28 @@ def _write_ngram(catalog: dict[str, Path], output: Path, progress: dict, save) -
     finally:
         for shard in open_shards.values():
             shard.close()
-    return {"bytes": rows * NGRAM_STRIDE, "rows": rows, "stride": NGRAM_STRIDE}
+    return {"bytes": rows * NGRAM_HALF_STRIDE, "rows": rows, "stride": NGRAM_HALF_STRIDE, "dtype": "f16"}
+
+
+def rewrite_ngram(src: Path, output: Path) -> dict[str, object]:
+    """Rewrite ``ngram.bin`` as fp16 and update the pack manifest."""
+    manifest_path = output / "manifest.json"
+    manifest = _read_json(manifest_path)
+    if manifest is None or not manifest.get("complete"):
+        message = "rewrite-ngram needs a finished pack"
+        raise RuntimeError(message)
+    catalog = _paths(_catalog(src))
+    progress: dict[str, object] = {"ngram": []}
+
+    def save() -> None:
+        return None
+
+    ngram = _write_ngram(catalog, output, progress, save)
+    manifest["ngram"] = ngram
+    temporary = manifest_path.with_suffix(".json.tmp")
+    temporary.write_text(json.dumps(manifest, indent=2) + "\n")
+    temporary.replace(manifest_path)
+    return ngram
 
 
 def _copy_tokenizer(src: Path, output: Path) -> None:

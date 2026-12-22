@@ -35,7 +35,7 @@ _EOS = 248044
 
 
 class _Work:
-    def __init__(self, alloc) -> None:
+    def __init__(self, alloc, stride: int) -> None:
         rows = CHUNK
         self.ids = alloc(rows * 4)
         self.hidden = alloc(rows * _HIDDEN * 2)
@@ -68,7 +68,7 @@ class _Work:
         self.alpha = alloc(rows * 32 * 4)
         self.beta = alloc(rows * 32 * 4)
         self.embed = alloc(rows * _HIDDEN * 2)
-        self.ngram = alloc(rows * 16 * 132)
+        self.ngram = alloc(rows * 16 * int(stride))
         # Prefix attention: packed queries, one key window, and the running softmax.
         self.qpack = alloc(_QPACK * 256 * 2)
         self.kwin = alloc(_WIN * 256 * 2)
@@ -109,7 +109,7 @@ def prefill_ids(engine, ids: list[int], progress, start: int = 0) -> None:
 def _workspace(engine) -> None:
     if getattr(engine, "chunk", None) is not None:
         return
-    engine.chunk = _Work(lambda nbytes: engine._buf(nbytes))
+    engine.chunk = _Work(lambda nbytes: engine._buf(nbytes), engine.record.ngram_stride)
 
 
 def _chunk(engine, ids: list[int], pos0: int, total: int, progress, origin: int = 0) -> None:
@@ -351,11 +351,12 @@ def _ngram_start(engine, ids: list[int]):
         rows.extend(ngram_rows(engine.hash, int(token), prior, aged))
         aged = prior
         prior = int(token)
-    raw = bytearray(len(ids) * 16 * 132)
+    raw = bytearray(len(ids) * 16 * engine.record.ngram_stride)
     engine.tokens.extend(int(token) for token in ids)
     worker = threading.Thread(
         target=read_rows,
         args=(engine.record.ngram_fd, rows, memoryview(raw), engine.ngram_cache),
+        kwargs={"stride": engine.record.ngram_stride},
     )
     worker.start()
     return worker, raw, aged, prior

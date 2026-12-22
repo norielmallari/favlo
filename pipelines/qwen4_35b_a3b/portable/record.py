@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 
 from favlo.memory import memory as weights
+from qwen4_35b_a3b.portable.codec import ngram_kind
 from qwen4_35b_a3b.portable.layout import advise_random, coalesce_rows, pread_file, pread_rows
 from qwen4_35b_a3b.portable.progress import LoadRow
 
@@ -28,7 +29,17 @@ class Record:
         loading.close()
         self.ngram_fd = os.open(root / "ngram.bin", os.O_RDONLY)
         advise_random(self.ngram_fd)
-        self.ngram_stride = int(self.manifest["ngram"]["stride"])
+        try:
+            self.ngram_stride = int(self.manifest["ngram"]["stride"])
+            self.ngram_kind = ngram_kind(self.ngram_stride)
+            rows = int(self.manifest["ngram"]["rows"])
+            stored = os.fstat(self.ngram_fd).st_size
+            if stored != rows * self.ngram_stride:
+                message = "ngram.bin size does not match the manifest stride"
+                raise ValueError(message)
+        except Exception:
+            os.close(self.ngram_fd)
+            raise
         self._vision = None
         self._mtp = None
 

@@ -95,6 +95,7 @@ _NAMES = (
     "scatter_f32",
     "gather_f16",
     "ngram_restore",
+    "ngram_half",
     "ple_gate",
     "ple_conv_span",
     "zero_f32",

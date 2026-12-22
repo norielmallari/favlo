@@ -12,7 +12,10 @@ import pytest
 from favlo.reply import MemoryReply
 from qwen4_35b_a3b.portable.chat import named_effort
 from qwen4_35b_a3b.portable.codec import (
+    NGRAM_HALF_STRIDE,
     NGRAM_STRIDE,
+    fp32_to_fp16_bytes,
+    ngram_kind,
     quantize_rows,
     relative_rms,
     restore_rows,
@@ -80,6 +83,16 @@ def test_ngram_stride_matches_fp8_row() -> None:
     matrix = np.linspace(-2, 2, 4 * 128, dtype=np.float32).reshape(4, 128)
     codes, scales = quantize_rows(matrix, 8)
     assert codes.size + scales.size == 4 * NGRAM_STRIDE
+    assert ngram_kind(NGRAM_STRIDE) == "fp8"
+
+
+def test_ngram_half_row_is_fp16() -> None:
+    matrix = np.linspace(-2, 2, 4 * 128, dtype=np.float32).reshape(4, 128)
+    blob = fp32_to_fp16_bytes(matrix)
+    assert len(blob) == 4 * NGRAM_HALF_STRIDE
+    restored = np.frombuffer(blob, dtype=np.float16).astype(np.float32).reshape(4, 128)
+    assert relative_rms(matrix, restored) < 1e-3
+    assert ngram_kind(NGRAM_HALF_STRIDE) == "half"
 
 
 def test_fp8_expert_share() -> None:
@@ -712,6 +725,9 @@ def test_quantize_rewrites_a_torn_expert_span_and_resumes(tmp_path: Path, monkey
     assert manifest["complete"] is True
     assert manifest["source"] == source.name
     assert manifest["experts"]["bytes"] == len(good)
+    assert manifest["ngram"]["stride"] == NGRAM_HALF_STRIDE
+    assert manifest["ngram"]["dtype"] == "f16"
+    assert (output / "ngram.bin").stat().st_size == 2 * NGRAM_HALF_STRIDE
     torn = bytearray(good)
     torn[-1] ^= 0xFF
     images.write_bytes(torn)

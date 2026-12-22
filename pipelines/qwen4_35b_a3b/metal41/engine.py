@@ -84,9 +84,10 @@ class Engine:
         self.gdn = self._buf(30 * 32 * 128 * 128 * 4, zero=True)
         self.conv = self._buf(30 * 3 * 8192 * 2, zero=True)
         self.ple_hist = self._buf(9 * 8192 * 2, zero=True)
-        self.ngram_raw = self._buf(16 * 132)
+        self.ngram_stride = int(record.ngram_stride)
+        self.ngram_raw = self._buf(16 * self.ngram_stride)
         room = weights.room()
-        self.ngram_cache = RowCache(ngram_cache_budget(room, CONTEXT_STEP))
+        self.ngram_cache = RowCache(ngram_cache_budget(room, CONTEXT_STEP), stride=self.ngram_stride)
         self.ctx = CONTEXT_STEP
         self.kv = self._buf(cache_bytes(self.kv_cache, self.ctx), zero=True)
         self.mtp_kv = self._buf(self._mtp_bytes(self.ctx), zero=True)
@@ -1006,11 +1007,11 @@ class Engine:
         previous = int(self.past[-1])
         older = int(self.past[-2])
         rows = ngram_rows(self.hash, token, previous, older)
-        raw = bytearray(16 * 132)
+        raw = bytearray(16 * self.ngram_stride)
         worker = threading.Thread(
             target=read_rows,
             args=(self.record.ngram_fd, rows, memoryview(raw), self.ngram_cache),
-            kwargs={"workers": 1},
+            kwargs={"workers": 1, "stride": self.ngram_stride},
             daemon=True,
         )
         worker.start()
@@ -1037,7 +1038,8 @@ class Engine:
 
     def _ngram_restore(self, raw, dst, count: int) -> None:
         encoder = self.encoder
-        encoder.setComputePipelineState_(self.lib.pipelines["ngram_restore"])
+        name = "ngram_half" if self.record.ngram_kind == "half" else "ngram_restore"
+        encoder.setComputePipelineState_(self.lib.pipelines[name])
         bind(encoder, 0, raw)
         bind(encoder, 1, dst)
         span = ctypes.c_uint32(count)

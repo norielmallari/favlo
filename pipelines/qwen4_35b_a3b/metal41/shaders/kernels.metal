@@ -2126,6 +2126,19 @@ kernel void ngram_restore(
     dst[gid] = half(value);
 }
 
+kernel void ngram_half(
+    device const half* raw [[buffer(0)]],
+    device half* dst [[buffer(1)]],
+    constant uint& count [[buffer(2)]],
+    uint gid [[thread_position_in_grid]])
+{
+    uint total = count * 2048u;
+    if (gid >= total) {
+        return;
+    }
+    dst[gid] = raw[gid];
+}
+
 // Gate is sigmoid of the signed square root of the branch dot. Value is shared.
 kernel void ple_gate(
     device const half* value [[buffer(0)]],

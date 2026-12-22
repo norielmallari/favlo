@@ -4,20 +4,20 @@
 - The streaming rate is the earlier 2 GiB read, 7311.4 µs, 293.72 GB/s. It was not measured again. The ceiling divides the bytes below by that rate.
 - Language projections and `lm_head` are fp8, including `linear_attn.out_proj` at 8,650,752 bytes. The token embedding, the shared-expert gate, the indexer, and `self_attn.o_proj` are fp16. The indexer is not read on this decode, so its bytes are not in the table.
 - Routed experts are 10,496 images, 5,248 fp8 at 3,244,032 bytes and 5,248 fp4 at 1,671,168 bytes. The MTP block stays fp4, so 5,248 of the 10,240 language experts are fp8. A token draws eight images at that mix, 2,477,261 bytes expected, 792,723,456 bytes across the 40 layers.
-- One token reads 2,458,678,528 bytes of those projections, including the fp8 head, plus one embedding row of 4,096 bytes and 2,112 bytes of n-gram payload. It reads and writes the float Gated DeltaNet state, 125,829,120 bytes, and the convolution history, 2,949,120 bytes.
+- One token reads 2,458,678,528 bytes of those projections, including the fp8 head, plus one embedding row of 4,096 bytes and 4,096 bytes of n-gram payload. It reads and writes the float Gated DeltaNet state, 125,829,120 bytes, and the convolution history, 2,949,120 bytes.
 - Attention bytes are the half cache already stored: ten layers, two key/value heads, one key and one value, 20,480 bytes per token of context.
 
 | Context | Decode bytes | Decode tok/s |
 |---|---:|---:|
-| 512 | 3,390,672,192 | 86.63 |
-| 1024 | 3,401,157,952 | 86.36 |
-| 4096 | 3,464,072,512 | 84.79 |
-| 10000 | 3,584,986,432 | 81.93 |
-| 32768 | 4,051,275,072 | 72.50 |
+| 512 | 3,390,674,176 | 86.63 |
+| 1024 | 3,401,159,936 | 86.36 |
+| 4096 | 3,464,074,496 | 84.79 |
+| 10000 | 3,584,988,416 | 81.93 |
+| 32768 | 4,051,277,056 | 72.50 |
 
 - These are the byte floor for this pack. A keep is a higher prefill or decode tok/s than the last kept probe. A fraction of this table is not a stop. The row is the prompt length.
 - The earlier table counted `linear_attn.out_proj` as fp16, so its 80.82 tok/s row is not this floor.
-- The n-gram file stays on SSD. Sixteen rows are 2,112 bytes. The first touch of 512 tokens took 0.165 s, of 1024 tokens 0.343 s, of 4096 tokens 1.264 s, and of 10000 tokens 2.976 s. With those pages resident, 512 tokens took 0.032 s and 10000 tokens took 0.649 s, about 33 MB/s. One resident token took 23 µs on one thread. That read sits in front of layer 1, and a later request uses the host cache.
+- The n-gram file stays on SSD. Sixteen fp16 rows are 4,096 bytes. The first-touch times below were measured on the earlier fp8 table, whose sixteen rows were 2,112 bytes. The first touch of 512 tokens took 0.165 s, of 1024 tokens 0.343 s, of 4096 tokens 1.264 s, and of 10000 tokens 2.976 s. With those pages resident, 512 tokens took 0.032 s and 10000 tokens took 0.649 s, about 33 MB/s. One resident token took 23 µs on one thread. That read sits in front of layer 1, and a later request uses the host cache.
 
 ## Decode kernels
 

@@ -16,6 +16,27 @@ PREAD_CHUNK = 8 * 1024 * 1024
 NGRAM_ROW = 128
 NGRAM_SCALE = NGRAM_ROW // 32
 NGRAM_STRIDE = NGRAM_ROW + NGRAM_SCALE
+NGRAM_HALF_STRIDE = NGRAM_ROW * 2
+
+
+def ngram_stride(kind: str) -> int:
+    """Byte stride of one n-gram row. ``fp8`` is 132 and ``half`` is 256."""
+    if kind == "fp8":
+        return NGRAM_STRIDE
+    if kind == "half":
+        return NGRAM_HALF_STRIDE
+    message = f"ngram must be fp8 or half, not {kind}"
+    raise ValueError(message)
+
+
+def ngram_kind(stride: int) -> str:
+    """Pack kind for a stored n-gram stride."""
+    if int(stride) == NGRAM_STRIDE:
+        return "fp8"
+    if int(stride) == NGRAM_HALF_STRIDE:
+        return "half"
+    message = f"ngram stride {stride} is not 132 or 256"
+    raise ValueError(message)
 
 
 def align_up(nbytes: int, boundary: int = ALIGN) -> int:

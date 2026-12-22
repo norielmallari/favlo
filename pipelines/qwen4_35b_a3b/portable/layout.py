@@ -237,7 +237,7 @@ def pread_indexed(
 ) -> None:
     """Place each row at its list index. Each read is one sequential ``window``.
 
-    A 132-byte read never reaches streaming throughput. Rows that share a
+    A short row read never reaches streaming throughput. Rows that share a
     window are taken from that one read.
     """
     count = len(row_ids)
