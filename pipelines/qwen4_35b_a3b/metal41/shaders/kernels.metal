@@ -4116,6 +4116,196 @@ kernel void vision_attend72(
     }
 }
 
+// Bilinear sample of the 48 by 48 table, written in 2 by 2 merge order.
+kernel void vision_pos(
+    device const half* table [[buffer(0)]],
+    device float* dest [[buffer(1)]],
+    constant uint& grid_h [[buffer(2)]],
+    constant uint& grid_w [[buffer(3)]],
+    uint gid [[thread_position_in_grid]])
+{
+    uint patches = grid_h * grid_w;
+    if (gid >= patches * 1152u) {
+        return;
+    }
+    uint token = gid / 1152u;
+    uint col = gid - token * 1152u;
+    uint block = token >> 2u;
+    uint local = token & 3u;
+    uint blocks_w = grid_w >> 1u;
+    uint h = (block / blocks_w) * 2u + (local >> 1u);
+    uint w = (block - (block / blocks_w) * blocks_w) * 2u + (local & 1u);
+    float h_idx = grid_h == 1u ? 0.0f : float(h) * 47.0f / float(grid_h - 1u);
+    float w_idx = grid_w == 1u ? 0.0f : float(w) * 47.0f / float(grid_w - 1u);
+    uint h0 = uint(h_idx);
+    uint w0 = uint(w_idx);
+    uint h1 = min(h0 + 1u, 47u);
+    uint w1 = min(w0 + 1u, 47u);
+    float dh = h_idx - float(h0);
+    float dw = w_idx - float(w0);
+    float w11 = dh * dw;
+    float w10 = dh - w11;
+    float w01 = dw - w11;
+    float w00 = 1.0f - dh - w01;
+    float acc = float(table[(h0 * 48u + w0) * 1152u + col]) * w00;
+    acc += float(table[(h0 * 48u + w1) * 1152u + col]) * w01;
+    acc += float(table[(h1 * 48u + w0) * 1152u + col]) * w10;
+    acc += float(table[(h1 * 48u + w1) * 1152u + col]) * w11;
+    dest[gid] = acc;
+}
+
+// Copy ``cols`` rows and zero the pad so the next matmul can read a 64-wide tile.
+kernel void vision_pad_weight(
+    device const half* src [[buffer(0)]],
+    device half* dst [[buffer(1)]],
+    constant uint& cols [[buffer(2)]],
+    constant uint& pad_cols [[buffer(3)]],
+    constant uint& inner [[buffer(4)]],
+    uint gid [[thread_position_in_grid]])
+{
+    if (gid >= pad_cols * inner) {
+        return;
+    }
+    uint row = gid / inner;
+    dst[gid] = row < cols ? src[gid] : half(0.0);
+}
+
+// One head, 72 lanes padded to 128. Extra rows stay zero for the matmul tile.
+kernel void vision_pack_head(
+    device const float* src [[buffer(0)]],
+    device half* dst [[buffer(1)]],
+    constant uint& tokens [[buffer(2)]],
+    constant uint& pad_rows [[buffer(3)]],
+    constant uint& head [[buffer(4)]],
+    uint gid [[thread_position_in_grid]])
+{
+    if (gid >= pad_rows * 128u) {
+        return;
+    }
+    uint row = gid >> 7u;
+    uint lane = gid & 127u;
+    half value = half(0.0);
+    if (row < tokens && lane < 72u) {
+        value = half(src[(row * 16u + head) * 72u + lane]);
+    }
+    dst[gid] = value;
+}
+
+kernel void vision_copy_win(
+    device const half* src [[buffer(0)]],
+    device half* dst [[buffer(1)]],
+    constant uint& start [[buffer(2)]],
+    constant uint& rows [[buffer(3)]],
+    constant uint& padded [[buffer(4)]],
+    uint gid [[thread_position_in_grid]])
+{
+    uint row = gid >> 7u;
+    uint lane = gid & 127u;
+    if (row >= padded) {
+        return;
+    }
+    dst[gid] = row < rows ? src[(start + row) * 128u + lane] : half(0.0);
+}
+
+kernel void vision_attend_clear(
+    device float* row_max [[buffer(0)]],
+    device float* row_sum [[buffer(1)]],
+    device float* row_out [[buffer(2)]],
+    constant uint& rows [[buffer(3)]],
+    uint gid [[thread_position_in_grid]])
+{
+    if (gid < rows * 128u) {
+        row_out[gid] = 0.0f;
+    }
+    if (gid < rows) {
+        row_max[gid] = -INFINITY;
+        row_sum[gid] = 0.0f;
+    }
+}
+
+// Fold one key window. Scale is 1/sqrt(72). Padded columns stay zero.
+kernel void vision_attend_window(
+    device const float* scores [[buffer(0)]],
+    device half* probs [[buffer(1)]],
+    device float* row_max [[buffer(2)]],
+    device float* row_sum [[buffer(3)]],
+    device float* row_out [[buffer(4)]],
+    constant uint& rows [[buffer(5)]],
+    constant uint& valid [[buffer(6)]],
+    constant uint& padded [[buffer(7)]],
+    constant uint& stride [[buffer(8)]],
+    uint row [[thread_position_in_grid]])
+{
+    if (row >= rows) {
+        return;
+    }
+    float window_max = -INFINITY;
+    for (uint col = 0u; col < valid; ++col) {
+        window_max = max(window_max, scores[row * stride + col] * 0.11785113019775793f);
+    }
+    float previous = row_max[row];
+    float next = max(previous, window_max);
+    float scale = exp(previous - next);
+    float sum = row_sum[row] * scale;
+    for (uint col = 0u; col < padded; ++col) {
+        half stored = half(0.0);
+        if (col < valid) {
+            stored = half(exp(scores[row * stride + col] * 0.11785113019775793f - next));
+            sum += float(stored);
+        }
+        probs[row * padded + col] = stored;
+    }
+    for (uint lane = 0u; lane < 128u; ++lane) {
+        row_out[row * 128u + lane] *= scale;
+    }
+    row_max[row] = next;
+    row_sum[row] = sum;
+}
+
+kernel void vision_transpose_128(
+    device const half* src [[buffer(0)]],
+    device half* dst [[buffer(1)]],
+    constant uint& rows [[buffer(2)]],
+    uint gid [[thread_position_in_grid]])
+{
+    uint col = gid >> 7u;
+    uint lane = gid & 127u;
+    if (col >= rows) {
+        return;
+    }
+    dst[lane * rows + col] = src[col * 128u + lane];
+}
+
+kernel void vision_attend_add(
+    device float* row_out [[buffer(0)]],
+    device const float* contrib [[buffer(1)]],
+    constant uint& rows [[buffer(2)]],
+    uint gid [[thread_position_in_grid]])
+{
+    if (gid >= rows * 128u) {
+        return;
+    }
+    row_out[gid] += contrib[gid];
+}
+
+kernel void vision_attend_store(
+    device const float* row_sum [[buffer(0)]],
+    device const float* row_out [[buffer(1)]],
+    device float* destination [[buffer(2)]],
+    constant uint& tokens [[buffer(3)]],
+    constant uint& head [[buffer(4)]],
+    uint gid [[thread_position_in_grid]])
+{
+    uint token = gid / 72u;
+    uint lane = gid - token * 72u;
+    if (token >= tokens) {
+        return;
+    }
+    float inv = row_sum[token] == 0.0f ? 0.0f : 1.0f / row_sum[token];
+    destination[(token * 16u + head) * 72u + lane] = row_out[token * 128u + lane] * inv;
+}
+
+// Add one layer's router ids. Groups of ``width`` ids are ``stride`` uints apart.
 kernel void count_routes(
     device const uint* ids [[buffer(0)]],
     device atomic_uint* hist [[buffer(1)]],

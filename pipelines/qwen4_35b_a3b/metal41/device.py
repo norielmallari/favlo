@@ -138,6 +138,15 @@ _NAMES = (
     "vision_split_qkv",
     "vision_rope72",
     "vision_attend72",
+    "vision_pos",
+    "vision_pad_weight",
+    "vision_pack_head",
+    "vision_copy_win",
+    "vision_attend_clear",
+    "vision_attend_window",
+    "vision_transpose_128",
+    "vision_attend_add",
+    "vision_attend_store",
     "count_routes",
 )
 

@@ -1,11 +1,12 @@
 """Vision tower for one still. The language prefill overwrites image-pad rows.
 
 The patch embed is the flattened Conv3d. Position rows are a bilinear sample of
-the 48 by 48 table, then reordered into 2 by 2 merge blocks. Each block is
-LayerNorm, full attention, and a tanh GELU MLP on device. The merger
-LayerNorms each patch, concatenates the block, and applies erf GELU. The
-vision file is loaded for that tower and released after the merged rows are
-stored. A repeat of those bytes is read from ``~/.favlo/vision-cache/qwen4_35b_a3b/``.
+the 48 by 48 table on device, then reordered into 2 by 2 merge blocks. Each
+block is LayerNorm, full attention, and a tanh GELU MLP. Linears and the
+attention windows are NAX ``matmul2d``. The merger LayerNorms each patch,
+concatenates the block, and applies erf GELU. The vision file is loaded for
+that tower and released after the merged rows are stored. A repeat of those
+bytes is read from ``~/.favlo/vision-cache/qwen4_35b_a3b/``.
 """
 
 from __future__ import annotations
@@ -51,6 +52,9 @@ MAX_VIDEO_FRAMES = 768
 DEFAULT_FPS = 2.0
 EPS = 1e-6
 THETA = 10000.0
+HEAD_PAD = 128
+INTER_PAD = 4352
+WIN = 2048
 
 
 def install(
@@ -158,10 +162,8 @@ def _video_rows(engine: Any, blob: bytes, fps: float, console: Any) -> list[tupl
 def _project(engine: Any, packed: tuple[np.ndarray, int, int], console: Any) -> np.ndarray:
     pixels, grid_h, grid_w = packed
     _note(console, "patches", int(pixels.shape[0]))
-    table = _weight(engine, "model.visual.pos_embed.weight")
-    pos = _positions(table, grid_h, grid_w)
     cos, sin = _rotary(grid_h, grid_w)
-    embedded = _tower(engine, pixels, pos, cos, sin, console)
+    embedded = _tower(engine, pixels, cos, sin, grid_h, grid_w, console)
     if not np.isfinite(embedded).all():
         message = "vision embedding is not finite"
         raise RuntimeError(message)
@@ -172,9 +174,10 @@ def _project(engine: Any, packed: tuple[np.ndarray, int, int], console: Any) -> 
 def _tower(
     engine: Any,
     pixels: np.ndarray,
-    pos: np.ndarray,
     cos: np.ndarray,
     sin: np.ndarray,
+    grid_h: int,
+    grid_w: int,
     console: Any,
 ) -> np.ndarray:
     """Merged rows. The vision weights are already resident."""
@@ -183,27 +186,31 @@ def _tower(
     pad = (patches + 63) // 64 * 64
     buffers = _VisionBuffers(engine, patches, pad)
     progress = VisionRow(console, DEPTH + 2)
+    pipe = _Pipe(engine, progress)
     try:
         _upload(buffers.pixels, pixels)
-        _upload(buffers.pos, pos)
         _upload(buffers.cos, cos)
         _upload(buffers.sin, sin)
 
         def patch_embed(encoder, held) -> None:
+            handle, offset, _shape = engine.weight("model.visual.pos_embed.weight")
+            _kernel(
+                encoder, held, engine, "vision_pos",
+                ((handle, offset), buffers.pos),
+                (grid_h, grid_w), (patches * HIDDEN,), 256,
+            )
             _linear(
                 engine, encoder, held, buffers.pixels, patches, PATCH_DIM,
                 "model.visual.patch_embed.proj", buffers.hidden, HIDDEN, buffers,
             )
             _residual(encoder, held, engine, buffers.hidden, buffers.pos, patches * HIDDEN)
 
-        _submit(engine, patch_embed)
-        progress.add()
+        pipe.submit(patch_embed)
         for layer in range(DEPTH):
             def block(encoder, held, layer=layer) -> None:
                 _block(engine, encoder, held, buffers, layer, patches)
 
-            _submit(engine, block)
-            progress.add()
+            pipe.submit(block)
 
         def merger(encoder, held) -> None:
             _layernorm(
@@ -220,22 +227,46 @@ def _tower(
                 "model.visual.merger.linear_fc2", buffers.out, OUT, buffers,
             )
 
-        _submit(engine, merger)
-        progress.add()
+        pipe.submit(merger)
+        pipe.finish()
         raw = weights.load(buffers.out, 0, merged * OUT * 4)
     finally:
+        if pipe.pending is not None:
+            pipe.finish()
         progress.close()
         buffers.release()
     return np.frombuffer(raw, dtype=np.float32).reshape(merged, OUT).copy()
 
 
-def _submit(engine: Any, encode) -> None:
-    """One command buffer. The held setBytes values stay until the GPU finishes."""
-    command, encoder = engine.lib.encode()
-    held: list[Any] = []
-    encode(encoder, held)
-    encoder.endEncoding()
-    command.commit()
+class _Pipe:
+    """Keep one command buffer in flight while the host encodes the next layer."""
+
+    def __init__(self, engine: Any, progress: VisionRow) -> None:
+        self.engine = engine
+        self.progress = progress
+        self.pending: tuple[Any, list[Any]] | None = None
+
+    def submit(self, encode) -> None:
+        command, encoder = self.engine.lib.encode()
+        held: list[Any] = []
+        encode(encoder, held)
+        encoder.endEncoding()
+        if self.pending is not None:
+            _wait(self.pending[0])
+            self.progress.add()
+        command.commit()
+        self.pending = (command, held)
+
+    def finish(self) -> None:
+        if self.pending is None:
+            return
+        _wait(self.pending[0])
+        self.progress.add()
+        self.pending = None
+
+
+def _wait(command: Any) -> None:
+    """The held setBytes values stay until the GPU finishes."""
     command.waitUntilCompleted()
     status = int(command.status())
     error = command.error()
@@ -249,6 +280,8 @@ class _VisionBuffers:
     def __init__(self, engine: Any, patches: int, pad: int) -> None:
         self._held: list[Any] = []
         wide = pad * MERGE_DIM
+        win = min(WIN, patches)
+        win_pad = (win + 63) // 64 * 64
         self.hidden = self._alloc(engine, patches * HIDDEN * 4)
         self.normed = self._alloc(engine, patches * HIDDEN * 4)
         self.packed = self._alloc(engine, patches * INTER * 4)
@@ -263,6 +296,19 @@ class _VisionBuffers:
         self.pos = self._alloc(engine, patches * HIDDEN * 4)
         self.pixels = self._alloc(engine, patches * PATCH_DIM * 4)
         self.out = self._alloc(engine, (patches // (MERGE * MERGE)) * OUT * 4)
+        self.fc1_w = self._alloc(engine, INTER_PAD * HIDDEN * 2)
+        self.qpack = self._alloc(engine, pad * HEAD_PAD * 2)
+        self.kpack = self._alloc(engine, pad * HEAD_PAD * 2)
+        self.vpack = self._alloc(engine, pad * HEAD_PAD * 2)
+        self.kwin = self._alloc(engine, win_pad * HEAD_PAD * 2)
+        self.vwin = self._alloc(engine, win_pad * HEAD_PAD * 2)
+        self.vt = self._alloc(engine, HEAD_PAD * win_pad * 2)
+        self.scores = self._alloc(engine, pad * win_pad * 4)
+        self.probs = self._alloc(engine, pad * win_pad * 2)
+        self.row_max = self._alloc(engine, pad * 4)
+        self.row_sum = self._alloc(engine, pad * 4)
+        self.row_out = self._alloc(engine, pad * HEAD_PAD * 4)
+        self.contrib = self._alloc(engine, pad * HEAD_PAD * 4)
 
     def _alloc(self, engine: Any, nbytes: int):
         handle = weights.allocate(max(nbytes, 16), owner=engine.owner, storage="shared")
@@ -295,11 +341,7 @@ def _block(engine, encoder, held, buffers: _VisionBuffers, layer: int, patches: 
         encoder, held, engine, "vision_rope72",
         (buffers.k, buffers.cos, buffers.sin), (patches,), patches, 1, 256,
     )
-    _groups(
-        encoder, held, engine, "vision_attend72",
-        (buffers.q, buffers.k, buffers.v, buffers.y),
-        (patches,), HEADS, patches, 96,
-    )
+    _attend(engine, encoder, held, buffers, patches)
     _linear(
         engine, encoder, held, buffers.y, patches, HIDDEN,
         base + "attn.proj", buffers.normed, HIDDEN, buffers,
@@ -318,6 +360,77 @@ def _block(engine, encoder, held, buffers: _VisionBuffers, layer: int, patches: 
     _residual(encoder, held, engine, buffers.hidden, buffers.normed, patches * HIDDEN)
 
 
+def _attend(engine, encoder, held, buffers: _VisionBuffers, patches: int) -> None:
+    """Full attention. Each head scores 2048-key windows with NAX matmul2d."""
+    pad = (patches + 63) // 64 * 64
+    for head in range(HEADS):
+        _kernel(
+            encoder, held, engine, "vision_pack_head",
+            (buffers.q, buffers.qpack), (patches, pad, head), (pad * HEAD_PAD,), 256,
+        )
+        _kernel(
+            encoder, held, engine, "vision_pack_head",
+            (buffers.k, buffers.kpack), (patches, pad, head), (pad * HEAD_PAD,), 256,
+        )
+        _kernel(
+            encoder, held, engine, "vision_pack_head",
+            (buffers.v, buffers.vpack), (patches, pad, head), (pad * HEAD_PAD,), 256,
+        )
+        _kernel(
+            encoder, held, engine, "vision_attend_clear",
+            (buffers.row_max, buffers.row_sum, buffers.row_out),
+            (pad,), (pad * HEAD_PAD,), 256,
+        )
+        start = 0
+        while start < patches:
+            valid = min(WIN, patches - start)
+            padded = (valid + 63) // 64 * 64
+            _kernel(
+                encoder, held, engine, "vision_copy_win",
+                (buffers.kpack, buffers.kwin),
+                (start, valid, padded), (padded * HEAD_PAD,), 256,
+            )
+            engine.lib.matmul(
+                encoder, "matmul_f16", buffers.qpack, buffers.kwin, buffers.scores,
+                patches, valid, HEAD_PAD, out_stride=padded, held=held,
+            )
+            _kernel(
+                encoder, held, engine, "vision_attend_window",
+                (buffers.scores, buffers.probs, buffers.row_max, buffers.row_sum, buffers.row_out),
+                (patches, valid, padded, padded), (patches,), 256,
+            )
+            extra = pad - patches
+            if extra:
+                _kernel(
+                    encoder, held, engine, "zero_f16",
+                    ((buffers.probs, patches * padded * 2),),
+                    (), (extra * padded,), 256,
+                )
+            _kernel(
+                encoder, held, engine, "vision_copy_win",
+                (buffers.vpack, buffers.vwin),
+                (start, valid, padded), (padded * HEAD_PAD,), 256,
+            )
+            _kernel(
+                encoder, held, engine, "vision_transpose_128",
+                (buffers.vwin, buffers.vt), (padded,), (padded * HEAD_PAD,), 256,
+            )
+            engine.lib.matmul(
+                encoder, "matmul_f16", buffers.probs, buffers.vt, buffers.contrib,
+                patches, HEAD_PAD, padded, out_stride=HEAD_PAD, held=held,
+            )
+            _kernel(
+                encoder, held, engine, "vision_attend_add",
+                (buffers.row_out, buffers.contrib), (pad,), (pad * HEAD_PAD,), 256,
+            )
+            start += valid
+        _kernel(
+            encoder, held, engine, "vision_attend_store",
+            (buffers.row_sum, buffers.row_out, buffers.y),
+            (patches, head), (patches * HEAD,), 256,
+        )
+
+
 def _linear(
     engine, encoder, held, source, rows: int, inner: int, name: str, dest, cols: int, buffers,
 ) -> None:
@@ -328,24 +441,24 @@ def _linear(
         encoder, held, engine, "vision_cast_half",
         (source, buffers.half), (rows, pad, inner), (pad * inner,), 256,
     )
-    aligned = cols // 64 * 64
-    if aligned:
-        engine.lib.matmul(
-            encoder, "matmul_f16", buffers.half, (handle, offset), buffers.wide,
-            rows, aligned, inner, out_stride=aligned, held=held,
+    pad_cols = (cols + 63) // 64 * 64
+    weight = (handle, offset)
+    if pad_cols != cols:
+        _kernel(
+            encoder, held, engine, "vision_pad_weight",
+            ((handle, offset), buffers.fc1_w),
+            (cols, pad_cols, inner), (pad_cols * inner,), 256,
         )
+        weight = buffers.fc1_w
+    engine.lib.matmul(
+        encoder, "matmul_f16", buffers.half, weight, buffers.wide,
+        rows, pad_cols, inner, out_stride=pad_cols, held=held,
+    )
     _kernel(
         encoder, held, engine, "vision_add_bias",
         (buffers.wide, (bias, bias_at), dest),
-        (rows, cols, aligned, aligned), (cols, rows), 32,
+        (rows, cols, pad_cols, cols), (cols, rows), 32,
     )
-    tail = cols - aligned
-    if tail:
-        _kernel(
-            encoder, held, engine, "vision_tail_f16",
-            (buffers.half, (handle, offset + aligned * inner * 2), (bias, bias_at), dest),
-            (rows, tail, inner, aligned, cols), (tail, rows), 32,
-        )
 
 
 def _layernorm(encoder, held, engine, source, name: str, dest, rows: int) -> None:
@@ -415,12 +528,6 @@ def _rotary(grid_h: int, grid_w: int) -> tuple[np.ndarray, np.ndarray]:
     freq = np.concatenate((height[:, None] * inv, width[:, None] * inv), axis=1)
     emb = np.concatenate((freq, freq), axis=1)
     return np.cos(emb).astype(np.float32), np.sin(emb).astype(np.float32)
-
-
-def _weight(engine: Any, name: str) -> np.ndarray:
-    handle, offset, shape = engine.weight(name)
-    raw = weights.load(handle, offset, int(np.prod(shape)) * 2)
-    return np.frombuffer(raw, dtype=np.float16).astype(np.float32).reshape(shape)
 
 
 def _expand(ids: list[int], lengths: list[int], image_id: int) -> tuple[list[int], list[int]]:
@@ -695,32 +802,6 @@ def _ffmpeg_frames(path: Path, indices: list[int]) -> bytes:
         message = "video decode failed"
         raise RuntimeError(message)
     return result.stdout
-
-
-def _positions(table: np.ndarray, grid_h: int, grid_w: int) -> np.ndarray:
-    side = GRID
-    h_idx = np.linspace(0, side - 1, grid_h, dtype=np.float64)
-    w_idx = np.linspace(0, side - 1, grid_w, dtype=np.float64)
-    h_floor = np.floor(h_idx).astype(np.int64)
-    w_floor = np.floor(w_idx).astype(np.int64)
-    h_ceil = np.minimum(h_floor + 1, side - 1)
-    w_ceil = np.minimum(w_floor + 1, side - 1)
-    dh = (h_idx - h_floor)[:, None]
-    dw = (w_idx - w_floor)[None, :]
-    w11 = dh * dw
-    w10 = dh - w11
-    w01 = dw - w11
-    w00 = 1.0 - dh - w01
-    hf = h_floor[:, None]
-    wf = w_floor[None, :]
-    acc = (
-        table[hf * side + wf] * w00[..., None]
-        + table[hf * side + w_ceil[None, :]] * w01[..., None]
-        + table[h_ceil[:, None] * side + wf] * w10[..., None]
-        + table[h_ceil[:, None] * side + w_ceil[None, :]] * w11[..., None]
-    )
-    acc = acc.reshape(grid_h // MERGE, MERGE, grid_w // MERGE, MERGE, HIDDEN)
-    return np.ascontiguousarray(acc.transpose(0, 2, 1, 3, 4).reshape(-1, HIDDEN), dtype=np.float32)
 
 
 def _merge_ids(grid_h: int, grid_w: int) -> tuple[np.ndarray, np.ndarray]:
