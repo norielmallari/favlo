@@ -25,11 +25,11 @@ The smoke is the first 30 rows of each set, in file order.
 <!-- /smoke-ifeval -->
 
 <!-- smoke-gsm8k -->
-- gsm8k: n=30  25/30  0.833
+- gsm8k: n=30  29/30  0.967
 <!-- /smoke-gsm8k -->
 
 <!-- smoke-humaneval -->
-- humaneval: n=30  30/30  1.000
+- humaneval: n=30  29/30  0.967
 <!-- /smoke-humaneval -->
 
 <!-- smoke-mtp-on-ifeval -->
