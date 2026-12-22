@@ -10,9 +10,9 @@ An fp4 matrix is E2M1 with one round-up E8M0 scale per 32 values along K. An fp8
 |---|---|
 | Routed experts, all 10,496 images | fp4, GPTQ+FOEM |
 | `linear_attn.in_proj_qkv`, `linear_attn.in_proj_z`, `linear_attn.out_proj`, QSA `q_proj` / `k_proj` / `v_proj`, shared-expert projections, router, hyper-connection mixers, `lm_head` | fp8 |
-| `self_attn.o_proj`, token embedding, shared-expert gate, indexer, `hc_norm`, vision | fp16 |
+| `self_attn.o_proj`, token embedding, shared-expert gate, indexer, `hc_norm`, vision | fp16 on a mixed pack; `self_attn.o_proj` is fp8 on the pure-fp4 pack |
 | N-gram table | fp8, scales beside the row |
-| Keys and values | half |
+| Keys and values | `fp8_e4m3` on the pure-fp4 pack, half otherwise |
 
 The hyper-connection mixers are the small matrices on the four residual streams. Each stream is 2048 wide, and the four sit together as 8192. Every layer has one mixer before attention or Gated DeltaNet and one before the experts. `input_mix_weight_down` and `input_mix_weight_up` read the four streams into the single 2048-wide block input. `block_inject_weight` writes the block output back into the four streams. One more mixer does that read in front of the vocabulary projection. `hc_norm` is already fp16.
 
@@ -29,7 +29,7 @@ The recipes that publish a per-plane split put the routed experts at 4-bit and l
 
 NVFP4 is a finer scale than this pack's E8M0 per 32. MLX and the Hybrid Q4 pack are integer affine groups, not E2M1. Done Dynamics reports that uniform affine 4-bit at group 64 scores perplexity 11.945 on 64 samples of 512 tokens, against 8.913 for bf16, and that keeping the hyper-connection mixers in bf16 brings that figure to 9.361. Group 32, with the embedding and `lm_head` at 8-bit, then scores 8.926. Solstice reports WikiText-2 perplexity 7.957 against 7.895 for bf16, and 88.78% top-1 token agreement, measured on 6 December 2026. Those two perplexity sets use different text and are not one table.
 
-The published splits keep linear-attention and attention projections at 8-bit or bf16. This pack stores `linear_attn.in_proj_qkv`, `linear_attn.in_proj_z`, and `linear_attn.out_proj` as fp8, and `self_attn.o_proj` as fp16.
+The published splits keep linear-attention and attention projections at 8-bit or bf16. This pack stores `linear_attn.in_proj_qkv`, `linear_attn.in_proj_z`, and `linear_attn.out_proj` as fp8. A mixed pack stores `self_attn.o_proj` as fp16. The pure-fp4 pack stores that matrix as fp8.
 
 ## Mixer matrices at fp16
 

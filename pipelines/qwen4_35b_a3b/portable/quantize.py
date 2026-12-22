@@ -5,9 +5,10 @@ The default share is the worst fp4 restoration. ``--promote firing`` ranks
 the same count by hits in a firing log. The n-gram table is fp16. Language
 projections are fp8, one E8M0 scale per 32 values along K. MTP projections
 use that same rule. The embedding,
-the shared-expert gate, the indexer, ``self_attn.o_proj``, and the remaining
-vectors stay fp16. ``linear_attn.in_proj_z`` and ``linear_attn.out_proj`` are
-fp8. ``pread`` opens ``resident.bin`` and
+the shared-expert gate, the indexer, and the remaining
+vectors stay fp16. A mixed pack keeps ``self_attn.o_proj`` in fp16. A pack
+whose expert fp8 share is 0 stores that matrix as fp8. ``linear_attn.in_proj_z``
+and ``linear_attn.out_proj`` are fp8. ``pread`` opens ``resident.bin`` and
 ``experts.bin`` as one forward scan. Scoring and packing use up to eight
 workers. A restarted quantize resumes from ``quantize_progress.json`` and
 rewrites a span whose digest does not match. A stored promote list keeps
@@ -165,10 +166,11 @@ def _pack_expert(job: tuple[np.ndarray, np.ndarray, int]) -> bytes:
     return _pack_matrix(gate, bits) + _pack_matrix(down, bits)
 
 
-def _dense_job(item: tuple[str, np.ndarray]) -> tuple[str, list[int], bytes, str]:
-    name, values = item
+def _dense_job(item: tuple) -> tuple[str, list[int], bytes, str]:
+    name, values = item[0], item[1]
+    fp8_o_proj = bool(item[2]) if len(item) > 2 else False
     shape = [int(part) for part in values.shape]
-    if _fp8_projection(name, shape):
+    if _fp8_projection(name, shape, fp8_o_proj=fp8_o_proj):
         codes, scales = quantize_rows(values, 8)
         return name, shape, codes.tobytes() + scales.tobytes(), "fp8"
     return name, shape, fp32_to_fp16_bytes(values), "f16"
@@ -316,7 +318,7 @@ def quantize(
     planes = _expert_planes(catalog)
     total = len(planes) * EXPERT_COUNT
     promote_count = fp8_expert_count(total, expert_fp8)
-    needed = _estimate_bytes(catalog, promote_count, total)
+    needed = _estimate_bytes(catalog, promote_count, total, expert_fp8 == 0)
     output.parent.mkdir(parents=True, exist_ok=True)
     output.mkdir(parents=True, exist_ok=True)
     manifest_path = output / "manifest.json"
@@ -445,7 +447,10 @@ def _promote(scores: list[tuple[float, int, int]], count: int) -> set[tuple[int,
 
 
 def _estimate_bytes(
-    catalog: dict[str, tuple[Path, str, list[int]]], promote: int, experts: int
+    catalog: dict[str, tuple[Path, str, list[int]]],
+    promote: int,
+    experts: int,
+    fp8_o_proj: bool = False,
 ) -> int:
     dense = 0
     ngram_rows = 0
@@ -457,7 +462,11 @@ def _estimate_bytes(
         if role == "ngram":
             ngram_rows += int(shape[0])
         elif role in {"resident", "vision", "mtp"} and dtype != "I64":
-            dense += count + count // 32 if _fp8_projection(name, shape) else count * 2
+            dense += (
+                count + count // 32
+                if _fp8_projection(name, shape, fp8_o_proj=fp8_o_proj)
+                else count * 2
+            )
     fp4 = experts - promote
     expert_bytes = promote * 3_244_032 + fp4 * 1_671_168
     table_bytes = ngram_rows * NGRAM_HALF_STRIDE
@@ -603,7 +612,13 @@ def _publish_manifest(path: Path, body: dict) -> None:
     os.replace(temporary, path)
 
 
+def kv_for_pack(expert_fp8: int) -> str:
+    """A pure-fp4 pack stores keys and values as fp8_e4m3. Any fp8 expert keeps half."""
+    return "fp8_e4m3" if int(expert_fp8) == 0 else "half"
+
+
 def _register(output: Path, src: Path, alias: str | None, root: Path | None) -> None:
+    manifest = _read_json(output / "manifest.json") or {}
     register_quantized(
         output.name,
         source=src,
@@ -612,7 +627,7 @@ def _register(output: Path, src: Path, alias: str | None, root: Path | None) -> 
         root=root,
         pipeline=PIPELINE,
         runtime="portable",
-        kv_cache="half",
+        kv_cache=kv_for_pack(int(manifest.get("expert_fp8_percent", 20))),
     )
     record_preserve_thinking(output.name, root=root)
 
@@ -697,7 +712,9 @@ def _write_pass(
     save,
 ) -> dict[str, object]:
     experts = _write_experts(catalog, planes, promoted, output, pool, progress, save)
-    resident, vision, mtp, hashes = _write_dense(catalog, output, pool, progress, save)
+    resident, vision, mtp, hashes = _write_dense(
+        catalog, output, pool, progress, save, expert_fp8 == 0
+    )
     ngram = _write_ngram(catalog, output, progress, save)
     return {
         "complete": True,
@@ -720,6 +737,7 @@ def _write_dense(
     pool: ThreadPoolExecutor,
     progress: dict,
     save,
+    fp8_o_proj: bool = False,
 ) -> tuple[dict, dict, dict, dict]:
     names_by_role: dict[str, list[tuple[str, Path]]] = {"resident": [], "vision": [], "mtp": []}
     pending_hash: list[tuple[str, Path]] = []
@@ -744,7 +762,16 @@ def _write_dense(
             save()
         written = {}
         for role, pairs in names_by_role.items():
-            written[role] = _write_role(output / f"{role}.bin", role, pairs, open_shards, pool, progress, save)
+            written[role] = _write_role(
+                output / f"{role}.bin",
+                role,
+                pairs,
+                open_shards,
+                pool,
+                progress,
+                save,
+                fp8_o_proj,
+            )
     finally:
         for shard in open_shards.values():
             shard.close()
@@ -767,7 +794,8 @@ def rewrite_lm_head(src: Path, pack: Path) -> Path:
         values = shard.read_fp32(name)
     finally:
         shard.close()
-    _name, shape, payload, dtype = _dense_job((name, values))
+    packed_fp8_o_proj = int(body.get("expert_fp8_percent", 20)) == 0
+    _name, shape, payload, dtype = _dense_job((name, values, packed_fp8_o_proj))
     if dtype != "fp8" or shape != [int(part) for part in record["shape"]] or len(payload) != int(record["bytes"]):
         message = "lm_head fp8 span does not match the resident record"
         raise RuntimeError(message)
@@ -791,28 +819,30 @@ def rewrite_mtp(src: Path, pack: Path) -> Path:
     if temporary.exists():
         temporary.unlink()
     progress: dict = {"dense": {"resident": [], "vision": [], "mtp": []}, "hash": {}}
+    manifest_path = pack / "manifest.json"
+    body = json.loads(manifest_path.read_text())
+    fp8_o_proj = int(body.get("expert_fp8_percent", 20)) == 0
     open_shards: dict[Path, Shard] = {}
     try:
         with ThreadPoolExecutor(max_workers=_worker_count()) as pool:
             written = _write_role(
-                temporary, "mtp", pairs, open_shards, pool, progress, lambda: None
+                temporary, "mtp", pairs, open_shards, pool, progress, lambda: None, fp8_o_proj
             )
     finally:
         for shard in open_shards.values():
             shard.close()
     temporary.replace(pack / "mtp.bin")
-    manifest_path = pack / "manifest.json"
-    body = json.loads(manifest_path.read_text())
     body["mtp"] = written
     manifest_path.write_text(json.dumps(body, indent=2) + "\n")
     return pack / "mtp.bin"
 
 
 def rewrite_language(src: Path, pack: Path) -> Path:
-    """Repack ``resident.bin`` and ``mtp.bin``. ``self_attn.o_proj`` stays fp16."""
+    """Repack ``resident.bin`` and ``mtp.bin``. A mixed pack keeps ``self_attn.o_proj`` in fp16."""
     catalog = _paths(_catalog(src))
     manifest_path = pack / "manifest.json"
     body = json.loads(manifest_path.read_text())
+    fp8_o_proj = int(body.get("expert_fp8_percent", 20)) == 0
     progress: dict = {"dense": {"resident": [], "vision": [], "mtp": []}, "hash": {}}
     open_shards: dict[Path, Shard] = {}
     written: dict[str, dict] = {}
@@ -826,7 +856,7 @@ def rewrite_language(src: Path, pack: Path) -> Path:
                 if temporary.exists():
                     temporary.unlink()
                 written[role] = _write_role(
-                    temporary, role, pairs, open_shards, pool, progress, lambda: None
+                    temporary, role, pairs, open_shards, pool, progress, lambda: None, fp8_o_proj
                 )
                 temporary.replace(pack / f"{role}.bin")
     finally:
@@ -839,18 +869,79 @@ def rewrite_language(src: Path, pack: Path) -> Path:
     return pack / "resident.bin"
 
 
-def _fp8_projection(name: str, shape: list[int]) -> bool:
-    """Language and MTP matrices other than the embedding, the gate, the indexer, and ``self_attn.o_proj``."""
+def rewrite_o_proj(pack: Path) -> Path:
+    """Store ``self_attn.o_proj`` as fp8 on a pure-fp4 pack.
+
+    The source is the fp16 matrix already in the pack. Later tensors move up
+    because the fp8 span is shorter.
+    """
+    manifest_path = pack / "manifest.json"
+    body = json.loads(manifest_path.read_text())
+    if int(body.get("expert_fp8_percent", -1)) != 0:
+        message = "fp8 o_proj is the pure-fp4 pack"
+        raise RuntimeError(message)
+    for role in ("resident", "mtp"):
+        body[role] = _rewrite_role_o_proj(pack / f"{role}.bin", body[role])
+    temporary = manifest_path.with_suffix(".json.tmp")
+    temporary.write_text(json.dumps(body, indent=2) + "\n")
+    temporary.replace(manifest_path)
+    return pack / "resident.bin"
+
+
+def _rewrite_role_o_proj(path: Path, record: dict) -> dict[str, object]:
+    tensors = list(record["tensors"])
+    temporary = path.with_name(path.name + ".partial")
+    if temporary.exists():
+        temporary.unlink()
+    written: list[dict[str, object]] = []
+    with path.open("rb") as src, temporary.open("wb") as dst:
+        for item in tensors:
+            src.seek(int(item["offset"]))
+            payload = src.read(int(item["bytes"]))
+            if len(payload) != int(item["bytes"]):
+                message = f"{item['name']} span is short"
+                raise RuntimeError(message)
+            name = str(item["name"])
+            shape = [int(part) for part in item["shape"]]
+            dtype = str(item["dtype"])
+            if name.endswith("self_attn.o_proj.weight") and dtype == "f16":
+                values = np.frombuffer(payload, dtype=np.float16).astype(np.float32).reshape(shape)
+                _name, shape, payload, dtype = _dense_job((name, values, True))
+            end = 0 if not written else align_up(int(written[-1]["offset"]) + int(written[-1]["bytes"]))
+            dst.seek(end)
+            offset = dst.tell()
+            nbytes = _write_aligned(dst, payload)
+            written.append(
+                {
+                    "name": name,
+                    "shape": shape,
+                    "dtype": dtype,
+                    "offset": offset,
+                    "bytes": nbytes,
+                }
+            )
+        dst.flush()
+        os.fsync(dst.fileno())
+    temporary.replace(path)
+    return {"bytes": path.stat().st_size, "tensors": written}
+
+
+def _fp8_projection(name: str, shape: list[int], *, fp8_o_proj: bool = False) -> bool:
+    """Language and MTP matrices other than the embedding, the gate, and the indexer.
+
+    A mixed pack also keeps ``self_attn.o_proj`` in fp16.
+    """
     if name.startswith(("model.visual.", "visual.")):
         return False
     if len(shape) != 2 or shape[0] % 4 or shape[1] % 128:
         return False
-    skip = (
+    skip = [
         "embed_tokens.weight",
         "shared_expert_gate.weight",
         "index_qk_proj.weight",
-        "self_attn.o_proj.weight",
-    )
+    ]
+    if not fp8_o_proj:
+        skip.append("self_attn.o_proj.weight")
     return not any(part in name for part in skip)
 
 
@@ -862,6 +953,7 @@ def _write_role(
     pool: ThreadPoolExecutor,
     progress: dict,
     save,
+    fp8_o_proj: bool = False,
 ) -> dict[str, object]:
     path.parent.mkdir(parents=True, exist_ok=True)
     if not path.is_file():
@@ -888,7 +980,7 @@ def _write_role(
         values = _shard(open_shards, src).read_fp32(name)
         if batch and int(values.nbytes) > 256 * 1024 * 1024:
             flush()
-        batch.append((name, values))
+        batch.append((name, values, fp8_o_proj))
         if len(batch) >= _worker_count() or int(values.nbytes) > 256 * 1024 * 1024:
             flush()
     flush()

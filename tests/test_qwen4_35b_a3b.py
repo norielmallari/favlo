@@ -57,6 +57,12 @@ def test_output_projections_pack() -> None:
         assert shape == [4, 128]
         assert found == dtype
         assert len(payload) > 0
+    _name, shape, payload, found = _dense_job(
+        ("model.language_model.layers.3.self_attn.o_proj.weight", values, True)
+    )
+    assert shape == [4, 128]
+    assert found == "fp8"
+    assert len(payload) > 0
 
 
 def test_fp4_roundtrip_exact_magnitudes() -> None:
@@ -98,6 +104,14 @@ def test_ngram_half_row_is_fp16() -> None:
 def test_fp8_expert_share() -> None:
     assert fp8_expert_count(41 * 256, 20) == 2099
     assert fp8_expert_count(41 * 256, 50) == 5248
+
+
+def test_pure_fp4_pack_defaults_to_fp8_kv() -> None:
+    from qwen4_35b_a3b.portable.quantize import kv_for_pack
+
+    assert kv_for_pack(0) == "fp8_e4m3"
+    assert kv_for_pack(20) == "half"
+    assert kv_for_pack(50) == "half"
 
 
 def test_pread_reports_each_chunk(tmp_path) -> None:
