@@ -500,7 +500,7 @@ def test_tool_choice_none_keeps_the_tool_list_in_the_prompt() -> None:
             }
         ],
     }
-    _messages_out, tools, _images = _messages(body)
+    _messages_out, tools, _images, _videos = _messages(body)
     assert tools is not None
     assert tools[0]["function"]["name"] == "read_file"
     assert _tools_enabled(body) is False
