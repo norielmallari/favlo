@@ -26,6 +26,7 @@ import numpy as np
 
 from favlo.memory import bind
 from favlo.memory import memory as weights
+from qwen4_35b_a3b.portable.progress import VisionRow
 
 PATCH = 16
 TEMPORAL = 2
@@ -160,7 +161,7 @@ def _project(engine: Any, packed: tuple[np.ndarray, int, int], console: Any) -> 
     table = _weight(engine, "model.visual.pos_embed.weight")
     pos = _positions(table, grid_h, grid_w)
     cos, sin = _rotary(grid_h, grid_w)
-    embedded = _tower(engine, pixels, pos, cos, sin)
+    embedded = _tower(engine, pixels, pos, cos, sin, console)
     if not np.isfinite(embedded).all():
         message = "vision embedding is not finite"
         raise RuntimeError(message)
@@ -174,46 +175,74 @@ def _tower(
     pos: np.ndarray,
     cos: np.ndarray,
     sin: np.ndarray,
+    console: Any,
 ) -> np.ndarray:
     """Merged rows. The vision weights are already resident."""
     patches = int(pixels.shape[0])
     merged = patches // (MERGE * MERGE)
     pad = (patches + 63) // 64 * 64
     buffers = _VisionBuffers(engine, patches, pad)
+    progress = VisionRow(console, DEPTH + 2)
     try:
         _upload(buffers.pixels, pixels)
         _upload(buffers.pos, pos)
         _upload(buffers.cos, cos)
         _upload(buffers.sin, sin)
-        command, encoder = engine.lib.encode()
-        held: list[Any] = []
-        _linear(
-            engine, encoder, held, buffers.pixels, patches, PATCH_DIM,
-            "model.visual.patch_embed.proj", buffers.hidden, HIDDEN, buffers,
-        )
-        _residual(encoder, held, engine, buffers.hidden, buffers.pos, patches * HIDDEN)
+
+        def patch_embed(encoder, held) -> None:
+            _linear(
+                engine, encoder, held, buffers.pixels, patches, PATCH_DIM,
+                "model.visual.patch_embed.proj", buffers.hidden, HIDDEN, buffers,
+            )
+            _residual(encoder, held, engine, buffers.hidden, buffers.pos, patches * HIDDEN)
+
+        _submit(engine, patch_embed)
+        progress.add()
         for layer in range(DEPTH):
-            _block(engine, encoder, held, buffers, layer, patches)
-        _layernorm(
-            encoder, held, engine, buffers.hidden, "model.visual.merger.norm",
-            buffers.normed, patches,
-        )
-        _linear(
-            engine, encoder, held, buffers.normed, merged, MERGE_DIM,
-            "model.visual.merger.linear_fc1", buffers.packed, MERGE_DIM, buffers,
-        )
-        _gelu(encoder, held, engine, buffers.packed, merged * MERGE_DIM, erf=True)
-        _linear(
-            engine, encoder, held, buffers.packed, merged, MERGE_DIM,
-            "model.visual.merger.linear_fc2", buffers.out, OUT, buffers,
-        )
-        encoder.endEncoding()
-        command.commit()
-        command.waitUntilCompleted()
+            def block(encoder, held, layer=layer) -> None:
+                _block(engine, encoder, held, buffers, layer, patches)
+
+            _submit(engine, block)
+            progress.add()
+
+        def merger(encoder, held) -> None:
+            _layernorm(
+                encoder, held, engine, buffers.hidden, "model.visual.merger.norm",
+                buffers.normed, patches,
+            )
+            _linear(
+                engine, encoder, held, buffers.normed, merged, MERGE_DIM,
+                "model.visual.merger.linear_fc1", buffers.packed, MERGE_DIM, buffers,
+            )
+            _gelu(encoder, held, engine, buffers.packed, merged * MERGE_DIM, erf=True)
+            _linear(
+                engine, encoder, held, buffers.packed, merged, MERGE_DIM,
+                "model.visual.merger.linear_fc2", buffers.out, OUT, buffers,
+            )
+
+        _submit(engine, merger)
+        progress.add()
         raw = weights.load(buffers.out, 0, merged * OUT * 4)
     finally:
+        progress.close()
         buffers.release()
     return np.frombuffer(raw, dtype=np.float32).reshape(merged, OUT).copy()
+
+
+def _submit(engine: Any, encode) -> None:
+    """One command buffer. The held setBytes values stay until the GPU finishes."""
+    command, encoder = engine.lib.encode()
+    held: list[Any] = []
+    encode(encoder, held)
+    encoder.endEncoding()
+    command.commit()
+    command.waitUntilCompleted()
+    status = int(command.status())
+    error = command.error()
+    weights.retire(command)
+    if status != 4:
+        message = f"command status {status} {error}"
+        raise RuntimeError(message)
 
 
 class _VisionBuffers:

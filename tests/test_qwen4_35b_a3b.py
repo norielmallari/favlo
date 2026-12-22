@@ -29,7 +29,7 @@ from qwen4_35b_a3b.portable.context import (
 )
 from qwen4_35b_a3b.portable.layout import RowCache, coalesce_rows, pread_into, pread_rows, read_rows
 from qwen4_35b_a3b.portable.prefix import pack_planes, unpack_planes
-from qwen4_35b_a3b.portable.progress import LoadRow, begin_decode, end_phase, note_decode
+from qwen4_35b_a3b.portable.progress import LoadRow, VisionRow, begin_decode, end_phase, note_decode
 from qwen4_35b_a3b.portable.quantize import _dense_job, fp8_expert_count, promote_hits
 from qwen4_35b_a3b.portable.sampling import VARIANTS
 from qwen4_35b_a3b.portable.stream import Live, growth, suppress_trace, trace_open
@@ -163,6 +163,17 @@ def test_load_and_decode_rows_post_counts() -> None:
     assert row.done == 3
     end_phase(live, row, "decode 2.00 tok/s (2 tok in 1.00s)")
     assert row.closed
+    quiet_vision = VisionRow(quiet, 29)
+    assert quiet_vision.progress is None
+    vision = VisionRow(live, 29)
+    vision.add()
+    vision.add()
+    assert vision.progress is not None and vision.progress.done == 2
+    assert live.opened is not None and live.opened[0] == "sample"
+    assert live.opened[1]["detail"] == "vision"
+    assert live.opened[1]["unit"] == "layers"
+    vision.close()
+    assert live.summary.startswith("sample ")
 
 
 def test_firing_promote_keeps_the_lower_index() -> None:

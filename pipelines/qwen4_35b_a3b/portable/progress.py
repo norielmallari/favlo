@@ -39,6 +39,37 @@ class LoadRow:
         end_phase(self.console, progress, format_rate("load", self.done, elapsed, unit="bytes"))
 
 
+class VisionRow:
+    """One ``sample`` row for the vision tower. The painted label is ``vision``."""
+
+    def __init__(self, console: Any, total: int) -> None:
+        self.console = console
+        self.done = 0
+        self.progress = None
+        self.started = time.perf_counter()
+        if console is None or total <= 0 or not getattr(console, "shows_bars", False):
+            return
+        self.progress = console.begin("sample", total=total, unit="layers", detail="vision")
+
+    def add(self, step: int = 1) -> None:
+        if self.progress is None or step <= 0:
+            return
+        self.done += int(step)
+        publish_count(self.console, self.progress, self.done)
+
+    def close(self) -> None:
+        progress = self.progress
+        if progress is None:
+            return
+        self.progress = None
+        elapsed = max(time.perf_counter() - self.started, 1e-3)
+        end_phase(
+            self.console,
+            progress,
+            format_rate("sample", self.done, elapsed, unit="layers"),
+        )
+
+
 def begin_decode(console: Any) -> Any:
     """An open-ended decode row. Plain mode and a missing console stay quiet."""
     if console is None or not getattr(console, "live_decode", False):
