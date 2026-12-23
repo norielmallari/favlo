@@ -132,6 +132,77 @@ def test_a_disconnected_chat_is_stopped_before_it_streams() -> None:
     assert module.stopped is True
 
 
+def test_a_call_uses_the_request_selection() -> None:
+    from favlo.pipeline_worker import _selection_from_raw, _selection_payload
+    from favlo.reply import MemoryReply
+
+    seen: list[tuple[str | None, str | None]] = []
+
+    class _SawSelection:
+        def handle_responses(self, reply, runtime, body, selection, args, state) -> None:
+            del runtime, body, args, state
+            seen.append((selection.requested_id, selection.reasoning_effort))
+            reply.json(200, {"id": "chat", "choices": []})
+
+    opened = _selection_from_raw(
+        {
+            "folder": "example-model",
+            "path": "example-model",
+            "pipeline": "example",
+            "requested_id": "example-model:thinking",
+            "variant": "thinking",
+            "reasoning_effort": "high",
+        }
+    )
+    called = _selection_payload(
+        _selection_from_raw(
+            {
+                "folder": "example-model",
+                "path": "example-model",
+                "pipeline": "example",
+                "alias": "example-model",
+                "requested_id": "example-model:instruct",
+                "parent": "example-model",
+                "variant": "instruct",
+                "sampling": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "presence_penalty": 1.5},
+                "kv_cache": "half",
+                "default_variant": "thinking",
+                "runtime": "portable",
+                "reasoning_effort": "off",
+            }
+        )
+    )
+    raw = called
+    call_selection = _selection_from_raw(raw) if isinstance(raw, dict) else opened
+    _call(
+        _Proto(),
+        object(),
+        _SawSelection(),
+        call_selection,
+        None,
+        {"kind": "responses", "body": {}, "selection": called},
+        _control(),
+        False,
+        None,
+    )
+    assert seen == [("example-model:instruct", "off")]
+
+    sent: list[dict] = []
+    child = PipelineChild(opened, None)
+    child._proc = SimpleNamespace(poll=lambda: None)
+    child._send = sent.append
+    child._next = lambda _wanted: {"op": "result", "status": 200, "payload": {"status": "completed"}}
+    child.call(
+        "responses",
+        MemoryReply(),
+        {},
+        {},
+        selection=_selection_from_raw(called),
+    )
+    assert sent[0]["selection"]["requested_id"] == "example-model:instruct"
+    assert sent[0]["selection"]["reasoning_effort"] == "off"
+
+
 def test_a_call_keeps_preempt_set_after_the_child_clears_flags() -> None:
     module = _Saw()
     control = _control()

@@ -80,9 +80,10 @@ class _Proxy:
             args: Any,
             state: Any,
         ) -> None:
-            del runtime, selection, args
+            del runtime, args
             payload = body if isinstance(body, dict) else {}
-            self._child.call(kind, reply, payload, state, handler=name)
+            chosen = self._child.selection if selection is None else selection
+            self._child.call(kind, reply, payload, state, handler=name, selection=chosen)
 
         return handler
 
@@ -164,6 +165,7 @@ class PipelineChild:
         body: dict[str, Any],
         state: dict[str, Any],
         handler: str | None = None,
+        selection: Any = None,
     ) -> None:
         """Run one handler in the child and copy its reply onto ``reply``."""
         proc = self._proc
@@ -179,6 +181,7 @@ class PipelineChild:
         self._busy = True
         watcher.start()
         streamed = False
+        chosen = self.selection if selection is None else selection
         try:
             self._send(
                 {
@@ -186,6 +189,7 @@ class PipelineChild:
                     "kind": kind,
                     "handler": handler or _KINDS.get(kind),
                     "body": body,
+                    "selection": _selection_payload(chosen),
                     "homes": _homes(state),
                     "holds": _hold_paths(state),
                     "preempt": _flagged(state, "preempt"),
@@ -701,11 +705,13 @@ def _serve_child(
                     },
                 )
             elif op == "call":
+                raw = message.get("selection")
+                call_selection = _selection_from_raw(raw) if isinstance(raw, dict) else selection
                 _call(
                     proto,
                     runtime,
                     module,
-                    selection,
+                    call_selection,
                     max_memory,
                     message,
                     control,
@@ -781,25 +787,15 @@ def _halt_runtime() -> None:
         halt()
 
 
-def _open(
-    message: dict[str, Any], stub: bool, console: Any
-) -> tuple[Any, Any, Any, str | None]:
-    if stub:
-        return SimpleNamespace(halt=lambda: None, close=lambda: None), None, None, None
-    from favlo.pipelines import open_runtime, pipeline_module
+def _selection_from_raw(raw: dict[str, Any]):
+    """Rebuild the registry selection the listener sent for this open or call."""
     from favlo.registry import Selection
 
-    raw = message.get("selection")
-    if not isinstance(raw, dict):
-        message_text = "pipeline selection is missing"
-        raise RuntimeError(message_text)
     parts = raw.get("parts") if isinstance(raw.get("parts"), dict) else {}
-    max_memory = message.get("max_memory")
-    limit = max_memory if isinstance(max_memory, str) else None
     resident = raw.get("resident_percent")
     prompt_limit = raw.get("max_prompt_tokens")
     variant = raw.get("default_variant")
-    selection = Selection(
+    return Selection(
         folder=str(raw.get("folder") or ""),
         path=Path(str(raw.get("path") or "")),
         pipeline=str(raw.get("pipeline") or ""),
@@ -838,6 +834,22 @@ def _open(
         pipeline_root=str(raw.get("pipeline_root") or ""),
         parts={str(key): Path(str(path)) for key, path in parts.items()},
     )
+
+
+def _open(
+    message: dict[str, Any], stub: bool, console: Any
+) -> tuple[Any, Any, Any, str | None]:
+    if stub:
+        return SimpleNamespace(halt=lambda: None, close=lambda: None), None, None, None
+    from favlo.pipelines import open_runtime, pipeline_module
+
+    raw = message.get("selection")
+    if not isinstance(raw, dict):
+        message_text = "pipeline selection is missing"
+        raise RuntimeError(message_text)
+    max_memory = message.get("max_memory")
+    limit = max_memory if isinstance(max_memory, str) else None
+    selection = _selection_from_raw(raw)
     module = pipeline_module(selection)
     if console is not None:
         console.pipeline = selection.pipeline
