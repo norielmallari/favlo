@@ -1,7 +1,9 @@
 """Per-folder expert Grams. Serve folds one sampled language layer.
 
 The root registry key ``gram_dir`` names the store. An absent or missing
-directory turns capture off. The lull writes ``gram_dir/<folder>/`` atomically.
+directory turns capture off. ``gram_tmp_dir`` names the SSD staging folder.
+The lull writes that folder atomically, then a copy thread moves the files
+to ``gram_dir/<folder>/``.
 """
 
 from __future__ import annotations
@@ -24,10 +26,16 @@ _MID = 512
 _GATE_BYTES = EXPERT_COUNT * _HIDDEN * _HIDDEN * 4
 _DOWN_BYTES = EXPERT_COUNT * _MID * _MID * 4
 _TOKEN_BYTES = EXPERT_COUNT * 8
+_COPY_CHUNK = 8 * 1024 * 1024
 LAYER_BYTES = _GATE_BYTES + _DOWN_BYTES + _TOKEN_BYTES
 
 _lock = threading.Lock()
 _pending: dict[str, Any] | None = None
+_copy_queue: queue.SimpleQueue = queue.SimpleQueue()
+_queued: set[tuple[str, int, str]] = set()
+_busy: set[tuple[str, int]] = set()
+_copy_ready = threading.Condition(_lock)
+_copy_thread: threading.Thread | None = None
 
 
 def _configured_dir(key: str, root: Path | None = None) -> Path | None:
@@ -45,12 +53,26 @@ def gram_dir(root: Path | None = None) -> Path | None:
     return _configured_dir("gram_dir", root)
 
 
+def gram_tmp_dir(root: Path | None = None) -> Path | None:
+    """The SSD staging folder, or None when staging is off."""
+    return _configured_dir("gram_tmp_dir", root)
+
+
 def set_gram_dir(path: Path, root: Path | None = None) -> Path:
     """Write the root ``gram_dir`` key. The directory is created when missing."""
+    return _set_dir("gram_dir", path, root)
+
+
+def set_gram_tmp_dir(path: Path, root: Path | None = None) -> Path:
+    """Write the root ``gram_tmp_dir`` key. The directory is created when missing."""
+    return _set_dir("gram_tmp_dir", path, root)
+
+
+def _set_dir(key: str, path: Path, root: Path | None) -> Path:
     target = path.expanduser()
     target.mkdir(parents=True, exist_ok=True)
     data = load_registry(root)
-    data["gram_dir"] = str(target)
+    data[key] = str(target)
     save_registry(data, root)
     return target
 
@@ -63,17 +85,26 @@ def pack_dir(folder: str, root: Path | None = None) -> Path | None:
     return base / folder
 
 
+def stage_dir(folder: str, root: Path | None = None) -> Path | None:
+    """``gram_tmp_dir/<folder>/``, or None when staging is off."""
+    base = gram_tmp_dir(root)
+    if base is None or not folder:
+        return None
+    return base / folder
+
+
 def read_cursor(folder: str, root: Path | None = None) -> int:
-    directory = pack_dir(folder, root)
-    if directory is None:
-        return 0
-    path = directory / "cursor"
-    if not path.is_file():
-        return 0
-    try:
-        return int(path.read_text().strip() or "0")
-    except ValueError:
-        return 0
+    for directory in (stage_dir(folder, root), pack_dir(folder, root)):
+        if directory is None:
+            continue
+        path = directory / "cursor"
+        if not path.is_file():
+            continue
+        try:
+            return int(path.read_text().strip() or "0")
+        except ValueError:
+            return 0
+    return 0
 
 
 def sampled_layer(folder: str, root: Path | None = None) -> int:
@@ -84,7 +115,11 @@ def load_layer(
     folder: str, layer: int, root: Path | None = None
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
     """Stored Grams for one layer, or None when that layer has no readable files."""
-    return _read_layer(pack_dir(folder, root), layer)
+    for directory in (stage_dir(folder, root), pack_dir(folder, root)):
+        loaded = _read_layer(directory, layer)
+        if loaded is not None:
+            return loaded
+    return None
 
 
 def _read_layer(
@@ -117,11 +152,11 @@ def _read_layer(
 
 
 def clear_pack(folder: str, root: Path | None = None) -> None:
-    """Remove one packed folder's Grams and cursor."""
-    directory = pack_dir(folder, root)
-    if directory is None or not directory.is_dir():
-        return
-    shutil.rmtree(directory)
+    """Remove one packed folder's Grams, staging files, and cursor."""
+    for directory in (stage_dir(folder, root), pack_dir(folder, root)):
+        if directory is None or not directory.is_dir():
+            continue
+        shutil.rmtree(directory)
 
 
 class LiveGrams:
@@ -213,7 +248,7 @@ def _accumulate_decode(gate, down, tokens, widths, layer, ids, hidden, mid) -> N
 
 
 def open_capture(runtime: Any, selection: Any, root: Path | None = None) -> None:
-    """Flush a previous write, then start this request's sampled layer."""
+    """Flush a previous SSD write, then start this request's sampled layer."""
     flush_pending(root)
     engine = getattr(runtime, "engine", None)
     if engine is None:
@@ -267,11 +302,12 @@ def finish_capture(runtime: Any, selection: Any, *, complete: bool, root: Path |
 
 
 def flush_pending(root: Path | None = None) -> None:
-    """Write the queued Grams. The next request waits on that write."""
+    """Write the queued Grams. The next request waits on the SSD write."""
     global _pending
     with _lock:
         job = _pending
     if job is None:
+        _requeue_staging(root)
         return
     folder = str(job["folder"])
     store_root = job.get("root") if root is None else root
@@ -281,8 +317,12 @@ def flush_pending(root: Path | None = None) -> None:
             if _pending is job:
                 _pending = None
         return
-    destination.mkdir(parents=True, exist_ok=True)
+    staging = stage_dir(folder, store_root)
+    write_dir = staging if staging is not None else destination
+    write_dir.mkdir(parents=True, exist_ok=True)
     layer = int(job["layer"])
+    if staging is not None:
+        _wait_layer_idle(folder, layer)
     stored = load_layer(folder, layer, store_root)
     gate = job["gate"]
     down = job["down"]
@@ -291,13 +331,16 @@ def flush_pending(root: Path | None = None) -> None:
         gate = stored[0] + gate
         down = stored[1] + down
         tokens = stored[2] + tokens
-    _write_array(destination / f"layer-{layer:02d}.gate", gate)
-    _write_array(destination / f"layer-{layer:02d}.down", down)
-    _write_array(destination / f"layer-{layer:02d}.tokens", tokens)
-    _write_text(destination / "cursor", str(int(job["cursor"])))
+    _write_array(write_dir / f"layer-{layer:02d}.gate", gate)
+    _write_array(write_dir / f"layer-{layer:02d}.down", down)
+    _write_array(write_dir / f"layer-{layer:02d}.tokens", tokens)
+    _write_text(write_dir / "cursor", str(int(job["cursor"])))
     with _lock:
         if _pending is job:
             _pending = None
+    if staging is not None:
+        _enqueue_copy(folder, layer, store_root)
+    _requeue_staging(store_root)
 
 
 def drop_prefixes(record: Path) -> None:
@@ -332,3 +375,101 @@ def _write_text(path: Path, text: str) -> None:
     with temporary.open("rb") as handle:
         os.fsync(handle.fileno())
     os.replace(temporary, path)
+
+
+def _wait_layer_idle(folder: str, layer: int) -> None:
+    with _copy_ready:
+        while (folder, layer) in _busy:
+            _copy_ready.wait()
+
+
+def _enqueue_copy(folder: str, layer: int, root: Path | None) -> None:
+    key = (folder, layer, "" if root is None else str(root))
+    with _lock:
+        if key in _queued or (folder, layer) in _busy:
+            return
+        _queued.add(key)
+        _copy_queue.put((folder, layer, root))
+        _ensure_copy_thread()
+
+
+def _ensure_copy_thread() -> None:
+    global _copy_thread
+    if _copy_thread is not None and _copy_thread.is_alive():
+        return
+    _copy_thread = threading.Thread(target=_copy_loop, name="gram-copy", daemon=True)
+    _copy_thread.start()
+
+
+def _copy_loop() -> None:
+    while True:
+        folder, layer, root = _copy_queue.get()
+        key = (folder, layer, "" if root is None else str(root))
+        with _copy_ready:
+            _queued.discard(key)
+            _busy.add((folder, layer))
+        try:
+            _copy_layer(folder, layer, root)
+        except OSError:
+            pass
+        finally:
+            with _copy_ready:
+                _busy.discard((folder, layer))
+                _copy_ready.notify_all()
+
+
+def _copy_layer(folder: str, layer: int, root: Path | None) -> None:
+    staging = stage_dir(folder, root)
+    destination = pack_dir(folder, root)
+    if staging is None or destination is None or not staging.is_dir():
+        return
+    destination.mkdir(parents=True, exist_ok=True)
+    names = (
+        f"layer-{layer:02d}.gate",
+        f"layer-{layer:02d}.down",
+        f"layer-{layer:02d}.tokens",
+        "cursor",
+    )
+    for name in names:
+        source = staging / name
+        if not source.is_file():
+            return
+        _copy_file(source, destination / name)
+    for name in names[:3]:
+        (staging / name).unlink(missing_ok=True)
+
+
+def _copy_file(source: Path, destination: Path) -> None:
+    temporary = destination.with_suffix(destination.suffix + ".tmp")
+    with source.open("rb") as incoming, temporary.open("wb") as outgoing:
+        while True:
+            chunk = incoming.read(_COPY_CHUNK)
+            if not chunk:
+                break
+            outgoing.write(chunk)
+        outgoing.flush()
+        os.fsync(outgoing.fileno())
+    os.replace(temporary, destination)
+
+
+def _requeue_staging(root: Path | None) -> None:
+    staging_root = gram_tmp_dir(root)
+    if staging_root is None or gram_dir(root) is None:
+        return
+    try:
+        folders = list(staging_root.iterdir())
+    except OSError:
+        return
+    for folder_dir in folders:
+        if not folder_dir.is_dir():
+            continue
+        for gate in folder_dir.glob("layer-*.gate"):
+            stem = gate.stem
+            try:
+                layer = int(stem.split("-", 1)[1])
+            except (IndexError, ValueError):
+                continue
+            down = folder_dir / f"layer-{layer:02d}.down"
+            tokens = folder_dir / f"layer-{layer:02d}.tokens"
+            if down.is_file() and tokens.is_file():
+                _enqueue_copy(folder_dir.name, layer, root)

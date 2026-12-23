@@ -583,6 +583,52 @@ def test_gram_dir_setter_and_missing_path(tmp_path) -> None:
     assert gram_dir(tmp_path) is None
 
 
+def test_gram_tmp_dir_setter_and_staging_cursor(tmp_path) -> None:
+    from favlo.registry import load_registry, save_registry
+    from qwen4_35b_a3b.portable.grams import gram_tmp_dir, read_cursor, set_gram_dir, set_gram_tmp_dir
+
+    save_registry({"version": 1, "models": {}}, tmp_path)
+    store = tmp_path / "grams"
+    staging = tmp_path / "grams-tmp"
+    set_gram_dir(store, tmp_path)
+    set_gram_tmp_dir(staging, tmp_path)
+    assert gram_tmp_dir(tmp_path) == staging
+    assert load_registry(tmp_path)["gram_tmp_dir"] == str(staging)
+    packed = store / "example-pack"
+    packed.mkdir()
+    (packed / "cursor").write_text("3\n")
+    staged = staging / "example-pack"
+    staged.mkdir()
+    (staged / "cursor").write_text("7\n")
+    assert read_cursor("example-pack", tmp_path) == 7
+
+
+def test_gram_copy_writes_the_store_and_clears_staging(tmp_path) -> None:
+    from favlo.registry import save_registry
+    from qwen4_35b_a3b.portable.grams import _copy_layer
+
+    store = tmp_path / "grams"
+    staging = tmp_path / "grams-tmp"
+    store.mkdir()
+    staging.mkdir()
+    save_registry(
+        {"version": 1, "models": {}, "gram_dir": str(store), "gram_tmp_dir": str(staging)},
+        tmp_path,
+    )
+    staged = staging / "example-pack"
+    staged.mkdir()
+    (staged / "layer-00.gate").write_bytes(b"gate-bytes")
+    (staged / "layer-00.down").write_bytes(b"down-bytes")
+    (staged / "layer-00.tokens").write_bytes(b"token-bytes")
+    (staged / "cursor").write_text("1\n")
+    _copy_layer("example-pack", 0, tmp_path)
+    packed = store / "example-pack"
+    assert (packed / "layer-00.gate").read_bytes() == b"gate-bytes"
+    assert (packed / "cursor").read_text() == "1\n"
+    assert not (staged / "layer-00.gate").exists()
+    assert (staged / "cursor").is_file()
+
+
 def test_cancelled_gram_capture_does_not_advance_the_cursor(tmp_path) -> None:
     from types import SimpleNamespace
 

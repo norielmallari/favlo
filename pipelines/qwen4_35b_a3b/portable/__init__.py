@@ -83,7 +83,7 @@ handle_responses = pipeline
 
 
 def idle_heartbeat(runtime, selection=None) -> None:
-    """Write the finished expert histogram and the Grams. The worker lull calls this."""
+    """Write the finished expert histogram and stage the Grams. The worker lull calls this."""
     from qwen4_35b_a3b.metal41.firing import idle_heartbeat as pump
     from qwen4_35b_a3b.portable.grams import flush_pending
 

@@ -26,6 +26,8 @@ def main(argv: list[str]) -> int:
     models_sub = models.add_subparsers(dest="models_command", required=True)
     gram = models_sub.add_parser("gram-dir")
     gram.add_argument("path", type=Path)
+    gram_tmp = models_sub.add_parser("gram-tmp-dir")
+    gram_tmp.add_argument("path", type=Path)
     foem = sub.add_parser("foem")
     foem.add_argument("model")
     foem.add_argument("--src", type=Path)
@@ -50,6 +52,11 @@ def main(argv: list[str]) -> int:
         from qwen4_35b_a3b.portable.grams import set_gram_dir
 
         print(set_gram_dir(args.path), flush=True)
+        return 0
+    if args.command == "models" and args.models_command == "gram-tmp-dir":
+        from qwen4_35b_a3b.portable.grams import set_gram_tmp_dir
+
+        print(set_gram_tmp_dir(args.path), flush=True)
         return 0
     if args.command == "foem":
         _foem(args.model, args.src)
