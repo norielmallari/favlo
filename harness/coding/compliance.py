@@ -530,7 +530,11 @@ def _limit_tools(client: Any) -> None:
 
 def _quiet(thinking: bool, *, store: bool) -> dict[str, object]:
     effort = "medium" if thinking else "none"
-    return {"store": store, "temperature": 0, "reasoning": {"effort": effort}}
+    return {
+        "store": store,
+        "temperature": 0,
+        "reasoning": {"effort": effort},
+    }
 
 
 async def _run(

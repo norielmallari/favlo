@@ -111,3 +111,4 @@ def test_page_mode_continues_from_the_last_offset_once() -> None:
 def test_rounds_cover_one_walk_of_the_file() -> None:
     haystack = generate(tokens=8000, depth=0.5, seed=4, encode=_words)
     assert rounds_for(haystack) >= 2
+
