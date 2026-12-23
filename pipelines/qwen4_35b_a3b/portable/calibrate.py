@@ -1,34 +1,29 @@
 """Rewrite fp4 routed experts with GPTQ and FOEM.
 
-The sequences are the shared corpus. Each language layer is measured from the
-activation state saved after the previous rewritten layer. The Gram of one
-sequence is added, in that same order, while the next sequence's forward
-runs. The layer is then replayed on the new experts and that state is kept.
-fp8 experts stay round-to-nearest. The MTP block stays on the nearest pack.
+Serve stores one sampled layer's Grams under ``gram_dir/<folder>/``. ``foem``
+reads those Grams. An expert with a missing Gram or a zero token count stays
+round-to-nearest. fp8 experts stay round-to-nearest. The MTP block stays on
+the nearest pack.
 """
 
 from __future__ import annotations
 
-import gc
 import json
 import os
 import queue
-import shutil
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 
 from qwen4_35b_a3b.portable.codec import bf16_bytes_to_fp32, quantize_rows
 from qwen4_35b_a3b.portable.gptq import (
     BETA,
-    calibration_sequences,
     foem_fp4,
     image_bytes,
-    load_progress,
     relative_error,
-    store_progress,
 )
 from qwen4_35b_a3b.portable.quantize import (
     EXPERT_COUNT,
@@ -124,65 +119,44 @@ def _matrix(handle, width: int) -> np.ndarray:
     return _half(handle, count).reshape(-1, width)
 
 
-def rewrite_fp4(record: Path, src: Path) -> None:
+def rewrite_fp4(record: Path, src: Path, folder: str, root: Path | None = None) -> None:
     """Replace fp4 expert images in a finished pack. fp8 images stay."""
+    from qwen4_35b_a3b.portable.grams import load_layer
+
     record = record.expanduser().resolve()
     src = src.expanduser().resolve()
     manifest_path = record / "manifest.json"
     manifest = json.loads(manifest_path.read_text())
-    if manifest.get("fp4") == "gptq-foem":
-        print("gptq-foem", flush=True)
-        return
     if not manifest.get("complete"):
-        message = "gptq-foem rewrites a finished pack"
+        message = "foem rewrites a finished pack"
         raise RuntimeError(message)
-    sequences = calibration_sequences(record if (record / "tokenizer.json").is_file() else src)
-    progress = record / "foem_progress.json"
-    done = load_progress(progress)
-    state_dir = record / "foem_state"
-    state_dir.mkdir(parents=True, exist_ok=True)
     catalog = _catalog(src)
     paths = {name: item[0] for name, item in catalog.items()}
     planes = _expert_planes(catalog)
-    runtime = _open_runtime(record)
-    try:
-        engine = _engine(runtime)
-        for slot, key, gate_name, down_name in planes:
-            if slot >= LANGUAGE_LAYERS or slot in done or key.startswith("mtp."):
-                continue
-            phase = _read_phase(record)
-            if int(phase.get("layer", -1)) == slot and phase.get("phase") == "rewritten":
-                print(f"replay layer {slot}", flush=True)
-                _replay(engine, sequences, slot, state_dir, rewritten=True)
-                done.add(slot)
-                store_progress(progress, done)
-                _write_phase(record, slot, "done")
-                print(f"foem layer {slot}", flush=True)
-                continue
-            print(f"calibrate layer {slot}", flush=True)
-            grams = _capture(engine, sequences, slot, state_dir)
-            rows = _rewrite_layer(
-                engine,
-                record,
-                slot,
-                paths[gate_name],
-                gate_name,
-                paths[down_name],
-                down_name,
-                grams,
-            )
-            _store_errors(record / "foem_error.json", slot, rows)
-            _write_phase(record, slot, "rewritten")
-            del grams
-            gc.collect()
-            _replay(engine, sequences, slot, state_dir, rewritten=False)
-            done.add(slot)
-            store_progress(progress, done)
-            _write_phase(record, slot, "done")
-            print(f"foem layer {slot}", flush=True)
-    finally:
-        _close_runtime(runtime)
-    shutil.rmtree(state_dir, ignore_errors=True)
+    widths = np.fromfile(record / "experts" / "widths.bin", dtype=np.uint8)
+    offsets = np.fromfile(record / "experts" / "offsets.bin", dtype=np.uint64)
+    for slot, key, gate_name, down_name in planes:
+        if slot >= LANGUAGE_LAYERS or key.startswith("mtp."):
+            continue
+        stored = load_layer(folder, slot, root)
+        if stored is None:
+            grams = SimpleNamespace(gate=None, down=None, tokens=np.zeros(EXPERT_COUNT, np.int64))
+        else:
+            grams = SimpleNamespace(gate=stored[0], down=stored[1], tokens=stored[2])
+        print(f"foem layer {slot}", flush=True)
+        rows = _rewrite_layer(
+            record,
+            widths,
+            offsets,
+            slot,
+            paths[gate_name],
+            gate_name,
+            paths[down_name],
+            down_name,
+            grams,
+        )
+        _store_errors(record / "foem_error.json", slot, rows)
+        del grams
     manifest = json.loads(manifest_path.read_text())
     manifest["fp4"] = "gptq-foem"
     manifest["quantization_beta"] = BETA
@@ -200,101 +174,16 @@ def _catalog(src: Path):
     return catalog(src)
 
 
-def _open_runtime(record: Path):
-    from qwen4_35b_a3b.portable import Qwen4Pipeline
-
-    return Qwen4Pipeline().open_runtime(record, owner="qwen4_35b_a3b:calibrate", kv_cache="half")
-
-
-def _engine(runtime):
-    from qwen4_35b_a3b.portable.turn import _engine as open_engine
-
-    return open_engine(runtime)
-
-
-def _close_runtime(runtime) -> None:
-    engine = getattr(runtime, "engine", None)
-    if engine is not None:
-        engine.expert_grams = None
-    runtime.close()
-
-
-def _capture(engine, sequences: list[list[int]], layer: int, state_dir: Path) -> LayerGrams:
-    from qwen4_35b_a3b.metal41.chunk import load_state, run_span, save_state
-
-    grams = LayerGrams(layer)
-    try:
-        for index, ids in enumerate(sequences):
-            before = state_dir / f"{index}.before"
-            engine.expert_grams = None
-            if not before.is_file():
-                run_span(engine, ids, 0, layer, embed=True)
-                save_state(engine, before, len(ids))
-            else:
-                load_state(engine, before)
-            engine.expert_grams = grams
-            run_span(engine, ids, layer, layer + 1, embed=False)
-            print(f"prefill {index + 1}/{len(sequences)} layer {layer}", flush=True)
-    finally:
-        grams.finish()
-        engine.expert_grams = None
-    return grams
-
-
-def _replay(engine, sequences: list[list[int]], layer: int, state_dir: Path, *, rewritten: bool) -> None:
-    """Run the layer on the weights now resident and keep the post-layer state.
-
-    ``rewritten`` means the images were already stored. A missing snapshot
-    then has to walk the prefix, because the pre-layer activation is gone.
-    """
-    from qwen4_35b_a3b.metal41.chunk import load_state, run_span, save_state
-
-    engine.expert_grams = None
-    missing = [index for index, _ids in enumerate(sequences) if not (state_dir / f"{index}.before").is_file()]
-    if missing and not rewritten:
-        message = f"layer {layer} is missing {len(missing)} snapshots"
-        raise RuntimeError(message)
-    for index, ids in enumerate(sequences):
-        before = state_dir / f"{index}.before"
-        if before.is_file() and not missing:
-            load_state(engine, before)
-            run_span(engine, ids, layer, layer + 1, embed=False)
-        else:
-            run_span(engine, ids, 0, layer + 1, embed=True)
-        after = state_dir / f"{index}.after"
-        save_state(engine, after, len(ids))
-        os.replace(after, before)
-
-
-def _phase_path(record: Path) -> Path:
-    return record / "foem_phase.json"
-
-
-def _read_phase(record: Path) -> dict:
-    path = _phase_path(record)
-    if not path.is_file():
-        return {}
-    return json.loads(path.read_text())
-
-
-def _write_phase(record: Path, layer: int, phase: str) -> None:
-    path = _phase_path(record)
-    temporary = path.with_suffix(".json.tmp")
-    temporary.write_text(json.dumps({"layer": layer, "phase": phase}) + "\n")
-    with temporary.open("rb") as handle:
-        os.fsync(handle.fileno())
-    os.replace(temporary, path)
-
-
 def _rewrite_layer(
-    engine,
     record: Path,
+    widths: np.ndarray,
+    offsets: np.ndarray,
     slot: int,
     gate_path: Path,
     gate_name: str,
     down_path: Path,
     down_name: str,
-    grams: LayerGrams,
+    grams,
 ) -> list[dict]:
     gate_shard = Shard(gate_path)
     down_shard = Shard(down_path) if down_path != gate_path else gate_shard
@@ -305,7 +194,7 @@ def _rewrite_layer(
         with images.open("r+b") as handle:
             for index in range(EXPERT_COUNT):
                 flat = slot * EXPERT_COUNT + index
-                if int(engine.widths[flat]) != 4:
+                if int(widths[flat]) != 4:
                     continue
                 pending.append(
                     (
@@ -317,10 +206,10 @@ def _rewrite_layer(
                     )
                 )
                 if len(pending) >= _worker_count():
-                    rows.extend(_write_experts(engine, grams, handle, slot, pending))
+                    rows.extend(_write_experts(offsets, grams, handle, slot, pending))
                     pending = []
             if pending:
-                rows.extend(_write_experts(engine, grams, handle, slot, pending))
+                rows.extend(_write_experts(offsets, grams, handle, slot, pending))
             handle.flush()
             os.fsync(handle.fileno())
     finally:
@@ -330,13 +219,13 @@ def _rewrite_layer(
     return rows
 
 
-def _write_experts(engine, grams: LayerGrams, handle, slot: int, pending: list) -> list[dict]:
-    from favlo.memory import memory as weights
-
+def _write_experts(offsets: np.ndarray, grams, handle, slot: int, pending: list) -> list[dict]:
     def pack(job: tuple[int, int, np.ndarray, np.ndarray, bool]) -> tuple[int, int, bytes, dict, dict]:
         index, flat, gate, down, live = job
-        gate_blob, gate_error = _choose(gate, grams.gate[index], live=live)
-        down_blob, down_error = _choose(down, grams.down[index], live=live)
+        gate_gram = grams.gate[index] if live and grams.gate is not None else np.zeros((1, 1), np.float32)
+        down_gram = grams.down[index] if live and grams.down is not None else np.zeros((1, 1), np.float32)
+        gate_blob, gate_error = _choose(gate, gate_gram, live=live)
+        down_blob, down_error = _choose(down, down_gram, live=live)
         return index, flat, gate_blob + down_blob, gate_error, down_error
 
     gate_shape = pending[0][2].shape
@@ -349,12 +238,11 @@ def _write_experts(engine, grams: LayerGrams, handle, slot: int, pending: list) 
         if len(blob) != expected:
             message = f"layer {slot} expert {index} image is {len(blob)} bytes, span is {expected}"
             raise RuntimeError(message)
-        offset = int(engine.offsets[flat])
-        nxt = int(engine.offsets[flat + 1]) if flat + 1 < len(engine.offsets) else offset + len(blob)
+        offset = int(offsets[flat])
+        nxt = int(offsets[flat + 1]) if flat + 1 < len(offsets) else offset + len(blob)
         if nxt < offset + len(blob):
             message = f"layer {slot} expert {index} overruns the next image"
             raise RuntimeError(message)
-        weights.store(engine.record.experts, offset, blob)
         handle.seek(offset)
         handle.write(blob)
         rows.append({"expert": index, "gate": gate_error, "down": down_error})

@@ -563,6 +563,69 @@ def test_finished_request_writes_the_firing_log(tmp_path, monkeypatch) -> None:
     assert totals["cached_tokens"] == 9
 
 
+def test_gram_dir_setter_and_missing_path(tmp_path) -> None:
+    from favlo.registry import load_registry, save_registry
+    from qwen4_35b_a3b.portable.grams import gram_dir, sampled_layer, set_gram_dir
+
+    save_registry({"version": 1, "models": {}}, tmp_path)
+    assert gram_dir(tmp_path) is None
+    store = tmp_path / "grams"
+    set_gram_dir(store, tmp_path)
+    assert gram_dir(tmp_path) == store
+    assert load_registry(tmp_path)["gram_dir"] == str(store)
+    folder = store / "example-pack"
+    folder.mkdir()
+    (folder / "cursor").write_text("41\n")
+    assert sampled_layer("example-pack", tmp_path) == 1
+    import shutil
+
+    shutil.rmtree(store)
+    assert gram_dir(tmp_path) is None
+
+
+def test_cancelled_gram_capture_does_not_advance_the_cursor(tmp_path) -> None:
+    from types import SimpleNamespace
+
+    from favlo.registry import save_registry
+    from qwen4_35b_a3b.portable import grams
+
+    store = tmp_path / "grams"
+    store.mkdir()
+    save_registry({"version": 1, "models": {}, "gram_dir": str(store)}, tmp_path)
+    grams._pending = None
+    finished = []
+
+    class Fake:
+        layer = 0
+
+        def finish(self) -> None:
+            finished.append(True)
+
+        def snapshot(self):
+            raise AssertionError("cancelled capture must not snapshot")
+
+    runtime = SimpleNamespace(
+        engine=SimpleNamespace(serve_grams=Fake()),
+        record=SimpleNamespace(root=tmp_path / "pack"),
+        _turn_done=False,
+        _gram_folder="example-pack",
+    )
+    grams.finish_capture(runtime, SimpleNamespace(folder="example-pack"), complete=False, root=tmp_path)
+    grams.flush_pending(tmp_path)
+    assert finished == [True]
+    assert grams.read_cursor("example-pack", tmp_path) == 0
+    assert not (store / "example-pack" / "cursor").exists()
+
+
+def test_nearest_when_the_gram_is_missing() -> None:
+    from qwen4_35b_a3b.portable.calibrate import _choose
+
+    weight = np.ones((32, 256), np.float32)
+    blob, record = _choose(weight, np.zeros((1, 1), np.float32), live=False)
+    assert record["kept"] == "nearest"
+    assert len(blob) > 0
+
+
 def test_stopped_request_does_not_write_the_firing_log(tmp_path, monkeypatch) -> None:
     from types import SimpleNamespace
 

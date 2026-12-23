@@ -843,14 +843,39 @@ class Engine:
         if self.pure_fp4:
             self._fp4_pure(layer, 0, 1024, _HIDDEN, 0)
             self._swiglu_experts(8, 0, 0)
+            self._capture_decode_grams(layer)
             self._fp4_pure(layer, 1, _HIDDEN, 512, 32 * 512)
         else:
             self._mixed(layer, 0, 1024, _HIDDEN, 0)
             self._swiglu_experts(8, 0, 0)
+            self._capture_decode_grams(layer)
             self._mixed(layer, 1, _HIDDEN, 512, 32 * 512)
         self._accumulate(8, None, 32, 0)
         self._shared_gpu(prefix, self.keyr)
         return (self.extra, 0)
+
+    def _capture_decode_grams(self, layer: int) -> None:
+        """Copy this token's hidden row and SwiGLU mid for the sampled layer."""
+        grams = getattr(self, "serve_grams", None)
+        if grams is None or int(getattr(grams, "layer", -1)) != int(layer) or int(layer) >= _LAYERS:
+            return
+        if self.encoder is None or self.command is None:
+            return
+        weights.handoff(self.encoder, self.command)
+        self.encoder.endEncoding()
+        command = self.command
+        held = self.held
+        self.command = None
+        self.encoder = None
+        self.held = []
+        command.commit()
+        self.live.append((command, held))
+        self._release(self.live)
+        ids = np.frombuffer(weights.load(self.pack, 0, 32), dtype=np.uint32).copy()
+        hidden = np.frombuffer(weights.load(self.keyr, 0, _HIDDEN * 2), dtype=np.float16).astype(np.float32)
+        mid = np.frombuffer(weights.load(self.pad, 0, 8 * 32 * 512 * 2), dtype=np.float16).reshape(8, 32 * 512)[:, :512]
+        grams.decode(ids, hidden, mid.astype(np.float32))
+        self._begin()
 
     def _router8(self) -> None:
         encoder = self.encoder

@@ -41,17 +41,21 @@ class Qwen4Pipeline(LanguagePipeline):
 
     def on_open(self, runtime, reply, selection) -> None:
         from qwen4_35b_a3b.metal41.firing import open_request
+        from qwen4_35b_a3b.portable.grams import open_capture
         from qwen4_35b_a3b.portable.turn import _engine
 
         super().on_open(runtime, reply, selection)
         _engine(runtime)
+        open_capture(runtime, selection)
         open_request(runtime)
 
     def on_finish(self, runtime, selection, *, complete: bool) -> None:
         from qwen4_35b_a3b.metal41.firing import finish_request
+        from qwen4_35b_a3b.portable.grams import finish_capture
 
         super().on_finish(runtime, selection, complete=complete)
         finish_request(runtime, selection, complete=complete)
+        finish_capture(runtime, selection, complete=complete)
 
     def main(self, argv: Sequence[str]) -> int:
         return commands.main(list(argv))
@@ -79,7 +83,9 @@ handle_responses = pipeline
 
 
 def idle_heartbeat(runtime, selection=None) -> None:
-    """Write the finished expert histogram. The worker lull calls this."""
+    """Write the finished expert histogram and the Grams. The worker lull calls this."""
     from qwen4_35b_a3b.metal41.firing import idle_heartbeat as pump
+    from qwen4_35b_a3b.portable.grams import flush_pending
 
+    flush_pending()
     pump(runtime, selection)

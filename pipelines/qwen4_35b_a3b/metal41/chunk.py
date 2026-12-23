@@ -795,8 +795,8 @@ def _bin_routes(engine, work: _Work, layer: int, count: int) -> None:
 
 
 def _sync_grams(engine, layer: int) -> None:
-    """Finish the open command so a calibration read sees this layer."""
-    recorder = getattr(engine, "expert_grams", None)
+    """Finish the open command so a Gram read sees this layer."""
+    recorder = getattr(engine, "expert_grams", None) or getattr(engine, "serve_grams", None)
     if recorder is None or getattr(recorder, "layer", None) != layer or engine.encoder is None:
         return
     _submit(engine)
@@ -860,6 +860,10 @@ def _experts(engine, work: _Work, prefix: str, layer: int, count: int) -> None:
         _sync_grams(engine, layer)
         recorder.capture(work, layer, count)
         return
+    serve = getattr(engine, "serve_grams", None)
+    if serve is not None and serve.layer == layer:
+        _sync_grams(engine, layer)
+        serve.capture(work, layer, count)
     if engine.pure_fp4:
         _groups(
             engine,
