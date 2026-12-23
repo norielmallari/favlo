@@ -83,7 +83,7 @@ def test_queued_grams_match_a_serial_add() -> None:
     worker = threading.Thread(target=fold_grams, args=(gate, down, tokens, jobs, error))
     worker.start()
     for block in blocks:
-        jobs.put(block)
+        jobs.put(("prefill", *block))
     jobs.put(None)
     worker.join()
     assert error == []

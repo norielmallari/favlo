@@ -24,13 +24,14 @@ def main(argv: list[str]) -> int:
     rewrite.add_argument("--output", type=Path, required=True)
     models = sub.add_parser("models")
     models_sub = models.add_subparsers(dest="models_command", required=True)
-    gram = models_sub.add_parser("gram-dir")
-    gram.add_argument("path", type=Path)
-    gram_tmp = models_sub.add_parser("gram-tmp-dir")
-    gram_tmp.add_argument("path", type=Path)
+    turns = models_sub.add_parser("foem-turns")
+    turns.add_argument("count", type=int)
+    replay = models_sub.add_parser("foem-replay")
+    replay.add_argument("count", type=int)
     foem = sub.add_parser("foem")
     foem.add_argument("model")
     foem.add_argument("--src", type=Path)
+    foem.add_argument("--turns", type=int)
     args = parser.parse_args(argv)
     if args.command == "rewrite-ngram":
         rewrite_ngram(args.src, args.output)
@@ -48,35 +49,36 @@ def main(argv: list[str]) -> int:
         )
         print(output, flush=True)
         return 0
-    if args.command == "models" and args.models_command == "gram-dir":
-        from qwen4_35b_a3b.portable.grams import set_gram_dir
+    if args.command == "models" and args.models_command == "foem-turns":
+        from qwen4_35b_a3b.portable.turns import set_foem_turns
 
-        print(set_gram_dir(args.path), flush=True)
+        print(set_foem_turns(args.count), flush=True)
         return 0
-    if args.command == "models" and args.models_command == "gram-tmp-dir":
-        from qwen4_35b_a3b.portable.grams import set_gram_tmp_dir
+    if args.command == "models" and args.models_command == "foem-replay":
+        from qwen4_35b_a3b.portable.turns import set_foem_replay
 
-        print(set_gram_tmp_dir(args.path), flush=True)
+        print(set_foem_replay(args.count), flush=True)
         return 0
     if args.command == "foem":
-        _foem(args.model, args.src)
+        _foem(args.model, args.src, args.turns)
         return 0
     return 2
 
 
-def _foem(model: str, src: Path | None) -> None:
+def _foem(model: str, src: Path | None, turns: int | None) -> None:
     from qwen4_35b_a3b.portable.calibrate import rewrite_fp4
-    from qwen4_35b_a3b.portable.grams import clear_pack, drop_prefixes, gram_dir
+    from qwen4_35b_a3b.portable.turns import drop_prefixes
 
     record, folder, stored = _pack(model)
     source = src.expanduser() if src is not None else stored
     if source is None or not source.is_dir():
         message = "foem needs the BF16 snapshot from the registry source or --src"
         raise FileNotFoundError(message)
+    if turns is not None and turns < 1:
+        message = "foem --turns must be at least 1"
+        raise ValueError(message)
     drop_prefixes(record)
-    rewrite_fp4(record, source, folder)
-    if gram_dir() is not None:
-        clear_pack(folder)
+    rewrite_fp4(record, source, folder, replay=turns)
     drop_prefixes(record)
     print(record, flush=True)
 

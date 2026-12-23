@@ -1,9 +1,8 @@
 """Rewrite fp4 routed experts with GPTQ and FOEM.
 
-Serve stores one sampled layer's Grams under ``gram_dir/<folder>/``. ``foem``
-reads those Grams. An expert with a missing Gram or a zero token count stays
-round-to-nearest. fp8 experts stay round-to-nearest. The MTP block stays on
-the nearest pack.
+``foem`` replays stored turns and folds each layer's Grams in memory. An
+expert with a zero token count stays round-to-nearest. fp8 experts stay
+round-to-nearest. The MTP block stays on the nearest pack.
 """
 
 from __future__ import annotations
@@ -64,7 +63,15 @@ class LayerGrams:
             return
         counts = np.frombuffer(work.route_counts.contents().as_buffer(EXPERT_COUNT * 4), dtype=np.uint32).copy()
         bins = np.frombuffer(work.bins.contents().as_buffer(512 * 4), dtype=np.uint32).copy()
-        self._jobs.put((counts, bins, _matrix(work.gather, _HIDDEN), _matrix(work.mid, _MID)))
+        self._jobs.put(("prefill", counts, bins, _matrix(work.gather, _HIDDEN), _matrix(work.mid, _MID)))
+
+    def decode(self, engine) -> None:
+        hidden = _half(engine.keyr, _HIDDEN)
+        pad = _half(engine.pad, 8 * 32 * _MID)
+        ids = np.frombuffer(engine.pack.contents().as_buffer(32), dtype=np.uint32).copy()
+        start = self.layer * EXPERT_COUNT
+        widths = np.array(engine.widths[start : start + EXPERT_COUNT], copy=True)
+        self._jobs.put(("decode", hidden, pad, ids, widths))
 
     def finish(self) -> None:
         if self._thread is None:
@@ -92,6 +99,18 @@ def accumulate_grams(gate, down, tokens, counts, bins, gather, mid) -> None:
         tokens[expert] += rows
 
 
+def accumulate_decode(gate, down, tokens, hidden, pad, ids, widths) -> None:
+    """Add one decode token's routed experts. Each slot is a 32-row pad group."""
+    for slot, raw in enumerate(ids):
+        expert = int(raw)
+        if expert >= EXPERT_COUNT or int(widths[expert]) != 4:
+            continue
+        mid = pad[slot * 32 * _MID : slot * 32 * _MID + _MID]
+        gate[expert] += np.outer(hidden, hidden)
+        down[expert] += np.outer(mid, mid)
+        tokens[expert] += 1
+
+
 def fold_grams(gate, down, tokens, jobs: queue.SimpleQueue, error: list[BaseException]) -> None:
     """Apply queued blocks until the sentinel. Later blocks stay queued on failure."""
     while True:
@@ -99,7 +118,11 @@ def fold_grams(gate, down, tokens, jobs: queue.SimpleQueue, error: list[BaseExce
         if item is None:
             return
         try:
-            accumulate_grams(gate, down, tokens, *item)
+            kind = item[0]
+            if kind == "decode":
+                accumulate_decode(gate, down, tokens, *item[1:])
+            else:
+                accumulate_grams(gate, down, tokens, *item[1:])
         except Exception as exc:
             error.append(exc)
             while True:
@@ -119,9 +142,15 @@ def _matrix(handle, width: int) -> np.ndarray:
     return _half(handle, count).reshape(-1, width)
 
 
-def rewrite_fp4(record: Path, src: Path, folder: str, root: Path | None = None) -> None:
+def rewrite_fp4(
+    record: Path,
+    src: Path,
+    folder: str,
+    root: Path | None = None,
+    replay: int | None = None,
+) -> None:
     """Replace fp4 expert images in a finished pack. fp8 images stay."""
-    from qwen4_35b_a3b.portable.grams import load_layer
+    from qwen4_35b_a3b.portable.turns import foem_replay, load_turn, replay_turns
 
     record = record.expanduser().resolve()
     src = src.expanduser().resolve()
@@ -135,28 +164,42 @@ def rewrite_fp4(record: Path, src: Path, folder: str, root: Path | None = None) 
     planes = _expert_planes(catalog)
     widths = np.fromfile(record / "experts" / "widths.bin", dtype=np.uint8)
     offsets = np.fromfile(record / "experts" / "offsets.bin", dtype=np.uint64)
-    for slot, key, gate_name, down_name in planes:
-        if slot >= LANGUAGE_LAYERS or key.startswith("mtp."):
-            continue
-        stored = load_layer(folder, slot, root)
-        if stored is None:
-            grams = SimpleNamespace(gate=None, down=None, tokens=np.zeros(EXPERT_COUNT, np.int64))
-        else:
-            grams = SimpleNamespace(gate=stored[0], down=stored[1], tokens=stored[2])
-        print(f"foem layer {slot}", flush=True)
-        rows = _rewrite_layer(
-            record,
-            widths,
-            offsets,
-            slot,
-            paths[gate_name],
-            gate_name,
-            paths[down_name],
-            down_name,
-            grams,
-        )
-        _store_errors(record / "foem_error.json", slot, rows)
-        del grams
+    limit = foem_replay(root) if replay is None else int(replay)
+    stored = [load_turn(path) for path in replay_turns(folder, limit, root)]
+    engine = None
+    chat = None
+    packed = None
+    try:
+        if stored:
+            packed, engine, chat = _open_replay(record, manifest)
+        for slot, key, gate_name, down_name in planes:
+            if slot >= LANGUAGE_LAYERS or key.startswith("mtp."):
+                continue
+            if engine is None:
+                grams = SimpleNamespace(gate=None, down=None, tokens=np.zeros(EXPERT_COUNT, np.int64))
+            else:
+                grams = LayerGrams(slot)
+                _replay_layer(engine, chat, stored, grams)
+                grams.finish()
+            print(f"foem layer {slot}", flush=True)
+            rows = _rewrite_layer(
+                record,
+                widths,
+                offsets,
+                slot,
+                paths[gate_name],
+                gate_name,
+                paths[down_name],
+                down_name,
+                grams,
+            )
+            _store_errors(record / "foem_error.json", slot, rows)
+            del grams
+            if packed is not None:
+                packed.reload_experts()
+    finally:
+        if packed is not None:
+            packed.close()
     manifest = json.loads(manifest_path.read_text())
     manifest["fp4"] = "gptq-foem"
     manifest["quantization_beta"] = BETA
@@ -166,6 +209,48 @@ def rewrite_fp4(record: Path, src: Path, folder: str, root: Path | None = None) 
         os.fsync(handle.fileno())
     os.replace(temporary, manifest_path)
     print("gptq-foem", flush=True)
+
+
+def _open_replay(record: Path, manifest: dict):
+    from qwen4_35b_a3b.metal41.engine import Engine
+    from qwen4_35b_a3b.portable.chat import Chat
+    from qwen4_35b_a3b.portable.quantize import kv_for_pack
+    from qwen4_35b_a3b.portable.record import Record
+
+    packed = Record(record, f"foem:{record.name}")
+    engine = Engine(packed, kv_cache=kv_for_pack(int(manifest.get("expert_fp8_percent", 20))))
+    return packed, engine, Chat(record)
+
+
+def _replay_layer(engine, chat, turns: list[dict], grams: LayerGrams) -> None:
+    from qwen4_35b_a3b.portable.vision import install
+
+    engine.replay_grams = grams
+    try:
+        for turn in turns:
+            prompt = list(turn["prompt"])
+            vision: dict[int, bytes] = {}
+            images = turn["images"]
+            videos = turn["videos"]
+            if images or videos:
+                prompt, vision = install(
+                    engine,
+                    prompt,
+                    images,
+                    int(chat.ids["<|image_pad|>"]),
+                    None,
+                    videos=videos,
+                    video_id=int(chat.ids["<|video_pad|>"]),
+                    vision_start=int(chat.ids["<|vision_start|>"]),
+                    vision_end=int(chat.ids["<|vision_end|>"]),
+                    encode_text=lambda text: chat.piece(text, False),
+                )
+            engine.prefill(prompt, vision, start=0)
+            for token in turn["decode"][:-1]:
+                engine.apply(int(token))
+            engine.finish_turn()
+    finally:
+        engine.replay_grams = None
 
 
 def _catalog(src: Path):

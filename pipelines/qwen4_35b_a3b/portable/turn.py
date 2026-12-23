@@ -44,6 +44,9 @@ def run_turn(reply, runtime, body: dict, selection, args) -> None:
     if note:
         messages.append({"role": "user", "content": note})
     prompt = chat.encode(messages, tools, effort=str(effort), preserve_thinking=bool(preserve))
+    runtime._foem_prompt = list(prompt)
+    runtime._foem_images = list(images)
+    runtime._foem_videos = list(videos)
     engine = _engine(runtime)
     vision: dict[int, bytes] = {}
     if images or videos:
@@ -181,6 +184,7 @@ def run_turn(reply, runtime, body: dict, selection, args) -> None:
     runtime._prefill_seconds = float(prefill_seconds)
     runtime._decode_seconds = float(decode_seconds)
     runtime._turn_done = True
+    runtime._foem_decode = list(produced)
     tokens = produced
     text = _trim_stops(chat.decode(tokens), stops)
     reasoning, answer, calls = _split(text)

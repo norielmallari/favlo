@@ -256,7 +256,6 @@ def _chunk_body(
     ngram = _ngram_start(engine, ids) if embed or first <= 1 < last else None
     if embed:
         _embed(engine, work, ids, pos0)
-    captured = False
     joined = False
     for layer in range(first, last):
         if ngram is not None and layer == 1:
@@ -277,15 +276,11 @@ def _chunk_body(
         engine._count_routes(work.route, layer, count, prefill=True, stride=16)
         _experts(engine, work, prefix, layer, count)
         _submit(engine)
-        recorder = getattr(engine, "expert_grams", None)
-        if recorder is not None and recorder.layer == layer:
-            captured = True
-            break
         if progress is not None:
             progress(pos0 - origin + count * (layer + 1) // 40)
     if embed and ngram is not None and not joined:
         _ngram_join(engine, work, ngram)
-    if pos0 + count == total and not captured and last >= 40:
+    if pos0 + count == total and last >= 40:
         _open(engine)
         engine._copy((work.streams, (count - 1) * _STREAM * 2), engine.streams, _STREAM)
         engine._head()
@@ -796,7 +791,7 @@ def _bin_routes(engine, work: _Work, layer: int, count: int) -> None:
 
 def _sync_grams(engine, layer: int) -> None:
     """Finish the open command so a Gram read sees this layer."""
-    recorder = getattr(engine, "expert_grams", None) or getattr(engine, "serve_grams", None)
+    recorder = getattr(engine, "replay_grams", None)
     if recorder is None or getattr(recorder, "layer", None) != layer or engine.encoder is None:
         return
     _submit(engine)
@@ -805,7 +800,7 @@ def _sync_grams(engine, layer: int) -> None:
 
 
 def _experts(engine, work: _Work, prefix: str, layer: int, count: int) -> None:
-    recorder = getattr(engine, "expert_grams", None)
+    recorder = getattr(engine, "replay_grams", None)
     _groups(
         engine,
         "gather_routed",
@@ -859,11 +854,6 @@ def _experts(engine, work: _Work, prefix: str, layer: int, count: int) -> None:
     if recorder is not None and recorder.layer == layer:
         _sync_grams(engine, layer)
         recorder.capture(work, layer, count)
-        return
-    serve = getattr(engine, "serve_grams", None)
-    if serve is not None and serve.layer == layer:
-        _sync_grams(engine, layer)
-        serve.capture(work, layer, count)
     if engine.pure_fp4:
         _groups(
             engine,

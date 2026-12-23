@@ -563,104 +563,88 @@ def test_finished_request_writes_the_firing_log(tmp_path, monkeypatch) -> None:
     assert totals["cached_tokens"] == 9
 
 
-def test_gram_dir_setter_and_missing_path(tmp_path) -> None:
+def test_foem_turns_default_and_setter(tmp_path) -> None:
     from favlo.registry import load_registry, save_registry
-    from qwen4_35b_a3b.portable.grams import gram_dir, sampled_layer, set_gram_dir
+    from qwen4_35b_a3b.portable.turns import DEFAULT_TURNS, foem_turns, set_foem_turns
 
     save_registry({"version": 1, "models": {}}, tmp_path)
-    assert gram_dir(tmp_path) is None
-    store = tmp_path / "grams"
-    set_gram_dir(store, tmp_path)
-    assert gram_dir(tmp_path) == store
-    assert load_registry(tmp_path)["gram_dir"] == str(store)
-    folder = store / "example-pack"
-    folder.mkdir()
-    (folder / "cursor").write_text("41\n")
-    assert sampled_layer("example-pack", tmp_path) == 1
-    import shutil
-
-    shutil.rmtree(store)
-    assert gram_dir(tmp_path) is None
+    assert foem_turns(tmp_path) == DEFAULT_TURNS
+    assert set_foem_turns(8, tmp_path) == 8
+    assert foem_turns(tmp_path) == 8
+    assert load_registry(tmp_path)["foem_turns"] == 8
 
 
-def test_gram_tmp_dir_setter_and_staging_cursor(tmp_path) -> None:
+def test_foem_replay_default_and_newest_turns(tmp_path) -> None:
     from favlo.registry import load_registry, save_registry
-    from qwen4_35b_a3b.portable.grams import gram_tmp_dir, read_cursor, set_gram_dir, set_gram_tmp_dir
-
-    save_registry({"version": 1, "models": {}}, tmp_path)
-    store = tmp_path / "grams"
-    staging = tmp_path / "grams-tmp"
-    set_gram_dir(store, tmp_path)
-    set_gram_tmp_dir(staging, tmp_path)
-    assert gram_tmp_dir(tmp_path) == staging
-    assert load_registry(tmp_path)["gram_tmp_dir"] == str(staging)
-    packed = store / "example-pack"
-    packed.mkdir()
-    (packed / "cursor").write_text("3\n")
-    staged = staging / "example-pack"
-    staged.mkdir()
-    (staged / "cursor").write_text("7\n")
-    assert read_cursor("example-pack", tmp_path) == 7
-
-
-def test_gram_copy_writes_the_store_and_clears_staging(tmp_path) -> None:
-    from favlo.registry import save_registry
-    from qwen4_35b_a3b.portable.grams import _copy_layer
-
-    store = tmp_path / "grams"
-    staging = tmp_path / "grams-tmp"
-    store.mkdir()
-    staging.mkdir()
-    save_registry(
-        {"version": 1, "models": {}, "gram_dir": str(store), "gram_tmp_dir": str(staging)},
-        tmp_path,
+    from qwen4_35b_a3b.portable.turns import (
+        DEFAULT_REPLAY,
+        foem_replay,
+        load_turn,
+        replay_turns,
+        set_foem_replay,
+        write_turn,
     )
-    staged = staging / "example-pack"
-    staged.mkdir()
-    (staged / "layer-00.gate").write_bytes(b"gate-bytes")
-    (staged / "layer-00.down").write_bytes(b"down-bytes")
-    (staged / "layer-00.tokens").write_bytes(b"token-bytes")
-    (staged / "cursor").write_text("1\n")
-    _copy_layer("example-pack", 0, tmp_path)
-    packed = store / "example-pack"
-    assert (packed / "layer-00.gate").read_bytes() == b"gate-bytes"
-    assert (packed / "cursor").read_text() == "1\n"
-    assert not (staged / "layer-00.gate").exists()
-    assert (staged / "cursor").is_file()
+
+    save_registry({"version": 1, "models": {}}, tmp_path)
+    assert foem_replay(tmp_path) == DEFAULT_REPLAY
+    assert set_foem_replay(4, tmp_path) == 4
+    assert foem_replay(tmp_path) == 4
+    assert load_registry(tmp_path)["foem_replay"] == 4
+    for token in (1, 2, 3):
+        write_turn("example-pack", [token], [token + 10], [], [], home=tmp_path, root=tmp_path)
+    newest = replay_turns("example-pack", 2, tmp_path)
+    assert [load_turn(path)["prompt"] for path in newest] == [[2], [3]]
 
 
-def test_cancelled_gram_capture_does_not_advance_the_cursor(tmp_path) -> None:
+def test_finished_turn_is_stored_and_capped(tmp_path) -> None:
     from types import SimpleNamespace
 
     from favlo.registry import save_registry
-    from qwen4_35b_a3b.portable import grams
+    from qwen4_35b_a3b.portable.turns import finish_store, list_turns, load_turn, set_foem_turns
 
-    store = tmp_path / "grams"
-    store.mkdir()
-    save_registry({"version": 1, "models": {}, "gram_dir": str(store)}, tmp_path)
-    grams._pending = None
-    finished = []
-
-    class Fake:
-        layer = 0
-
-        def finish(self) -> None:
-            finished.append(True)
-
-        def snapshot(self):
-            raise AssertionError("cancelled capture must not snapshot")
-
+    save_registry({"version": 1, "models": {}}, tmp_path)
+    set_foem_turns(2, tmp_path)
     runtime = SimpleNamespace(
-        engine=SimpleNamespace(serve_grams=Fake()),
-        record=SimpleNamespace(root=tmp_path / "pack"),
-        _turn_done=False,
-        _gram_folder="example-pack",
+        record=SimpleNamespace(root=tmp_path / "example-pack"),
+        _turn_done=True,
+        _foem_prompt=[1, 2, 3],
+        _foem_decode=[4, 5],
+        _foem_images=[b"still"],
+        _foem_videos=[(b"clip", 8.0)],
     )
-    grams.finish_capture(runtime, SimpleNamespace(folder="example-pack"), complete=False, root=tmp_path)
-    grams.flush_pending(tmp_path)
-    assert finished == [True]
-    assert grams.read_cursor("example-pack", tmp_path) == 0
-    assert not (store / "example-pack" / "cursor").exists()
+    finish_store(runtime, SimpleNamespace(folder="example-pack"), complete=True, home=tmp_path, root=tmp_path)
+    runtime._foem_prompt = [9]
+    runtime._foem_decode = [10]
+    runtime._foem_images = []
+    runtime._foem_videos = []
+    finish_store(runtime, SimpleNamespace(folder="example-pack"), complete=True, home=tmp_path, root=tmp_path)
+    runtime._foem_prompt = [11]
+    finish_store(runtime, SimpleNamespace(folder="example-pack"), complete=True, home=tmp_path, root=tmp_path)
+    stored = list_turns("example-pack", tmp_path)
+    assert len(stored) == 2
+    first = load_turn(stored[0])
+    assert first["prompt"] == [9]
+    last = load_turn(stored[1])
+    assert last["prompt"] == [11]
+
+
+def test_cancelled_turn_is_not_stored(tmp_path) -> None:
+    from types import SimpleNamespace
+
+    from favlo.registry import save_registry
+    from qwen4_35b_a3b.portable.turns import finish_store, list_turns
+
+    save_registry({"version": 1, "models": {}}, tmp_path)
+    runtime = SimpleNamespace(
+        record=SimpleNamespace(root=tmp_path / "example-pack"),
+        _turn_done=True,
+        _foem_prompt=[1, 2],
+        _foem_decode=[3],
+        _foem_images=[],
+        _foem_videos=[],
+    )
+    finish_store(runtime, SimpleNamespace(folder="example-pack"), complete=False, home=tmp_path, root=tmp_path)
+    assert list_turns("example-pack", tmp_path) == []
 
 
 def test_nearest_when_the_gram_is_missing() -> None:

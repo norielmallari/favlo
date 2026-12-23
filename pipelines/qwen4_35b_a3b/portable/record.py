@@ -67,6 +67,15 @@ class Record:
             loading.close()
         return self._vision
 
+    def reload_experts(self) -> None:
+        """Pread ``experts/images.bin`` after a layer rewrite."""
+        nbytes = int(self.manifest["experts"]["bytes"])
+        loading = LoadRow(self.console, nbytes, "experts")
+        fresh = self._pread(self.root / "experts" / "images.bin", nbytes, loading)
+        loading.close()
+        self.experts.release()
+        self.experts = fresh
+
     def drop_vision(self) -> None:
         if self._vision is None:
             return
