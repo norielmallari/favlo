@@ -144,8 +144,8 @@ TOOLS: list[dict[str, Any]] = [
         "is not evidence that its command succeeded. The default action is start. "
         "start requires command and idempotency_key. status requires job_id. "
         "input requires job_id, input, and idempotency_key. cancel requires job_id. "
-        "Other combinations are rejected. The executable is /bin/sh -c with a fixed "
-        "environment, not a login shell. Stdin is a pipe. A pty argument is rejected. "
+        "Other combinations are rejected. The command runs in the host shell. uv is on "
+        "PATH. It is not a login shell. Stdin is a pipe. A pty argument is rejected. "
         "The working directory stays inside the workspace. The command is host shell text.",
         {
             "action": {

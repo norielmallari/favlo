@@ -477,7 +477,7 @@ def test_prompt_does_not_name_a_tool() -> None:
     assert "notes/brief.txt" in PROMPT
     assert "def collect(before, after):" in PROMPT
     assert "return after - before" in PROMPT
-    assert 'python3 -c "import ledger; print(ledger.collect(15, 21))"' in PROMPT
+    assert 'uv run python -c "import ledger; print(ledger.collect(15, 21))"' in PROMPT
 
 
 def test_an_omitted_idempotency_key_still_writes(tmp_path: Path) -> None:

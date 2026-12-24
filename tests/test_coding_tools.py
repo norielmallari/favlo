@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import ctypes
 import hashlib
 import json
 import os
+import sys
 import threading
 import time
 from pathlib import Path
@@ -23,6 +25,20 @@ from harness.coding.workspace import (
 )
 
 _TERMINAL = {"cancelled", "failed", "interrupted", "succeeded", "timed_out"}
+
+
+def _assert_process_gone(pid: int) -> None:
+    if sys.platform != "win32":
+        with pytest.raises(ProcessLookupError):
+            os.kill(pid, 0)
+        return
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    handle = kernel.OpenProcess(0x1000, False, pid)
+    if not handle:
+        return
+    kernel.CloseHandle(handle)
+    message = f"pid {pid} is still running"
+    raise AssertionError(message)
 
 
 @pytest.fixture
@@ -434,8 +450,7 @@ def test_shell_kills_descendants_and_does_not_replay(workspace: Path) -> None:
     )
     cancelled = _wait(workspace, str(started["job_id"]))
     assert cancelled["status"] == "cancelled"
-    with pytest.raises(ProcessLookupError):
-        os.kill(child, 0)
+    _assert_process_gone(child)
 
     same = _call(
         workspace,

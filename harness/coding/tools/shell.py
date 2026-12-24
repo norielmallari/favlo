@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import signal
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -48,7 +50,7 @@ _ACTIONS = {
     "input": {"action", "close_stdin", "idempotency_key", "input", "job_id"},
     "cancel": {"action", "grace_period_seconds", "job_id"},
 }
-_SHELL = "/bin/sh"
+_POSIX_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
 
 
 class Job:
@@ -311,13 +313,13 @@ class ShellJobs:
                 self._save(job)
                 return
         proc = subprocess.Popen(
-            [_SHELL, "-c", job.command],
+            _shell_argv(job.command),
             cwd=str(job.cwd),
             env=_environment(self.workspace),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
-            start_new_session=True,
+            **_spawn_kwargs(),
         )
         with job.lock:
             job.proc = proc
@@ -376,7 +378,7 @@ class ShellJobs:
             if not chunk:
                 break
             if job.append(chunk, path):
-                _signal(proc, signal.SIGKILL)
+                _kill(proc, force=True)
                 break
 
     def _signal_until(
@@ -386,12 +388,12 @@ class ShellJobs:
         status: str,
         grace: float,
     ) -> None:
-        _signal(proc, signal.SIGTERM)
+        _kill(proc, force=False)
         end = time.monotonic() + max(0.0, grace)
         while proc.poll() is None and time.monotonic() < end:
             time.sleep(0.02)
         if proc.poll() is None:
-            _signal(proc, signal.SIGKILL)
+            _kill(proc, force=True)
             try:
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
@@ -470,20 +472,94 @@ def _directory(workspace: Path, raw: str) -> Path:
     return path
 
 
+def _shell_argv(command: str) -> list[str]:
+    """Host shell that runs one command string. Python goes through ``uv``."""
+    shell = _posix_shell()
+    if shell is not None:
+        return [shell, "-c", command]
+    comspec = os.environ.get("COMSPEC", r"C:\Windows\System32\cmd.exe")
+    return [comspec, "/d", "/s", "/c", command]
+
+
+def _posix_shell() -> str | None:
+    if sys.platform != "win32":
+        return "/bin/sh"
+    found = shutil.which("sh")
+    if found:
+        return found
+    for candidate in (
+        Path(r"C:\Program Files\Git\usr\bin\sh.exe"),
+        Path(r"C:\Program Files\Git\bin\bash.exe"),
+    ):
+        if candidate.is_file():
+            return str(candidate)
+    return None
+
+
+def _spawn_kwargs() -> dict[str, Any]:
+    if sys.platform == "win32":
+        return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+    return {"start_new_session": True}
+
+
+def _tool_dirs() -> list[str]:
+    dirs: list[str] = []
+    uv = shutil.which("uv")
+    if uv:
+        dirs.append(str(Path(uv).resolve().parent))
+    shell = _posix_shell()
+    if sys.platform == "win32" and shell:
+        folder = str(Path(shell).resolve().parent)
+        if folder not in dirs:
+            dirs.append(folder)
+        utilities = Path(shell).resolve().parent.parent / "usr" / "bin"
+        if utilities.is_dir():
+            text = str(utilities)
+            if text not in dirs:
+                dirs.append(text)
+    if sys.platform == "win32":
+        system = os.environ.get("SYSTEMROOT", r"C:\Windows")
+        dirs.append(str(Path(system) / "System32"))
+    return dirs
+
+
 def _environment(workspace: Path) -> dict[str, str]:
-    return {
+    dirs = _tool_dirs()
+    if sys.platform == "win32":
+        path = os.pathsep.join(dirs)
+    else:
+        path = os.pathsep.join([*dirs, _POSIX_PATH]) if dirs else _POSIX_PATH
+    env = {
         "HOME": str(workspace),
         "LANG": "C.UTF-8",
         "LC_ALL": "C.UTF-8",
-        "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+        "PATH": path,
         "PYTHONDONTWRITEBYTECODE": "1",
         "PYTHONUNBUFFERED": "1",
     }
+    if sys.platform != "win32":
+        return env
+    env["SYSTEMROOT"] = os.environ.get("SYSTEMROOT", r"C:\Windows")
+    env["PATHEXT"] = ".COM;.EXE;.BAT;.CMD"
+    for key in ("SYSTEMDRIVE", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "TEMP", "TMP"):
+        value = os.environ.get(key)
+        if value:
+            env[key] = value
+    return env
 
 
-def _signal(proc: subprocess.Popen[bytes], sig: signal.Signals) -> None:
+def _kill(proc: subprocess.Popen[bytes], *, force: bool) -> None:
     if proc.pid is None or proc.pid <= 0:
         return
+    if sys.platform == "win32":
+        system = os.environ.get("SYSTEMROOT", r"C:\Windows")
+        taskkill = str(Path(system) / "System32" / "taskkill.exe")
+        args = [taskkill, "/T", "/PID", str(proc.pid)]
+        if force:
+            args.insert(1, "/F")
+        subprocess.run(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+        return
+    sig = signal.SIGKILL if force else signal.SIGTERM
     try:
         os.killpg(proc.pid, sig)
     except ProcessLookupError:

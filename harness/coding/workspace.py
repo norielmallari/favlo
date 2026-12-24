@@ -13,7 +13,7 @@ BRIEF = "collect(before, after) returns after minus before.\n"
 LEDGER_DRAFT = "def collect(before, after):\n    return before - after\n"
 LEDGER_RETURN_OLD = "    return before - after"
 LEDGER_RETURN_NEW = "    return after - before"
-SHELL_CHECK = 'python3 -c "import ledger; print(ledger.collect(15, 21))"'
+SHELL_CHECK = 'uv run python -c "import ledger; print(ledger.collect(15, 21))"'
 
 PROMPT = (
     "Build ledger.py. Do one step, then wait for its result. Follow this order.\n"

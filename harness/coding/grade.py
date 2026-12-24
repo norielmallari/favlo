@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import os
 import subprocess
-import sys
 from pathlib import Path
 
 _CHECKS = Path(__file__).resolve().parent / "checks" / "test_ledger.py"
+_ROOT = Path(__file__).resolve().parents[2]
 
 
 def grade(workspace: Path) -> subprocess.CompletedProcess[str]:
@@ -15,7 +15,8 @@ def grade(workspace: Path) -> subprocess.CompletedProcess[str]:
     env = os.environ.copy()
     env["CODING_WORKSPACE"] = str(workspace.resolve())
     return subprocess.run(
-        [sys.executable, "-m", "pytest", str(_CHECKS), "-q", "--noconftest"],
+        ["uv", "run", "--project", str(_ROOT), "python", "-m", "pytest", str(_CHECKS), "-q", "--noconftest"],
+        cwd=str(_ROOT),
         env=env,
         capture_output=True,
         text=True,

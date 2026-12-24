@@ -83,7 +83,7 @@ Starts or manages one asynchronous job. `action` defaults to `start`. Each actio
 
 A `timeout_seconds` value starts that same termination and ends in `timed_out`. Output above 1 MiB ends the job as `failed` with `output_truncated`. The retained bytes stay readable.
 
-The executable is `/bin/sh -c`. It is not a login shell and it does not read the process environment. The environment is `PATH=/usr/bin:/bin:/usr/sbin:/sbin`, `LANG=C.UTF-8`, `LC_ALL=C.UTF-8`, `PYTHONUNBUFFERED=1`, `PYTHONDONTWRITEBYTECODE=1`, and `HOME` set to the workspace. `directory` must resolve to a directory inside the workspace and defaults to the workspace root. The command string is host shell text. A path inside that string is not rewritten.
+The executable is `/bin/sh -c` on POSIX. On Windows it is Git `sh -c` when that shell is installed, and `cmd.exe /d /s /c` otherwise. It is not a login shell and it does not read the process environment. `PATH` is `/usr/bin:/bin:/usr/sbin:/sbin` on POSIX, with the `uv` directory in front. On Windows, `PATH` is the `uv` directory, that shell's utility directory, and `System32`. `LANG` and `LC_ALL` are `C.UTF-8`. `PYTHONUNBUFFERED` and `PYTHONDONTWRITEBYTECODE` are `1`. `HOME` is the workspace. `directory` must resolve to a directory inside the workspace and defaults to the workspace root. The command string is host shell text. A path inside that string is not rewritten. Python commands go through `uv run python`.
 
 Job states:
 
@@ -99,6 +99,6 @@ A job record under `.favlo/jobs/` is not a live process. When the session opens,
 
 ## Coding session
 
-The session seeds `notes/brief.txt` when that file is absent. The prompt asks for one step at a time: find the text files under notes, search that note for collect, read it, create `ledger.py` with the difference reversed, replace that return with `after - before`, and run `python3 -c` until the output contains 6. It does not name a tool. The loop allows 16 rounds.
+The session seeds `notes/brief.txt` when that file is absent. The prompt asks for one step at a time: find the text files under notes, search that note for collect, read it, create `ledger.py` with the difference reversed, replace that return with `after - before`, and run `uv run python -c` until the output contains 6. It does not name a tool. The loop allows 16 rounds.
 
 Exit 0 means `ledger.py` `collect` returns 6, 0, and -6, and the chat contract held. Which tools ran is not part of that result. The suite is `harness/coding/checks/test_ledger.py`. It is not copied into the workspace. The contract and `--vision` are [harness.md](harness.md).
