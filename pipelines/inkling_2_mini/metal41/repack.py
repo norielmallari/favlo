@@ -64,6 +64,23 @@ def _header(path: Path) -> dict:
     return header
 
 
+def _pread(fd: int, nbytes: int, offset: int) -> bytes:
+    """Read ``nbytes`` at ``offset``. Windows has no ``os.pread`` and may return a short read."""
+    read = getattr(os, "pread", None)
+    if read is not None:
+        return read(fd, nbytes, offset)
+    chunks: list[bytes] = []
+    got = 0
+    while got < nbytes:
+        os.lseek(fd, offset + got, os.SEEK_SET)
+        piece = os.read(fd, nbytes - got)
+        if not piece:
+            break
+        chunks.append(piece)
+        got += len(piece)
+    return b"".join(chunks)
+
+
 def _split(path: Path, root: Path, log: Callable[[str], None] | None) -> None:
     header = _header(path)
     groups: dict[str, list[str]] = {"language": [], "vision": [], "mtp": []}
@@ -71,9 +88,9 @@ def _split(path: Path, root: Path, log: Callable[[str], None] | None) -> None:
         if name == "__metadata__":
             continue
         groups[_kind(name)].append(name)
-    fd = os.open(path, os.O_RDONLY)
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0))
     try:
-        data = 8 + int.from_bytes(os.pread(fd, 8, 0), "little")
+        data = 8 + int.from_bytes(_pread(fd, 8, 0), "little")
         if groups["vision"]:
             _write(fd, header, data, groups["vision"], root / VISION, log)
         if groups["mtp"]:
@@ -151,7 +168,7 @@ def _convert(fd: int, start: int, nbytes: int, out) -> None:
     offset = 0
     while offset < nbytes:
         step = min(_PIECE, nbytes - offset)
-        raw = os.pread(fd, step, start + offset)
+        raw = _pread(fd, step, start + offset)
         if len(raw) != step:
             message = f"read stopped at {start + offset}"
             raise OSError(message)
@@ -164,7 +181,7 @@ def _copy(fd: int, start: int, nbytes: int, out) -> None:
     offset = 0
     while offset < nbytes:
         step = min(_PIECE, nbytes - offset)
-        raw = os.pread(fd, step, start + offset)
+        raw = _pread(fd, step, start + offset)
         if len(raw) != step:
             message = f"read stopped at {start + offset}"
             raise OSError(message)

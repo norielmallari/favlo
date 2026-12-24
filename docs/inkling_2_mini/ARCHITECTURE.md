@@ -73,6 +73,8 @@ A required tool forces the opening `<|message_model|>name<|content_invoke_tool_j
 
 A stream decodes tokens incrementally and holds back a split UTF-8 tail for at most eight tokens. A gate over the markers emits reasoning deltas, reply deltas, and, for a call, an added item and argument deltas as the JSON arrives. A writer thread sends the events from a queue. A hosted `web_search` request adds its search item first, in the stream and in the stored output.
 
+The CUDA runtime stores keys and values as int8. Each 1024-channel row has one E8M0 scale per 32 channels. The attention output projection and the head are int8 with one fp32 scale per row, written by the quantize step into `output-int8.npz`. The activation that enters those products is int8 with one fp32 scale per 32 channels. Experts stay the published NVFP4 and MXFP8 bytes. The multiply reads those bytes and does not write a dequantized or requantized matrix. The prefix tag is `int8-fp16`.
+
 A Gumbel draw takes 23 bits of a hash, adds one half, and scales by `2^-23`, so the uniform is exact in float and never 0 or 1.
 
 ## Prefix store

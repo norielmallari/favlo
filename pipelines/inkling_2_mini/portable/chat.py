@@ -474,6 +474,31 @@ def _payload(
     return payload
 
 
+def _has_image(messages: list[dict[str, Any]]) -> bool:
+    for message in messages:
+        content = message.get("content")
+        if not isinstance(content, list):
+            continue
+        for part in content:
+            if isinstance(part, dict) and part.get("type") in ("image", "input_image", "image_url"):
+                return True
+    return False
+
+
+def _expand_prompt(
+    runtime: Any, messages: list[dict[str, Any]], prompt: list[int]
+) -> tuple[list[int], list[Any]]:
+    """Keep a text prompt. Metal expands image tiles. CUDA has no vision step."""
+    if type(runtime).__module__.startswith("inkling_2_mini.cuda"):
+        if _has_image(messages):
+            message = "CUDA vision is not linked"
+            raise RuntimeError(message)
+        return prompt, []
+    from inkling_2_mini.metal41.vision import expand_prompt
+
+    return expand_prompt(messages, prompt)
+
+
 def _device_packages() -> frozenset[str]:
     """Device directories shipped beside this entry. The host picks one."""
     root = Path(__file__).resolve().parent.parent
@@ -530,11 +555,13 @@ class Pipeline(LanguagePipeline):
         from favlo.pipelines import bind_open_runtime
 
         chosen = select_device(_device_packages())
-        if chosen != "metal41":
+        if chosen == "cuda":
+            from inkling_2_mini.cuda.runtime import open_device
+        elif chosen == "metal41":
+            from inkling_2_mini.metal41.runtime import open_device
+        else:
             message = "this runtime cannot run here"
             raise RuntimeError(message)
-        from inkling_2_mini.metal41.runtime import open_device
-
         return bind_open_runtime(open_device, path, **kwargs)
 
 
@@ -583,9 +610,7 @@ def _respond(
                 prepared, getattr(selection, "preserve_thinking", None)
             ),
         )
-        from inkling_2_mini.metal41.vision import expand_prompt
-
-        prompt, plan = expand_prompt(messages, prompt)
+        prompt, plan = _expand_prompt(runtime, messages, prompt)
         runtime._vision_plan = plan or None
     except (RuntimeError, json.JSONDecodeError, ValueError) as exc:
         reply.json(400, {"error": {"message": str(exc), "type": "invalid_request_error"}})
