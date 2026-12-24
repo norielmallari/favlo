@@ -12,6 +12,7 @@ import queue
 import sys
 import threading
 import time
+from collections import deque
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -169,6 +170,7 @@ class Console:
         self._start_thread = start_thread
         self._actions: queue.SimpleQueue[tuple[Any, ...]] = queue.SimpleQueue()
         self._host: HostProgress | None = None
+        self._noted: deque[str] = deque()
         if start_thread:
             self._host = HostProgress(
                 enqueue=self._actions.put,
@@ -262,7 +264,12 @@ class Console:
         """A durable line. The listening line stays plain text in every mode."""
         from favlo.request_meter import observe_line
 
-        observe_line(line)
+        with self._lock:
+            noted = bool(self._noted) and self._noted[0] == line
+            if noted:
+                self._noted.popleft()
+        if not noted:
+            observe_line(line)
         self._record(line)
         boundary = _request_boundary(line)
         restore = self._apply_request_boundary(boundary) if boundary is not None else False
@@ -305,11 +312,14 @@ class Console:
         """
         from favlo.request_meter import observe_line
 
-        observe_line(format_note(topic, **fields))
+        line = format_note(topic, **fields)
+        observe_line(line)
+        with self._lock:
+            self._noted.append(line)
         if self._host is not None:
             self._host.note(topic, dict(fields))
             return
-        self.log(format_note(topic, **fields))
+        self.log(line)
 
     def draft(self, text: str) -> None:
         """Show a reply that is still arriving. The terminal wraps it.

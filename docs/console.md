@@ -20,4 +20,4 @@ The pipeline process keeps a JSON console. Its thread writes each queued fact on
 
 ## Notes
 
-`note` writes the canonical diagnostic lines. `format_rate` writes the close line the harness parses, `prefill 4.64 tok/s (58 tok in 12.50s)`. A pipeline that still calls `log` with those same strings stays compatible.
+`note` writes the canonical diagnostic lines. `format_rate` writes the close line the harness parses, `prefill 4.64 tok/s (58 tok in 12.50s)`. A pipeline that still calls `log` with those same strings stays compatible. The request meter records a `note` once. The later console write of that same line does not record it again.

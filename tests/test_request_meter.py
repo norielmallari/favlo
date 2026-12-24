@@ -55,3 +55,21 @@ def test_apply_usage_is_a_no_op_until_reset() -> None:
     usage = {"input_tokens_details": {"cached_tokens": 1}}
     apply_usage(usage)
     assert "prefix_load_tokens" not in usage["input_tokens_details"]
+
+
+def test_a_host_note_is_recorded_once() -> None:
+    import io
+
+    from favlo.console import Console
+
+    reset()
+    ui = Console("json", pipeline="favlo", stream=io.StringIO(), start_thread=True)
+    try:
+        ui.note("vision", kind="cache", count=180)
+        ui.note("cache", hit=0)
+        ui.flush()
+        usage = usage_object(218, 4, 0, 0)
+    finally:
+        ui.close()
+        finish()
+    assert usage["vision"] == [{"kind": "cache", "count": 180}]
