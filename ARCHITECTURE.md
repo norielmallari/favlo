@@ -79,7 +79,7 @@ Each runtime is a separate write set, and an agent developing one runtime edits 
 
 | Pipeline | Package | As-built note |
 |---|---|---|
-| `qwen4_35b_a3b` | `pipelines/qwen4_35b_a3b/metal41/` | [docs/qwen4_35b_a3b/README.md](docs/qwen4_35b_a3b/README.md) |
+| `qwen4_35b_a3b` | `pipelines/qwen4_35b_a3b/portable/` (`metal41`, `cuda`) | [docs/qwen4_35b_a3b/README.md](docs/qwen4_35b_a3b/README.md) |
 | `qwen38_27b` | `pipelines/qwen38_27b/metal41/` | [docs/qwen38_27b/README.md](docs/qwen38_27b/README.md) |
 | `qwen36_35b_a3b` | `pipelines/qwen36_35b_a3b/metal41/` | [docs/qwen36_35b_a3b/README.md](docs/qwen36_35b_a3b/README.md) |
 | `inkling_2_mini` | `pipelines/inkling_2_mini/metal41/` | [docs/inkling_2_mini/README.md](docs/inkling_2_mini/README.md) |

@@ -190,14 +190,11 @@ def _sha256(blob: bytes) -> str:
 def _save_progress(path: Path, body: dict) -> None:
     temporary = path.with_suffix(".json.tmp")
     temporary.write_text(json.dumps(body))
-    with temporary.open("rb") as handle:
-        os.fsync(handle.fileno())
+    from qwen4_35b_a3b.portable.layout import fsync_dir, fsync_file
+
+    fsync_file(temporary)
     os.replace(temporary, path)
-    directory = os.open(path.parent, os.O_RDONLY)
-    try:
-        os.fsync(directory)
-    finally:
-        os.close(directory)
+    fsync_dir(path.parent)
 
 
 def _read_json(path: Path) -> dict | None:
@@ -597,8 +594,9 @@ def _sync_promoted(progress: dict, chosen: set[tuple[int, int]], output: Path, s
 def _publish_manifest(path: Path, body: dict) -> None:
     temporary = path.with_suffix(".json.tmp")
     temporary.write_text(json.dumps(body, indent=2) + "\n")
-    with temporary.open("rb") as handle:
-        os.fsync(handle.fileno())
+    from qwen4_35b_a3b.portable.layout import fsync_file
+
+    fsync_file(temporary)
     os.replace(temporary, path)
 
 
@@ -1186,5 +1184,10 @@ def _copy_tokenizer(src: Path, output: Path) -> None:
 
 
 def free_bytes(path: Path) -> int:
+    import shutil
+
     target = path if path.exists() else path.parent
-    return int(os.statvfs(target).f_bavail * os.statvfs(target).f_frsize)
+    if hasattr(os, "statvfs"):
+        info = os.statvfs(target)
+        return int(info.f_bavail * info.f_frsize)
+    return int(shutil.disk_usage(target).free)

@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 
 from qwen4_35b_a3b.portable.codec import bf16_bytes_to_fp32
-from qwen4_35b_a3b.portable.layout import pread_into
+from qwen4_35b_a3b.portable.layout import open_read, pread_into, read_at
 
 
 class Shard:
@@ -18,14 +18,14 @@ class Shard:
 
     def __init__(self, path: Path) -> None:
         self.path = path
-        self.fd = os.open(path, os.O_RDONLY)
+        self.fd = open_read(path)
         try:
-            raw = os.pread(self.fd, 8, 0)
+            raw = read_at(self.fd, 8, 0)
             if len(raw) != 8:
                 message = f"{path} is not a safetensors file"
                 raise ValueError(message)
             (length,) = struct.unpack("<Q", raw)
-            header = os.pread(self.fd, length, 8)
+            header = read_at(self.fd, length, 8)
             self.header = json.loads(header)
             self.data = 8 + length
         except Exception:

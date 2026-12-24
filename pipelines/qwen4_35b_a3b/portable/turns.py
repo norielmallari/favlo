@@ -186,6 +186,7 @@ def _trim(store: Path, cap: int) -> None:
 def _write_bytes(path: Path, blob: bytes) -> None:
     temporary = path.with_suffix(path.suffix + ".tmp")
     temporary.write_bytes(blob)
-    with temporary.open("rb") as handle:
-        os.fsync(handle.fileno())
+    from qwen4_35b_a3b.portable.layout import fsync_file
+
+    fsync_file(temporary)
     os.replace(temporary, path)

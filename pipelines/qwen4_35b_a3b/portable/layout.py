@@ -9,18 +9,85 @@ again.
 from __future__ import annotations
 
 import ctypes
-import fcntl
 import os
+import sys
 import threading
 from collections import OrderedDict
 from pathlib import Path
 
 from qwen4_35b_a3b.portable.codec import NGRAM_STRIDE, PREAD_CHUNK
 
-_LIBC = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
-_LIBC.pread.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int64]
-_LIBC.pread.restype = ctypes.c_ssize_t
+_IO = threading.Lock()
 _F_RDAHEAD = 45
+_LIBC = None
+_FCNTL = None
+
+if sys.platform == "darwin":
+    import fcntl
+
+    _FCNTL = fcntl
+    _LIBC = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+    _LIBC.pread.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int64]
+    _LIBC.pread.restype = ctypes.c_ssize_t
+
+
+def open_read(path: Path) -> int:
+    """Open ``path`` for binary reads."""
+    flags = os.O_RDONLY
+    binary = getattr(os, "O_BINARY", 0)
+    return os.open(path, flags | binary)
+
+
+def fsync_file(path: Path) -> None:
+    """Flush ``path``. Windows refuses ``fsync`` on a read-only handle."""
+    flags = os.O_RDWR | getattr(os, "O_BINARY", 0)
+    fd = os.open(path, flags)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def fsync_dir(path: Path) -> None:
+    """Flush a directory entry. Windows has no directory ``fsync``."""
+    if sys.platform == "win32":
+        return
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def read_at(fd: int, nbytes: int, offset: int) -> bytes:
+    """Read ``nbytes`` at ``offset``."""
+    view = bytearray(nbytes)
+    pread_into(fd, memoryview(view), offset, chunk=max(nbytes, 1))
+    return bytes(view)
+
+
+def _copy_at(fd: int, address: int, nbytes: int, offset: int) -> None:
+    copied = 0
+    if _LIBC is not None:
+        while copied < nbytes:
+            got = _LIBC.pread(fd, address + copied, nbytes - copied, offset + copied)
+            if got < 0:
+                error = ctypes.get_errno()
+                raise OSError(error, os.strerror(error), "pread")
+            if got == 0:
+                message = "pread ended before the requested bytes"
+                raise OSError(message)
+            copied += int(got)
+        return
+    with _IO:
+        os.lseek(fd, offset, os.SEEK_SET)
+        while copied < nbytes:
+            chunk = os.read(fd, nbytes - copied)
+            if not chunk:
+                message = "pread ended before the requested bytes"
+                raise OSError(message)
+            ctypes.memmove(address + copied, chunk, len(chunk))
+            copied += len(chunk)
 
 
 def pread_into(
@@ -41,17 +108,8 @@ def pread_into(
         step = min(chunk, remaining)
         start = len(view) - remaining
         window = view[start : start + step]
-        copied = 0
         address = ctypes.addressof(ctypes.c_char.from_buffer(window))
-        while copied < step:
-            got = _LIBC.pread(fd, address + copied, step - copied, cursor + copied)
-            if got < 0:
-                error = ctypes.get_errno()
-                raise OSError(error, os.strerror(error), "pread")
-            if got == 0:
-                message = "pread ended before the requested bytes"
-                raise OSError(message)
-            copied += int(got)
+        _copy_at(fd, address, step, cursor)
         cursor += step
         remaining -= step
         if on_chunk is not None:
@@ -60,28 +118,29 @@ def pread_into(
 
 def advise_sequential(fd: int) -> None:
     """Ask the kernel to read ahead on this descriptor."""
+    if _FCNTL is None:
+        return
     try:
-        fcntl.fcntl(fd, _F_RDAHEAD, 1)
+        _FCNTL.fcntl(fd, _F_RDAHEAD, 1)
     except OSError:
         return
 
 
 def advise_random(fd: int) -> None:
     """Turn read-ahead off. N-gram rows are not a sequential scan."""
+    if _FCNTL is None:
+        return
     try:
-        fcntl.fcntl(fd, _F_RDAHEAD, 0)
+        _FCNTL.fcntl(fd, _F_RDAHEAD, 0)
     except OSError:
         return
 
 
 def pread_file(path: Path, view: memoryview, *, chunk: int = PREAD_CHUNK, on_chunk=None) -> None:
     """Read a whole sequential file into ``view`` with read-ahead enabled."""
-    fd = os.open(path, os.O_RDONLY)
+    fd = open_read(path)
     try:
-        try:
-            fcntl.fcntl(fd, _F_RDAHEAD, 1)
-        except OSError:
-            pass
+        advise_sequential(fd)
         pread_into(fd, view, 0, chunk=chunk, on_chunk=on_chunk)
     finally:
         os.close(fd)
@@ -198,17 +257,14 @@ def pread_exact(
         raise ValueError(message)
     holder = ctypes.c_char.from_buffer(destination)
     base = ctypes.addressof(holder)
-    width = 1 if count < 128 else max(1, workers)
+    width = 1 if count < 128 or _LIBC is None else max(1, workers)
     step = (count + width - 1) // width
     errors: list[BaseException] = []
 
     def copy(start: int, stop: int) -> None:
         try:
             for index in range(start, stop):
-                got = _LIBC.pread(fd, base + index * stride, stride, row_ids[index] * stride)
-                if got != stride:
-                    message = "pread ended before the requested row"
-                    raise OSError(message)
+                _copy_at(fd, base + index * stride, stride, row_ids[index] * stride)
         except BaseException as exc:
             errors.append(exc)
 

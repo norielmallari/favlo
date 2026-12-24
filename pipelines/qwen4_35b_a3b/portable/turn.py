@@ -23,10 +23,8 @@ from favlo.responses import (
     usage_object,
     web_search_context,
 )
-from qwen4_35b_a3b.metal41.engine import Engine
 from qwen4_35b_a3b.portable.chat import Chat, named_effort
 from qwen4_35b_a3b.portable.context import CONTEXT_CAP
-from qwen4_35b_a3b.portable.prefix import Adapter
 from qwen4_35b_a3b.portable.progress import begin_decode, end_phase, note_decode
 from qwen4_35b_a3b.portable.stream import Live, growth, held_suffix, suppress_trace
 from qwen4_35b_a3b.portable.vision import image_bytes, install, video_bytes
@@ -69,7 +67,7 @@ def run_turn(reply, runtime, body: dict, selection, args) -> None:
         digest=checkpoint_digest(runtime.record.root),
         tag=tag if isinstance(tag, str) and tag else "half",
     )
-    session = PrefixSession(store, Adapter(engine))
+    session = PrefixSession(store, _adapter(engine))
     aim_session(session, budget=_budget(body), scratch=_scratch(body))
     cached = session.align(prompt)
     loaded = bool(session.loaded)
@@ -240,10 +238,36 @@ def _arm_trace(sampler: dict, chat: Chat, thinking: bool, shown: str, count: int
     sampler["suppress"] = tuple(blocked)
 
 
-def _engine(runtime) -> Engine:
+def _device() -> str:
+    from favlo.host import select_device
+
+    return select_device(("metal41", "cuda"))
+
+
+def _engine_cls():
+    if _device() == "cuda":
+        from qwen4_35b_a3b.cuda.runtime import Engine
+
+        return Engine
+    from qwen4_35b_a3b.metal41.engine import Engine
+
+    return Engine
+
+
+def _adapter(engine):
+    if _device() == "cuda":
+        from qwen4_35b_a3b.cuda.prefix import Adapter
+
+        return Adapter(engine)
+    from qwen4_35b_a3b.portable.prefix import Adapter
+
+    return Adapter(engine)
+
+
+def _engine(runtime):
     engine = getattr(runtime, "engine", None)
     if engine is None:
-        engine = Engine(runtime.record, kv_cache=getattr(runtime, "kv_cache", None))
+        engine = _engine_cls()(runtime.record, kv_cache=getattr(runtime, "kv_cache", None))
         runtime.engine = engine
     return engine
 

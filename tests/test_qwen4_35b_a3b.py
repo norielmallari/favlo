@@ -27,7 +27,7 @@ from qwen4_35b_a3b.portable.context import (
     kv_bytes,
     ngram_cache_budget,
 )
-from qwen4_35b_a3b.portable.layout import RowCache, coalesce_rows, pread_into, pread_rows, read_rows
+from qwen4_35b_a3b.portable.layout import RowCache, coalesce_rows, open_read, pread_into, pread_rows, read_rows
 from qwen4_35b_a3b.portable.prefix import pack_planes, unpack_planes
 from qwen4_35b_a3b.portable.progress import LoadRow, VisionRow, begin_decode, end_phase, note_decode
 from qwen4_35b_a3b.portable.quantize import _dense_job, fp8_expert_count, promote_hits
@@ -117,7 +117,7 @@ def test_pure_fp4_pack_defaults_to_fp8_kv() -> None:
 def test_pread_reports_each_chunk(tmp_path) -> None:
     path = tmp_path / "blob.bin"
     path.write_bytes(b"abcdefghij")
-    fd = os.open(path, os.O_RDONLY)
+    fd = open_read(path)
     seen: list[int] = []
     try:
         out = bytearray(10)
@@ -208,7 +208,7 @@ def test_coalesce_and_pread_rows(tmp_path) -> None:
     blob = bytes(range(20)) * stride
     path = tmp_path / "rows.bin"
     path.write_bytes(blob[: 20 * stride])
-    fd = os.open(path, os.O_RDONLY)
+    fd = open_read(path)
     try:
         out = bytearray(3 * stride)
         pread_rows(fd, [4, 1, 2], memoryview(out), stride=stride)
@@ -224,7 +224,7 @@ def test_pread_into_matches_file(tmp_path) -> None:
     payload = bytes(range(256)) * 100
     path = tmp_path / "scan.bin"
     path.write_bytes(payload)
-    fd = os.open(path, os.O_RDONLY)
+    fd = open_read(path)
     try:
         found = bytearray(len(payload))
         pread_into(fd, memoryview(found), 0, chunk=1000)
@@ -479,7 +479,7 @@ def test_cached_rows_are_not_read_again() -> None:
     os.write(fd, b"".join(bytes([row]) * stride for row in range(8)))
     os.close(fd)
     cache = RowCache(8 * (stride + 256), stride=stride)
-    fd = os.open(path, os.O_RDONLY)
+    fd = open_read(path)
     try:
         first = bytearray(3 * stride)
         read_rows(fd, [2, 0, 2], memoryview(first), cache, stride=stride)
@@ -521,6 +521,7 @@ def test_tool_choice_none_keeps_the_tool_list_in_the_prompt() -> None:
     assert _messages_out[-1]["role"] == "user"
 
 
+@pytest.mark.skipif(__import__("sys").platform != "darwin", reason="Metal firing log")
 def test_finished_request_writes_the_firing_log(tmp_path, monkeypatch) -> None:
     from types import SimpleNamespace
 
@@ -656,6 +657,7 @@ def test_nearest_when_the_gram_is_missing() -> None:
     assert len(blob) > 0
 
 
+@pytest.mark.skipif(__import__("sys").platform != "darwin", reason="Metal firing log")
 def test_stopped_request_does_not_write_the_firing_log(tmp_path, monkeypatch) -> None:
     from types import SimpleNamespace
 
@@ -1044,3 +1046,42 @@ def test_video_pairs_and_timestamps_follow_the_temporal_patch() -> None:
     assert picked == indices
     assert len(sampled) == 4
     assert sampled[0].shape == (480, 832, 3)
+
+
+def test_cuda_int4_image_and_kv_record() -> None:
+    from qwen4_35b_a3b.cuda.layout import INT4_IMAGE, KV_RECORD, atlas_bytes, expert_image_bytes, kv_bytes
+
+    assert expert_image_bytes() == 1_585_152
+    assert INT4_IMAGE == 1_585_152
+    assert atlas_bytes() == 40 * 256 * 1_585_152
+    assert KV_RECORD == 288
+    assert kv_bytes(4096) == 40 * 4096 * 288
+
+
+def test_cuda_prefix_planes_keep_the_filled_positions() -> None:
+    from qwen4_35b_a3b.cuda.prefix import pack_planes, unpack_planes
+
+    ctx = 8
+    count = 3
+    record = 288
+    raw = bytes((index % 251) for index in range(40 * ctx * record))
+    packed = pack_planes(raw, count, ctx, record)
+    assert len(packed) == 40 * count * record
+    restored = unpack_planes(packed, count, ctx, record)
+    for plane in range(40):
+        start = plane * ctx * record
+        assert restored[start : start + count * record] == raw[start : start + count * record]
+        assert restored[start + count * record : start + ctx * record] == bytes( (ctx - count) * record)
+
+
+def test_windows_read_at_matches_the_file(tmp_path) -> None:
+    from qwen4_35b_a3b.portable.layout import open_read, read_at
+
+    path = tmp_path / "blob.bin"
+    path.write_bytes(b"abcdefghij")
+    fd = open_read(path)
+    try:
+        assert read_at(fd, 4, 3) == b"defg"
+        assert read_at(fd, 10, 0) == b"abcdefghij"
+    finally:
+        os.close(fd)

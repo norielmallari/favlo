@@ -25,9 +25,25 @@ from typing import Any
 
 import numpy as np
 
-from favlo.memory import bind
-from favlo.memory import memory as weights
 from qwen4_35b_a3b.portable.progress import VisionRow
+
+
+def _cuda() -> bool:
+    from favlo.host import select_device
+
+    return select_device(("metal41", "cuda")) == "cuda"
+
+
+def _weights():
+    from favlo.memory import memory as weights
+
+    return weights
+
+
+def _bind(encoder, index, handle, offset: int = 0) -> None:
+    from favlo.memory import bind
+
+    bind(encoder, index, handle, offset)
 
 PATCH = 16
 TEMPORAL = 2
@@ -162,6 +178,12 @@ def _video_rows(engine: Any, blob: bytes, fps: float, console: Any) -> list[tupl
 def _project(engine: Any, packed: tuple[np.ndarray, int, int], console: Any) -> np.ndarray:
     pixels, grid_h, grid_w = packed
     _note(console, "patches", int(pixels.shape[0]))
+    if _cuda():
+        from qwen4_35b_a3b.cuda.vision import project
+
+        embedded = project(engine, packed, console)
+        _note(console, "merged", int(embedded.shape[0]))
+        return embedded
     cos, sin = _rotary(grid_h, grid_w)
     embedded = _tower(engine, pixels, cos, sin, grid_h, grid_w, console)
     if not np.isfinite(embedded).all():
@@ -229,7 +251,7 @@ def _tower(
 
         pipe.submit(merger)
         pipe.finish()
-        raw = weights.load(buffers.out, 0, merged * OUT * 4)
+        raw = _weights().load(buffers.out, 0, merged * OUT * 4)
     finally:
         if pipe.pending is not None:
             pipe.finish()
@@ -270,7 +292,7 @@ def _wait(command: Any) -> None:
     command.waitUntilCompleted()
     status = int(command.status())
     error = command.error()
-    weights.retire(command)
+    _weights().retire(command)
     if status != 4:
         message = f"command status {status} {error}"
         raise RuntimeError(message)
@@ -311,7 +333,7 @@ class _VisionBuffers:
         self.contrib = self._alloc(engine, pad * HEAD_PAD * 4)
 
     def _alloc(self, engine: Any, nbytes: int):
-        handle = weights.allocate(max(nbytes, 16), owner=engine.owner, storage="shared")
+        handle = _weights().allocate(max(nbytes, 16), owner=engine.owner, storage="shared")
         self._held.append(handle)
         return handle
 
@@ -500,9 +522,9 @@ def _bind(encoder, held, engine, name: str, buffers, uniforms) -> None:
     encoder.setComputePipelineState_(engine.lib.pipelines[name])
     for index, item in enumerate(buffers):
         if isinstance(item, tuple):
-            bind(encoder, index, item[0], int(item[1]))
+            _bind(encoder, index, item[0], int(item[1]))
         else:
-            bind(encoder, index, item)
+            _bind(encoder, index, item)
     for offset, value in enumerate(uniforms):
         if isinstance(value, float):
             raw = ctypes.c_float(value)
@@ -513,7 +535,7 @@ def _bind(encoder, held, engine, name: str, buffers, uniforms) -> None:
 
 
 def _upload(handle, values: np.ndarray) -> None:
-    weights.store(handle, 0, np.ascontiguousarray(values, dtype=np.float32).tobytes())
+    _weights().store(handle, 0, np.ascontiguousarray(values, dtype=np.float32).tobytes())
 
 
 def _mtl(width: int, height: int = 1):
@@ -601,8 +623,11 @@ def video_size(frames: int, height: int, width: int) -> tuple[int, int]:
     h_bar = round(height / factor) * factor
     w_bar = round(width / factor) * factor
     t_bar = math.ceil(frames / TEMPORAL) * TEMPORAL
-    if t_bar * h_bar * w_bar > VIDEO_MAX_PIXELS:
-        beta = math.sqrt((t_bar * height * width) / VIDEO_MAX_PIXELS)
+    video_cap = VIDEO_MAX_PIXELS
+    if _cuda():
+        video_cap = min(video_cap, _pixel_cap() * t_bar)
+    if t_bar * h_bar * w_bar > video_cap:
+        beta = math.sqrt((t_bar * height * width) / video_cap)
         h_bar = max(factor, math.floor(height / beta / factor) * factor)
         w_bar = max(factor, math.floor(width / beta / factor) * factor)
     elif t_bar * h_bar * w_bar < VIDEO_MIN_PIXELS:
@@ -812,11 +837,20 @@ def _merge_ids(grid_h: int, grid_w: int) -> tuple[np.ndarray, np.ndarray]:
     return height.transpose(0, 2, 1, 3).reshape(-1), width.transpose(0, 2, 1, 3).reshape(-1)
 
 
+def _pixel_cap() -> int:
+    if _cuda():
+        from qwen4_35b_a3b.cuda.layout import MAX_PATCHES
+
+        return MAX_PATCHES * PATCH * PATCH
+    return MAX_PIXELS
+
+
 def _smart_size(height: int, width: int) -> tuple[int, int]:
+    cap = _pixel_cap()
     h_bar = max(FACTOR, round(height / FACTOR) * FACTOR)
     w_bar = max(FACTOR, round(width / FACTOR) * FACTOR)
-    if h_bar * w_bar > MAX_PIXELS:
-        beta = ((height * width) / MAX_PIXELS) ** 0.5
+    if h_bar * w_bar > cap:
+        beta = ((height * width) / cap) ** 0.5
         h_bar = max(FACTOR, int(height / beta / FACTOR) * FACTOR)
         w_bar = max(FACTOR, int(width / beta / FACTOR) * FACTOR)
     elif h_bar * w_bar < MIN_PIXELS:

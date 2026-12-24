@@ -205,8 +205,9 @@ def rewrite_fp4(
     manifest["quantization_beta"] = BETA
     temporary = manifest_path.with_suffix(".json.tmp")
     temporary.write_text(json.dumps(manifest, indent=2) + "\n")
-    with temporary.open("rb") as handle:
-        os.fsync(handle.fileno())
+    from qwen4_35b_a3b.portable.layout import fsync_file
+
+    fsync_file(temporary)
     os.replace(temporary, manifest_path)
     print("gptq-foem", flush=True)
 
@@ -397,8 +398,9 @@ def _store_errors(path: Path, slot: int, rows: list[dict]) -> None:
     body["metric"] = "tr(E H E^T)/tr(W H W^T)"
     temporary = path.with_suffix(".json.tmp")
     temporary.write_text(json.dumps(body))
-    with temporary.open("rb") as handle:
-        os.fsync(handle.fileno())
+    from qwen4_35b_a3b.portable.layout import fsync_file
+
+    fsync_file(temporary)
     os.replace(temporary, path)
     best = 0.0
     where = ""

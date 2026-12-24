@@ -120,6 +120,7 @@ A Gallery is a workspace on an agent's channel.
 
 | Pipeline | Note | 6 GB VRAM | 8 GB+ VRAM |
 |---|---|---|---|
+| `qwen4_35b_a3b` | [Qwen4-35B-A3B](docs/qwen4_35b_a3b/README.md) | ❌ | ⚠️ |
 | `qwen35_4b` | [Qwen3.5-4B](docs/qwen35_4b/README.md) | ✅ | ✅ |
 | `qwen36_35b_a3b` | [Qwen3.6-35B-A3B](docs/qwen36_35b_a3b/README.md) | ⚠️ | ⚠️ |
 | `klein_4b` | [FLUX.2 [klein] 4B](docs/klein_4b/README.md) | ✅ | ✅ |

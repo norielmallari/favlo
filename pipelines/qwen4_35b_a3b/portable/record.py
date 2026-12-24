@@ -8,7 +8,7 @@ from pathlib import Path
 
 from favlo.memory import memory as weights
 from qwen4_35b_a3b.portable.codec import ngram_kind
-from qwen4_35b_a3b.portable.layout import advise_random, coalesce_rows, pread_file, pread_rows
+from qwen4_35b_a3b.portable.layout import advise_random, coalesce_rows, open_read, pread_file, pread_rows
 from qwen4_35b_a3b.portable.progress import LoadRow
 
 
@@ -27,7 +27,7 @@ class Record:
         self.resident = self._pread(root / "resident.bin", resident_bytes, loading)
         self.experts = self._pread(root / "experts" / "images.bin", expert_bytes, loading)
         loading.close()
-        self.ngram_fd = os.open(root / "ngram.bin", os.O_RDONLY)
+        self.ngram_fd = open_read(root / "ngram.bin")
         advise_random(self.ngram_fd)
         try:
             self.ngram_stride = int(self.manifest["ngram"]["stride"])

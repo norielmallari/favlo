@@ -10,6 +10,12 @@ from qwen4_35b_a3b.portable.quantize import PIPELINE, default_output, quantize, 
 
 
 def main(argv: list[str]) -> int:
+    from favlo.host import select_device
+
+    if select_device(("metal41", "cuda")) == "cuda":
+        from qwen4_35b_a3b.cuda.commands import main as cuda_main
+
+        return cuda_main(argv)
     parser = argparse.ArgumentParser(prog="favlo --qwen4_35b_a3b")
     sub = parser.add_subparsers(dest="command", required=True)
     pack = sub.add_parser("quantize")
