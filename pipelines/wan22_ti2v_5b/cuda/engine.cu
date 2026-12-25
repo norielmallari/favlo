@@ -1336,6 +1336,48 @@ extern "C" API int engine_linear_f32(
     return check(cudaGetLastError());
 }
 
+__device__ __forceinline__ float code_at_i8_f32(const int8_t* codes, const float* scales, int row, int col, int inner) {
+    return static_cast<float>(codes[static_cast<long long>(row) * inner + col]) * scales[row];
+}
+
+__global__ void gemm_i8_f32_kernel(
+    const int8_t* codes, const float* scales, const float* source, float* destination, int rows, int inner, int tokens) {
+    int token0 = blockIdx.y * 16;
+    int row0 = blockIdx.x * 16;
+    int tx = threadIdx.x;
+    int ty = threadIdx.y;
+    float acc = 0.0f;
+    __shared__ float tile_src[16][16];
+    __shared__ float tile_weight[16][16];
+    for (int k0 = 0; k0 < inner; k0 += 16) {
+        int token = token0 + ty;
+        int k = k0 + tx;
+        tile_src[ty][tx] = (token < tokens && k < inner) ? source[static_cast<long long>(token) * inner + k] : 0.0f;
+        int row = row0 + ty;
+        tile_weight[ty][tx] = (row < rows && k < inner) ? code_at_i8_f32(codes, scales, row, k, inner) : 0.0f;
+        __syncthreads();
+        for (int k = 0; k < 16; ++k) {
+            acc += tile_src[ty][k] * tile_weight[tx][k];
+        }
+        __syncthreads();
+    }
+    int token = token0 + ty;
+    int row = row0 + tx;
+    if (token < tokens && row < rows) {
+        destination[static_cast<long long>(token) * rows + row] = acc;
+    }
+}
+
+extern "C" API int engine_linear_i8_f32(
+    const void* codes, const void* scales, const void* source, void* destination, int rows, int inner, int tokens) {
+    dim3 block(16, 16);
+    dim3 grid((rows + 15) / 16, (tokens + 15) / 16);
+    gemm_i8_f32_kernel<<<grid, block, 0, g_stream>>>(
+        static_cast<const int8_t*>(codes), static_cast<const float*>(scales), static_cast<const float*>(source),
+        static_cast<float*>(destination), rows, inner, tokens);
+    return check(cudaGetLastError());
+}
+
 __global__ void rmsnorm_f32_kernel(const float* source, const float* weight, float* destination, int rows, int width, float eps) {
     int row = blockIdx.x;
     if (row >= rows) {

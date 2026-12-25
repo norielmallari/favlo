@@ -128,6 +128,7 @@ def _bind(lib: ctypes.CDLL) -> None:
         "engine_silu_f32": [void, void, i32],
         "engine_add_f32": [void, void, void, i32],
         "engine_linear_f32": [void, void, void, void, i32, i32, i32],
+        "engine_linear_i8_f32": [void, void, void, void, i32, i32, i32],
         "engine_rmsnorm_f32": [void, void, void, i32, i32, f32],
         "engine_gelu_f32": [void, void, i32],
         "engine_mul_f32": [void, void, void, i32],

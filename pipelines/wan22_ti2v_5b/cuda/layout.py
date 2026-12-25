@@ -56,13 +56,13 @@ def dit_bytes() -> int:
 
 
 def umt5_bytes() -> int:
-    """Int4 body and token table, plus fp16 scales, norms, and buckets."""
+    """Int8 body and token table, plus fp16 scales, norms, and buckets."""
     layer = 4 * UMT5_DIM * UMT5_DIM + 3 * UMT5_FFN * UMT5_DIM
-    codes = UMT5_LAYERS * layer // 2
+    codes = UMT5_LAYERS * layer
     rows = UMT5_LAYERS * (4 * UMT5_DIM + 3 * UMT5_FFN)
     norms = (UMT5_LAYERS * 2 * UMT5_DIM + UMT5_DIM) * 2
     buckets = UMT5_LAYERS * UMT5_BUCKETS * UMT5_HEADS * 2
-    embed = UMT5_VOCAB * UMT5_DIM // 2 + UMT5_VOCAB * 2
+    embed = UMT5_VOCAB * UMT5_DIM * 2
     return codes + rows * 2 + norms + buckets + embed
 
 

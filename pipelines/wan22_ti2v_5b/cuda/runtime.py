@@ -197,6 +197,14 @@ def _open(path: Path, **kwargs: Any) -> CudaRuntime:
     manifest = json.loads((record / "manifest.json").read_text(encoding="utf-8"))
     parts = kwargs.get("parts") if isinstance(kwargs.get("parts"), dict) else {}
     umt5 = Path(parts["umt5"]) if parts.get("umt5") else umt5_dir()
+    umt5_manifest = umt5 / "manifest.json"
+    if not umt5_manifest.is_file():
+        message = f"umT5 int8 pack is missing: {umt5}"
+        raise FileNotFoundError(message)
+    packed = json.loads(umt5_manifest.read_text(encoding="utf-8"))
+    if packed.get("weight") != "int8":
+        message = "umT5 pack is not int8"
+        raise RuntimeError(message)
     vae = Path(str(manifest["vae"]))
     return CudaRuntime(record, owner, umt5, vae)
 

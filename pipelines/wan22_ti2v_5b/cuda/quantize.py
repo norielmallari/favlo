@@ -1,4 +1,4 @@
-"""Pack the DiT as int8 and the umT5 encoder as int4 for the CUDA opening."""
+"""Pack the DiT as int8 and the umT5 encoder as int8 for the CUDA opening."""
 
 from __future__ import annotations
 
@@ -10,12 +10,12 @@ import numpy as np
 
 from favlo.registry import load_registry, models_dir, register_quantized, save_registry
 from wan22_ti2v_5b.cuda.checkpoint import Umt5Zip, open_dit
-from wan22_ti2v_5b.cuda.formats import pack_int4, pack_int8
+from wan22_ti2v_5b.cuda.formats import pack_int8
 from wan22_ti2v_5b.cuda.layout import LAYERS
 
 _FOLDER = "Wan2.2-TI2V-5B-int8"
 _INT4 = "Wan2.2-TI2V-5B-int4"
-_UMT5 = ("google", "umt5-xxl-int4")
+_UMT5 = ("google", "umt5-xxl-int8")
 _STEMS = (
     ("patch", "patch_embedding"),
     ("text0", "text_embedding.0"),
@@ -124,17 +124,26 @@ def quantize_umt5(encoder: Path, tokenizer: Path, root: Path | None = None) -> P
                 reader.tensor(f"{prefix}.pos_embedding.embedding.weight").astype(np.float16),
             )
             for suffix in _UMT5_MATRICES:
-                codes, scales = pack_int4(reader.tensor(f"{prefix}.{suffix}"))
+                codes, scales = pack_int8(reader.tensor(f"{prefix}.{suffix}"))
                 np.savez(directory / f"{prefix}.{suffix}.npz", packed=codes, scales=scales)
-                print(f"int4 {prefix}.{suffix}", flush=True)
+                print(f"int8 {prefix}.{suffix}", flush=True)
         for name in ("tokenizer.json", "tokenizer_config.json", "special_tokens_map.json", "spiece.model"):
             source = tokenizer / name
             if source.is_file():
                 shutil.copy2(source, directory / name)
         (directory / "manifest.json").write_text(
-            json.dumps({"weight": "int4"}) + "\n",
+            json.dumps({"weight": "int8"}) + "\n",
             encoding="utf-8",
         )
+        data = load_registry(root)
+        entry = data["models"].get(_FOLDER)
+        if isinstance(entry, dict):
+            parts = entry.get("parts")
+            if not isinstance(parts, dict):
+                parts = {}
+                entry["parts"] = parts
+            parts["umt5"] = str(directory)
+            save_registry(data, root)
         print(directory, flush=True)
         return directory
     finally:

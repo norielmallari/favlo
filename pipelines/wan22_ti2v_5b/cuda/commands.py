@@ -19,10 +19,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     sub.add_parser("kernels", help="compile the CUDA step and run its checks")
     setup = sub.add_parser("setup", help="use the local VAE checkpoint")
     setup.add_argument("--weights", type=Path, default=None)
-    umt5 = sub.add_parser("umt5", help="pack the umT5 encoder as int4")
+    umt5 = sub.add_parser("umt5", help="pack the umT5 encoder as int8")
     umt5_sub = umt5.add_subparsers(dest="umt5_command", required=True)
     umt5_sub.add_parser("setup", help="confirm the local encoder")
-    umt5_quant = umt5_sub.add_parser("quantize", help="pack int4")
+    umt5_quant = umt5_sub.add_parser("quantize", help="pack int8")
     umt5_quant.add_argument("--format", default="wan")
     umt5_quant.add_argument("--src", type=Path, default=None)
     quant = sub.add_parser("quantize", help="pack a local DiT checkpoint as int8")
@@ -58,6 +58,28 @@ def _plan() -> None:
         print(f"clip {width}x{height} frames {frames} bytes {opening_bytes(frames, height, width)}")
 
 
+def _umt5_root(weights: Path | None) -> Path:
+    if weights is not None:
+        return weights if weights.is_dir() else weights.parent
+    from favlo.registry import load_registry, models_dir
+
+    from wan22_ti2v_5b.cuda.quantize import pack_dir
+
+    data = load_registry()
+    entry = data.get("models", {}).get(pack_dir().name)
+    source = entry.get("source") if isinstance(entry, dict) else None
+    if isinstance(source, str) and source:
+        path = Path(source)
+        root = path if path.is_dir() else path.parent
+        if (root / "models_t5_umt5-xxl-enc-bf16.pth").is_file():
+            return root
+    local = models_dir() / "Wan-AI" / "Wan2.2-TI2V-5B"
+    if (local / "models_t5_umt5-xxl-enc-bf16.pth").is_file():
+        return local
+    message = "pass --src with the umT5 encoder directory"
+    raise FileNotFoundError(message)
+
+
 def _snapshot(weights: Path | None) -> Path:
     if weights is not None:
         return weights if weights.is_dir() else weights.parent
@@ -81,7 +103,7 @@ def _setup(weights: Path | None) -> int:
 
 
 def _umt5(args: argparse.Namespace) -> int:
-    root = _snapshot(args.src)
+    root = _umt5_root(args.src)
     encoder = root / "models_t5_umt5-xxl-enc-bf16.pth"
     tokenizer = root / "google" / "umt5-xxl"
     if args.umt5_command == "setup":
@@ -105,7 +127,7 @@ def _quantize(weights: Path) -> int:
     if not vae.is_file():
         vae = models_dir() / "Wan-AI" / "Wan2.2-TI2V-5B" / "Wan2.2_VAE.pth"
     if not (umt5_dir() / "manifest.json").is_file():
-        message = "umT5 int4 pack is missing"
+        message = "umT5 int8 pack is missing"
         raise FileNotFoundError(message)
     quantize_dit(root, vae)
     print(pack_dir(), flush=True)

@@ -794,6 +794,50 @@ def linear_i4_f32(
         engine.free(dst)
 
 
+def linear_i8_f32(
+    rows: np.ndarray,
+    codes: np.ndarray,
+    scales: np.ndarray,
+    bias: np.ndarray | None = None,
+    logical_k: int | None = None,
+) -> np.ndarray:
+    data = np.ascontiguousarray(rows, dtype=np.float32)
+    if logical_k is not None and data.shape[1] != logical_k:
+        data = data[:, :logical_k]
+    tokens, inner = data.shape
+    stored_k = int(codes.shape[1])
+    if inner != stored_k:
+        padded = np.zeros((tokens, stored_k), dtype=np.float32)
+        padded[:, :inner] = data
+        data = padded
+        inner = stored_k
+    out_n = int(codes.shape[0])
+    code_ptr, code_owned = _resident_bytes(codes)
+    scale_ptr, scale_owned = _resident_f32(scales)
+    src_ptr, _ = _upload_f32(data)
+    dst = engine.alloc(tokens * out_n * 4)
+    try:
+        engine.call(
+            "engine_linear_i8_f32",
+            ctypes.c_void_p(code_ptr),
+            ctypes.c_void_p(scale_ptr),
+            ctypes.c_void_p(src_ptr),
+            ctypes.c_void_p(dst),
+            out_n,
+            inner,
+            tokens,
+        )
+        values = _download_f32(dst, (tokens, out_n))
+        if bias is not None:
+            values = values + np.asarray(bias, dtype=np.float32).reshape(1, -1)[:, :out_n]
+        return values
+    finally:
+        _drop(code_ptr, code_owned)
+        _drop(scale_ptr, scale_owned)
+        engine.free(src_ptr)
+        engine.free(dst)
+
+
 def rmsnorm_f32(rows: np.ndarray, weight: np.ndarray | None, eps: float = 1e-6) -> np.ndarray:
     data = np.ascontiguousarray(rows, dtype=np.float32)
     tokens, width = data.shape

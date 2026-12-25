@@ -1,4 +1,4 @@
-"""umT5-XXL encoder on the int4 CUDA pack."""
+"""umT5-XXL encoder on the int8 CUDA pack."""
 
 from __future__ import annotations
 
@@ -71,9 +71,9 @@ class _Layer:
 
     def forward(self, hidden: np.ndarray, mask: np.ndarray) -> np.ndarray:
         normed = ops.rmsnorm_f32(hidden, self.norm1, 1e-6)
-        query = ops.linear_i4_f32(normed, *self.weights["q"], None)
-        key = ops.linear_i4_f32(normed, *self.weights["k"], None)
-        value = ops.linear_i4_f32(normed, *self.weights["v"], None)
+        query = ops.linear_i8_f32(normed, *self.weights["q"], None)
+        key = ops.linear_i8_f32(normed, *self.weights["k"], None)
+        value = ops.linear_i8_f32(normed, *self.weights["v"], None)
         mixed = ops.attend_f32(
             query,
             key,
@@ -83,12 +83,12 @@ class _Layer:
             bias=self.bias,
             key_mask=mask,
         )
-        hidden = ops.add_f32(hidden, ops.linear_i4_f32(mixed, *self.weights["o"], None))
+        hidden = ops.add_f32(hidden, ops.linear_i8_f32(mixed, *self.weights["o"], None))
         hidden[~mask] = 0.0
         normed = ops.rmsnorm_f32(hidden, self.norm2, 1e-6)
-        gate = ops.gelu_f32(ops.linear_i4_f32(normed, *self.weights["gate"], None))
-        up = ops.linear_i4_f32(normed, *self.weights["up"], None)
-        hidden = ops.add_f32(hidden, ops.linear_i4_f32(ops.mul_f32(gate, up), *self.weights["down"], None))
+        gate = ops.gelu_f32(ops.linear_i8_f32(normed, *self.weights["gate"], None))
+        up = ops.linear_i8_f32(normed, *self.weights["up"], None)
+        hidden = ops.add_f32(hidden, ops.linear_i8_f32(ops.mul_f32(gate, up), *self.weights["down"], None))
         return hidden
 
 

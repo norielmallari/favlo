@@ -8,9 +8,9 @@ This page is the as-built detail for the `wan22_ti2v_5b` package. [README.md](RE
 - `metal41` is the Metal device. `cuda` is the Windows device. The entry's `open_runtime` opens that device.
 - The Metal record is `~/.favlo/models/Wan2.2-TI2V-5B-int8`. The CUDA record is that same folder name, packed as int8 with this package's CUDA layout.
 - CUDA opens the umT5 encoder, encodes the prompt, releases that encoder, then opens the DiT.
-- CUDA umT5 linears use a tiled float32 int4 GEMM.
+- CUDA umT5 linears use a tiled float32 int8 GEMM.
 - CUDA self-attention and cross-attention form the score matrix with the fp16 GEMM, softmax on the device, and mix with a second GEMM. That GEMM is a 64-by-32 tile. A weight that is used again stays on the device until the encoder, the DiT, or the VAE releases that phase.
-- The umT5 encoder is the pack named by `parts.umt5` on the registry row. Metal reads `~/.favlo/models/google/umt5-xxl-int8`. CUDA reads `~/.favlo/models/google/umt5-xxl-int4`.
+- The umT5 encoder is the pack named by `parts.umt5` on the registry row. Metal and CUDA read `~/.favlo/models/google/umt5-xxl-int8`.
 - A clip reads that pack and does not open the BF16 encoder file.
 - When the pack contains `weights.bin` and `planes.json`, the text encoder reads that pair into one span. Otherwise it uses `np.load`.
 - The tokenizer is `tokenizer.json` inside that pack.
@@ -174,7 +174,7 @@ uv run favlo media --pipeline wan22_ti2v_5b --model Wan2.2-TI2V-5B-int8 --out pa
 
 ## Smoke
 
-`uv run favlo --wan22_ti2v_5b kernels` compiles and checks `matmul2d` on Metal, and the CUDA step on Windows. CUDA `quantize --weights` packs the int8 DiT. CUDA `umt5 quantize` packs the int4 encoder.
+`uv run favlo --wan22_ti2v_5b kernels` compiles and checks `matmul2d` on Metal, and the CUDA step on Windows. CUDA `quantize --weights` packs the int8 DiT. CUDA `umt5 quantize` packs the int8 encoder.
 
 `uv run pytest tests/test_wan22_ti2v_5b.py -s` is the package check.
 
