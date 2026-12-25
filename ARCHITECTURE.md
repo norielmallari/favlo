@@ -164,7 +164,7 @@ src/favlo/              process entry; the pipeline manager loads the pipeline a
   images.py             stored RGB and the PNG encoded from it; image_ttl_seconds moves an older pair to Trash
   music.py              stored WAV and the MP3 or FLAC encoded from it; music_ttl_seconds moves an older clip to Trash
   voice.py              stored spoken WAV and the MP3 or FLAC encoded from it; voice_ttl_seconds moves an older clip to Trash
-  trash.py              NSFileManager move into the system Trash
+  trash.py              move into the system Trash; NSFileManager on Darwin, the Recycle Bin on Windows
 web-api/                FastAPI process for favlo web, package web_api. The note is web-api/README.md
 web-spa/                Expo web app. The note is web-spa/README.md
 harness/                file agent, coding agent, needle agent, worktree agent, chat agent, and the three benchmarks
