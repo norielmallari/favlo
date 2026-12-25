@@ -10,7 +10,7 @@ from pathlib import Path
 
 from qwen4_35b_a3b.cuda.disk import open_read, read_at
 from qwen4_35b_a3b.cuda.engine import check, library
-from qwen4_35b_a3b.cuda.layout import INT4_IMAGE, LANGUAGE_EXPERTS, NGRAM_STRIDE, PREAD_CHUNK
+from qwen4_35b_a3b.cuda.layout import INT4_IMAGE, LANGUAGE_EXPERTS, NGRAM_HALF_STRIDE, NGRAM_STRIDE, PREAD_CHUNK
 from qwen4_35b_a3b.portable.layout import RowCache, read_rows
 from qwen4_35b_a3b.portable.progress import LoadRow
 
@@ -21,8 +21,8 @@ class Record:
         self.owner = owner
         self.console = console
         self.manifest = json.loads((self.root / "manifest.json").read_text())
-        if self.manifest.get("quant") != "int4" or self.manifest.get("runtime") != "cuda":
-            message = "this folder is not the CUDA int4 pack"
+        if self.manifest.get("quant") != "q4_k" or self.manifest.get("runtime") != "cuda":
+            message = "this folder is not the CUDA Q4_K pack"
             raise ValueError(message)
         self.lib = library()
         self.tensors = {
@@ -30,13 +30,9 @@ class Record:
             for group in ("resident", "vision")
             for item in self.manifest[group]["tensors"]
         }
-        resident_bytes = int(self.manifest["resident"]["bytes"])
-        loading = LoadRow(console, resident_bytes, self.root.name)
-        self.resident = self._upload(self.root / "resident.bin", resident_bytes, loading)
-        loading.close()
         expert_bytes = int(self.manifest["experts"]["bytes"])
         if expert_bytes != LANGUAGE_EXPERTS * INT4_IMAGE:
-            message = "expert atlas size does not match the int4 image"
+            message = "expert atlas size does not match the Q4_K image"
             raise ValueError(message)
         self._experts_pinned = False
         self._experts_registered = False
@@ -44,25 +40,47 @@ class Record:
         self._expert_host = None
         self._expert_view = None
         pinned = self.lib.q4_host_alloc(expert_bytes)
+        self._expert_slabs = None
+        self._expert_tail = None
+        self._expert_tail_view = None
+        self._pinned_bytes = 0
         if pinned:
             self.experts = pinned
             self._experts_pinned = True
+            self._pinned_bytes = expert_bytes
         else:
-            self._expert_host = bytearray(expert_bytes)
-            self._expert_view = (ctypes.c_char * expert_bytes).from_buffer(self._expert_host)
-            self.experts = ctypes.addressof(self._expert_view)
-        self._read_host(self.root / "experts" / "images.bin", self.experts, expert_bytes)
+            self._expert_slabs = self._pin_slabs(expert_bytes)
+            if self._expert_slabs:
+                self.experts = self._expert_slabs[0][0]
+                self._experts_pinned = True
+                self._pinned_bytes = sum(width for _pointer, width in self._expert_slabs)
+                if self._pinned_bytes < expert_bytes:
+                    tail = expert_bytes - self._pinned_bytes
+                    self._expert_tail = bytearray(tail)
+                    self._expert_tail_view = (ctypes.c_char * tail).from_buffer(self._expert_tail)
+            else:
+                self._expert_host = bytearray(expert_bytes)
+                self._expert_view = (ctypes.c_char * expert_bytes).from_buffer(self._expert_host)
+                self.experts = ctypes.addressof(self._expert_view)
+        if self._expert_slabs:
+            self._read_host_slabs(self.root / "experts" / "images.bin", expert_bytes)
+        else:
+            self._read_host(self.root / "experts" / "images.bin", self.experts, expert_bytes)
         if not self._experts_pinned:
             self._register_expert_chunks(expert_bytes)
             self._experts_registered = bool(self._expert_chunks)
+        resident_bytes = int(self.manifest["resident"]["bytes"])
+        loading = LoadRow(console, resident_bytes, self.root.name)
+        self.resident = self._upload(self.root / "resident.bin", resident_bytes, loading)
+        loading.close()
         offsets = array.array("Q")
         offsets.frombytes((self.root / "experts" / "offsets.bin").read_bytes())
         self.offsets = offsets
         self.ngram_fd = open_read(self.root / "ngram.bin")
         self.ngram_stride = int(self.manifest["ngram"]["stride"])
-        if self.ngram_stride != NGRAM_STRIDE:
+        if self.ngram_stride not in (NGRAM_STRIDE, NGRAM_HALF_STRIDE):
             os.close(self.ngram_fd)
-            message = "CUDA pack stores fp16 n-gram rows"
+            message = "CUDA pack stores int8 or fp16 n-gram rows"
             raise ValueError(message)
         rows = int(self.manifest["ngram"]["rows"])
         if os.fstat(self.ngram_fd).st_size != rows * self.ngram_stride:
@@ -78,13 +96,19 @@ class Record:
         if self.resident:
             self.lib.q4_free(self.resident)
             self.resident = None
-        if self.experts and self._experts_pinned:
+        if self._expert_slabs:
+            for pointer, _width in self._expert_slabs:
+                self.lib.q4_host_free(pointer)
+            self._expert_slabs = None
+        elif self.experts and self._experts_pinned:
             self.lib.q4_host_free(self.experts)
         elif self.experts and self._experts_registered:
             self.lib.q4_host_unregister(self.experts)
         elif self.experts and getattr(self, "_expert_chunks", None):
             for pointer in self._expert_chunks:
                 self.lib.q4_host_unregister(pointer)
+        self._expert_tail = None
+        self._expert_tail_view = None
         self.experts = None
         self._expert_chunks = None
         self._expert_view = None
@@ -109,6 +133,19 @@ class Record:
             return
         self.lib.q4_free(self._vision)
         self._vision = None
+
+    def expert_ptr(self, offset: int):
+        if not self._expert_slabs:
+            return ctypes.c_void_p(int(self.experts) + int(offset))
+        remain = int(offset)
+        for pointer, width in self._expert_slabs:
+            if remain < width:
+                return ctypes.c_void_p(int(pointer) + remain)
+            remain -= width
+        if self._expert_tail_view is not None and remain < len(self._expert_tail):
+            return ctypes.c_void_p(ctypes.addressof(self._expert_tail_view) + remain)
+        message = "expert offset is past the pinned atlas"
+        raise ValueError(message)
 
     def gather_rows(self, row_ids: list[int]) -> bytearray:
         raw = bytearray(len(row_ids) * self.ngram_stride)
@@ -155,6 +192,45 @@ class Record:
                 return
             self._expert_chunks.append(pointer)
             cursor += width
+
+    def _pin_slabs(self, nbytes: int):
+        slabs = []
+        cursor = 0
+        for step in (((16 << 20) // INT4_IMAGE) * INT4_IMAGE, INT4_IMAGE):
+            while cursor < nbytes:
+                width = min(step, nbytes - cursor)
+                pointer = self.lib.q4_host_alloc(width)
+                if not pointer:
+                    break
+                slabs.append((pointer, width))
+                cursor += width
+        return slabs or None
+
+    def _read_host_slabs(self, path: Path, nbytes: int) -> None:
+        fd = open_read(path)
+        try:
+            cursor = 0
+            for pointer, width in self._expert_slabs:
+                done = 0
+                while done < width:
+                    step = min(PREAD_CHUNK, width - done)
+                    blob = read_at(fd, step, cursor)
+                    if len(blob) != step:
+                        message = f"{path.name} ended before {nbytes} bytes"
+                        raise OSError(message)
+                    dest = ctypes_offset(pointer, done)
+                    ctypes_write(dest, blob)
+                    done += step
+                    cursor += step
+            if self._expert_tail is not None:
+                remain = nbytes - cursor
+                blob = read_at(fd, remain, cursor)
+                if len(blob) != remain:
+                    message = f"{path.name} ended before {nbytes} bytes"
+                    raise OSError(message)
+                self._expert_tail[:] = blob
+        finally:
+            os.close(fd)
 
     def _read_host(self, path: Path, pointer, nbytes: int) -> None:
         fd = open_read(path)

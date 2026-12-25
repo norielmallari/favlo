@@ -1,4 +1,4 @@
-"""Nearest int4 experts and nearest int8 linears for the CUDA pack.
+"""Q4_K experts and Q8_0 language linears for the CUDA pack.
 
 NumPy stays on this command. Serving does not import this module.
 """
@@ -12,7 +12,8 @@ from pathlib import Path
 
 import numpy as np
 
-from favlo.quantize import half_bytes, parallel_map, quantize_int4, quantize_int8
+from favlo.quantize import half_bytes, parallel_map, quantize_int8
+from qwen4_35b_a3b.cuda.qplane import pack_q4k, pack_q8_0, q8_0_bytes
 from favlo.registry import models_dir, register_quantized
 from qwen4_35b_a3b.cuda.disk import free_bytes
 from qwen4_35b_a3b.cuda.layout import (
@@ -21,6 +22,7 @@ from qwen4_35b_a3b.cuda.layout import (
     INT4_IMAGE,
     LANGUAGE_EXPERTS,
     LAYERS,
+    NGRAM_HALF_STRIDE,
     NGRAM_STRIDE,
     PIPELINE,
     RECORD,
@@ -96,7 +98,7 @@ def download(repo: str, dest: Path) -> Path:
 
 
 def quantize(src: Path, output: Path | None = None, *, alias: str | None = PIPELINE) -> Path:
-    """Write the int4 record and register it."""
+    """Write the Q4_K record and register it."""
     source = src.expanduser().resolve()
     dest = (output or default_output()).expanduser().resolve()
     dest.mkdir(parents=True, exist_ok=True)
@@ -111,7 +113,7 @@ def quantize(src: Path, output: Path | None = None, *, alias: str | None = PIPEL
         "complete": True,
         "layout": 1,
         "runtime": "cuda",
-        "quant": "int4",
+        "quant": "q4_k",
         "kv_cache": "int8",
         "source": source.name,
         "resident": resident,
@@ -166,14 +168,6 @@ def _int8_linear(name: str, shape: list[int]) -> bool:
     skip = (
         "embed_tokens.weight",
         "pos_embed.weight",
-        "shared_expert_gate.weight",
-        "index_qk_proj.weight",
-        "mlp.gate.weight",
-        "input_mix_weight_down.weight",
-        "input_mix_weight_up.weight",
-        "block_inject_weight.weight",
-        "ple.key_proj.weight",
-        "ple.value_proj.weight",
         "conv1d.weight",
     )
     return not any(part in name for part in skip)
@@ -230,10 +224,12 @@ def _estimate(catalog: dict[str, tuple[Path, str, list[int]]]) -> int:
             ngram_rows += int(shape[0])
         elif role in {"resident", "vision"} and dtype != "I64":
             dense += _payload_bytes(name, shape, count)
-    return atlas_bytes() + ngram_rows * NGRAM_STRIDE + dense + ALIGN * len(catalog)
+    return atlas_bytes() + ngram_rows * NGRAM_HALF_STRIDE + dense + ALIGN * len(catalog)
 
 
 def _payload_bytes(name: str, shape: list[int], count: int) -> int:
+    if _q8_linear(name, shape):
+        return q8_0_bytes(int(shape[0]), int(shape[1]))
     if _int8_linear(name, shape):
         return int(shape[0]) * int(shape[1]) + int(shape[0]) * 4
     return count * 2
@@ -261,12 +257,7 @@ def _pack_pair(gate: np.ndarray, down: np.ndarray, layer: int) -> bytes:
 
 def _pack_expert(job: tuple[np.ndarray, np.ndarray]) -> bytes:
     gate, down = job
-    return _int4_blob(gate) + _int4_blob(down)
-
-
-def _int4_blob(weight: np.ndarray) -> bytes:
-    codes, scale = quantize_int4(np.ascontiguousarray(weight, dtype=np.float32))
-    return codes.tobytes() + np.ascontiguousarray(scale, dtype=np.float32).tobytes()
+    return pack_q4k(gate) + pack_q4k(down)
 
 
 def _int8_blob(weight: np.ndarray) -> bytes:
@@ -274,9 +265,21 @@ def _int8_blob(weight: np.ndarray) -> bytes:
     return codes.tobytes() + np.ascontiguousarray(scale, dtype=np.float32).tobytes()
 
 
+def _q8_linear(name: str, shape: list[int]) -> bool:
+    if not _int8_linear(name, shape):
+        return False
+    if ".visual." in name or name.startswith("visual."):
+        return False
+    return int(shape[1]) % 32 == 0
+
+
 def _write_tensor(handle, cursor: int, name: str, values: np.ndarray) -> tuple[int, dict[str, object]]:
     flat = _flatten(values)
-    if _int8_linear(name, [int(part) for part in flat.shape]):
+    shape = [int(part) for part in flat.shape]
+    if _q8_linear(name, shape):
+        payload = pack_q8_0(flat)
+        kind = "q8_0"
+    elif _int8_linear(name, shape):
         payload = _int8_blob(flat)
         kind = "int8"
     else:
@@ -369,13 +372,111 @@ def _pack_scan(src: Path, output: Path) -> tuple[dict, dict, dict, dict, dict]:
         for shard in sorted(ngram_parts):
             blob = ngram_parts[shard].read_bytes()
             handle.write(blob)
-            rows += len(blob) // NGRAM_STRIDE
+            rows += len(blob) // NGRAM_HALF_STRIDE
     shutil.rmtree(spill, ignore_errors=True)
     experts = {"bytes": expert_cursor, "count": LANGUAGE_EXPERTS, "image": INT4_IMAGE}
     resident_meta = {"bytes": resident_cursor, "tensors": resident_written}
     vision_meta = {"bytes": vision_cursor, "tensors": vision_written}
-    ngram = {"bytes": rows * NGRAM_STRIDE, "rows": rows, "stride": NGRAM_STRIDE}
+    ngram = {"bytes": rows * NGRAM_HALF_STRIDE, "rows": rows, "stride": NGRAM_HALF_STRIDE}
     return resident_meta, vision_meta, experts, ngram, hashes
+
+
+def pack_ngram_i8(blob: bytes) -> bytes:
+    """Pack fp16 n-gram rows as int8 codes and one fp32 scale per 128 values."""
+    if len(blob) % NGRAM_HALF_STRIDE:
+        message = "fp16 n-gram bytes are not a whole number of rows"
+        raise ValueError(message)
+    values = np.frombuffer(blob, dtype=np.float16).astype(np.float32).reshape(-1, 128)
+    peak = np.max(np.abs(values), axis=1)
+    scale = np.where(peak > 0.0, peak / 127.0, 0.0).astype(np.float32)
+    inv = np.zeros_like(scale)
+    np.divide(1.0, scale, out=inv, where=scale > 0.0)
+    codes = np.clip(np.rint(values * inv[:, None]), -127, 127).astype(np.int8)
+    packed = np.empty((values.shape[0], NGRAM_STRIDE), dtype=np.uint8)
+    packed[:, :4] = scale.view(np.uint8).reshape(-1, 4)
+    packed[:, 4:] = codes.view(np.uint8)
+    return packed.tobytes()
+
+
+def rewrite_resident_q8(folder: Path) -> Path:
+    """Rewrite leftover fp16 language linears in an existing pack to Q8_0."""
+    folder = Path(folder)
+    manifest_path = folder / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    source = folder / "resident.bin"
+    dest = folder / "resident-q8.bin"
+    written: list[dict[str, object]] = []
+    cursor = 0
+    with source.open("rb") as reader, dest.open("wb") as writer:
+        for item in manifest["resident"]["tensors"]:
+            name = str(item["name"])
+            shape = [int(part) for part in item["shape"]]
+            offset = int(item["offset"])
+            nbytes = int(item["bytes"])
+            reader.seek(offset)
+            blob = reader.read(nbytes)
+            if len(blob) != nbytes:
+                message = f"{name} is truncated"
+                raise RuntimeError(message)
+            kind = str(item["dtype"])
+            if kind == "f16" and _q8_linear(name, shape):
+                weight = np.frombuffer(blob, dtype=np.float16).astype(np.float32).reshape(shape)
+                blob = pack_q8_0(weight)
+                kind = "q8_0"
+            writer.write(blob)
+            padded = align_up(len(blob)) - len(blob)
+            if padded:
+                writer.write(b"\x00" * padded)
+            written.append(
+                {
+                    "name": name,
+                    "dtype": kind,
+                    "shape": shape,
+                    "offset": cursor,
+                    "bytes": len(blob),
+                    "sha256": hashlib.sha256(blob).hexdigest(),
+                }
+            )
+            cursor += align_up(len(blob))
+    backup = folder / "resident-f16.bin"
+    if backup.exists():
+        backup.unlink()
+    source.replace(backup)
+    dest.replace(source)
+    manifest["resident"] = {"bytes": cursor, "tensors": written}
+    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
+    return folder
+
+
+def rewrite_ngram_i8(folder: Path) -> Path:
+    """Rewrite an existing fp16 n-gram table to int8 rows."""
+    folder = Path(folder)
+    source = folder / "ngram.bin"
+    manifest_path = folder / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    stride = int(manifest["ngram"]["stride"])
+    if stride == NGRAM_STRIDE:
+        return folder
+    if stride != NGRAM_HALF_STRIDE:
+        message = "n-gram table is neither fp16 nor int8"
+        raise ValueError(message)
+    dest = folder / "ngram-i8.bin"
+    rows = 0
+    with source.open("rb") as reader, dest.open("wb") as writer:
+        while True:
+            blob = reader.read(NGRAM_HALF_STRIDE * 65536)
+            if not blob:
+                break
+            writer.write(pack_ngram_i8(blob))
+            rows += len(blob) // NGRAM_HALF_STRIDE
+    backup = folder / "ngram-f16.bin"
+    if backup.exists():
+        backup.unlink()
+    source.replace(backup)
+    dest.replace(source)
+    manifest["ngram"] = {"bytes": rows * NGRAM_STRIDE, "rows": rows, "stride": NGRAM_STRIDE}
+    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
+    return folder
 
 
 def _copy_sidecar(src: Path, dest: Path) -> None:

@@ -1050,12 +1050,31 @@ def test_video_pairs_and_timestamps_follow_the_temporal_patch() -> None:
 
 def test_cuda_int4_image_and_kv_record() -> None:
     from qwen4_35b_a3b.cuda.layout import INT4_IMAGE, KV_RECORD, atlas_bytes, expert_image_bytes, kv_bytes
+    from qwen4_35b_a3b.cuda.qplane import pack_q4k, pack_q8_0, unpack_q4k, unpack_q8_0
 
-    assert expert_image_bytes() == 1_585_152
-    assert INT4_IMAGE == 1_585_152
-    assert atlas_bytes() == 40 * 256 * 1_585_152
+    assert expert_image_bytes() == 1_769_472
+    assert INT4_IMAGE == 1_769_472
+    assert atlas_bytes() == 40 * 256 * 1_769_472
     assert KV_RECORD == 288
     assert kv_bytes(4096) == 40 * 4096 * 288
+    rng = np.random.default_rng(0)
+    q4 = rng.normal(0.0, 0.02, (4, 512)).astype(np.float32)
+    restored = unpack_q4k(pack_q4k(q4), 4, 512)
+    assert float(np.max(np.abs(q4 - restored))) < 0.01
+    q8 = rng.normal(0.0, 0.02, (4, 2048)).astype(np.float32)
+    restored8 = unpack_q8_0(pack_q8_0(q8), 4, 2048)
+    assert float(np.max(np.abs(q8 - restored8))) < 0.001
+    from qwen4_35b_a3b.cuda.convert import pack_ngram_i8
+    from qwen4_35b_a3b.cuda.layout import NGRAM_STRIDE
+
+    half = rng.normal(0.0, 0.2, (3, 128)).astype(np.float16)
+    packed = pack_ngram_i8(half.tobytes())
+    assert len(packed) == 3 * NGRAM_STRIDE
+    rows = np.frombuffer(packed, dtype=np.uint8).reshape(3, NGRAM_STRIDE)
+    scale = rows[:, :4].copy().view(np.float32).reshape(3)
+    codes = rows[:, 4:].view(np.int8).astype(np.float32)
+    restored_n = codes * scale[:, None]
+    assert float(np.max(np.abs(half.astype(np.float32) - restored_n))) < 0.01
 
 
 def test_cuda_prefix_planes_keep_the_filled_positions() -> None:

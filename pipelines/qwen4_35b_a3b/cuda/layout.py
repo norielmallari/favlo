@@ -1,8 +1,10 @@
 """CUDA pack sizes for Qwen4-35B-A3B.
 
-Routed experts are nearest int4. Language and vision linears are nearest int8
-with one fp32 scale per row. Norms, biases, the embedding, the router, the
-indexer, and the n-gram table stay fp16. MTP is absent from this pack.
+Routed experts are Q4_K. Language linears whose inner width is a multiple of
+32 are Q8_0. Vision linears stay nearest int8 with one fp32 scale per row.
+Norms, biases, the embedding, the convolutions, and the n-gram table stay
+fp16 in the pack. Remaining language linears whose inner width is a multiple
+of 32 are Q8_0. MTP is absent from this pack.
 """
 
 from __future__ import annotations
@@ -46,7 +48,8 @@ TEMPORAL = 2
 MERGE = 2
 MAX_PATCHES = 8192
 NGRAM_ROW = 128
-NGRAM_STRIDE = NGRAM_ROW * 2
+NGRAM_STRIDE = NGRAM_ROW + 4
+NGRAM_HALF_STRIDE = NGRAM_ROW * 2
 KV_HEAD = 256
 KV_BLOCK = 32
 KV_SCALES = KV_HEAD // KV_BLOCK
@@ -76,12 +79,29 @@ def int4_bytes(rows: int, inner: int) -> int:
     return int(rows) * (int(inner) // 2) + int(rows) * 4
 
 
+def q4k_bytes(rows: int, inner: int) -> int:
+    """Q4_K superblocks: 256 weights in 144 bytes."""
+    if int(inner) % 256:
+        message = "Q4_K inner dimension must be a multiple of 256"
+        raise ValueError(message)
+    return int(rows) * (int(inner) // 256) * 144
+
+
+def q8_0_bytes(rows: int, inner: int) -> int:
+    """Q8_0 blocks: 32 weights in 34 bytes."""
+    if int(inner) % 32:
+        message = "Q8_0 inner dimension must be a multiple of 32"
+        raise ValueError(message)
+    return int(rows) * (int(inner) // 32) * 34
+
+
 def expert_image_bytes() -> int:
-    """One routed expert: gate-up then down, both nearest int4."""
-    return int4_bytes(GATE_UP_ROWS, HIDDEN) + int4_bytes(DOWN_ROWS, EXPERT_INTER)
+    """One routed expert: gate-up then down, both Q4_K."""
+    return q4k_bytes(GATE_UP_ROWS, HIDDEN) + q4k_bytes(DOWN_ROWS, EXPERT_INTER)
 
 
 INT4_IMAGE = expert_image_bytes()
+Q4K_GATE = q4k_bytes(GATE_UP_ROWS, HIDDEN)
 LANGUAGE_EXPERTS = LAYERS * EXPERTS
 
 
