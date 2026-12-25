@@ -541,6 +541,9 @@ def _load_image_tool(store: Any, workspace_id: str) -> object:
             return str(exc)
         if media not in {"image/png", "image/jpeg"}:
             return "Only png and jpeg can be loaded for the model."
+        stored = _stored_still(folder.root / relative)
+        if stored is not None:
+            return Content.from_uri(uri=stored, media_type="image/png", name=Path(relative).name)
         return Content.from_data(data=payload, media_type=media, name=Path(relative).name)
 
     return load_image
@@ -715,6 +718,20 @@ def _delete_image_tool(store: Any, workspace_id: str, bus: Any | None) -> object
         return _stated(_dump(deleted), state)
 
     return delete_image
+
+
+def _stored_still(path: Path) -> str | None:
+    """The stored ``favlo://images`` URI for this gallery file, when it is still on disk."""
+    from favlo.images import load_image
+    from web_api.workspace_files import source_link
+
+    link = source_link(path.parent, path.name)
+    match = _IMAGE_URI.match(link)
+    if match is None:
+        return None
+    if load_image(match.group(1)) is None:
+        return None
+    return link
 
 
 def image_bytes(*, source: str | None, data: str | None) -> bytes:

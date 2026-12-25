@@ -1554,6 +1554,44 @@ def test_get_metadata_and_load_image(client: TestClient, tmp_path: Path, monkeyp
     loaded = asyncio.run(load.invoke(arguments={"path": "horse.png"}, skip_parsing=True))
     assert isinstance(loaded, Content)
     assert loaded.media_type == "image/png"
+    assert loaded.type == "data"
+
+
+def test_load_image_sends_a_stored_favlo_uri(
+    client: TestClient, tmp_path: Path, monkeypatch
+) -> None:
+    import asyncio
+
+    from agent_framework import Content
+
+    from favlo.images import store_image
+    from web_api.gallery_tools import tools
+    from web_api.workspace_files import remember_source
+
+    monkeypatch.setattr("web_api.gallery_embed._embed", lambda _text: [0.0] * 1024)
+    monkeypatch.setattr("favlo.images.favlo_home", lambda: tmp_path)
+    store_image("image_horse", PNG, home=tmp_path)
+    root = tmp_path / "stored"
+    root.mkdir()
+    (root / "horse.png").write_bytes(PNG)
+    remember_source(root, "horse.png", "favlo://images/image_horse.png")
+    channel_id = client.get("/channels").json()["channels"][0]["id"]
+    created = client.post(
+        "/workspaces",
+        headers={"Idempotency-Key": "ws-stored"},
+        json={"channel_id": channel_id, "name": "Stored", "type": "gallery", "location": str(root)},
+    )
+    assert created.status_code == 201
+    workspace_id = created.json()["id"]
+    load = next(
+        item
+        for item in tools(client.app.state.store, workspace_id, None)
+        if _tool_name(item) == "gallery_load_image"
+    )
+    loaded = asyncio.run(load.invoke(arguments={"path": "horse.png"}, skip_parsing=True))
+    assert isinstance(loaded, Content)
+    assert loaded.type == "uri"
+    assert loaded.uri == "favlo://images/image_horse.png"
 
 
 def test_vision_request_uses_the_agent_effort(client: TestClient, tmp_path: Path, monkeypatch) -> None:
@@ -1592,6 +1630,9 @@ def test_vision_request_uses_the_agent_effort(client: TestClient, tmp_path: Path
     assert isinstance(body, dict)
     assert "reasoning" not in body
     assert "enable_thinking" not in body
+    content = body["input"][0]["content"]
+    assert isinstance(content, list)
+    assert str(content[1]["image_url"]).startswith("data:image/png;base64,")
     analyze_image(
         image,
         relative="a.png",
@@ -1603,6 +1644,18 @@ def test_vision_request_uses_the_agent_effort(client: TestClient, tmp_path: Path
     assert isinstance(sent, dict)
     assert sent["reasoning"] == {"effort": "high"}
     assert "enable_thinking" not in sent
+    from favlo.images import store_image
+    from web_api.workspace_files import remember_source
+
+    monkeypatch.setattr("favlo.images.favlo_home", lambda: tmp_path)
+    store_image("image_caption", PNG, home=tmp_path)
+    remember_source(tmp_path, "a.png", "favlo://images/image_caption.png")
+    analyze_image(image, relative="a.png", model="example-model", base_url="http://127.0.0.1:9")
+    stored = seen["body"]
+    assert isinstance(stored, dict)
+    stored_content = stored["input"][0]["content"]
+    assert isinstance(stored_content, list)
+    assert stored_content[1]["image_url"] == "favlo://images/image_caption.png"
 
 
 def _tool_name(item: object) -> str:

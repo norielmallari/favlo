@@ -163,7 +163,7 @@ Calls the published `{id}__{name}` tool on `POST /mcp` and reads the `file://` U
 python -m harness.image_smoke_agent --pipeline <id> --tool <name>
 ```
 
-A Microsoft Agent Framework agent on the registry default chat model. `--tool` may be repeated. Those local names are the tools the pipeline already publishes. The agent registers exactly those published names through `MCPStreamableHTTPTool` and calls the first one. The prompt, negative prompt, size, and seed come from `docs/<id>/smoke.json`. `--tool edit_image` also sends `tests/assets/favlo-horse.png` as `image`. The call omits quality, so the pipeline default applies. The PNG must be RGB. The next turn sends that PNG to the same model and asks whether the picture matches the prompt. That check uses reasoning effort `none` and stops at 256 tokens. Exit 0 means the reply affirms it. Uses the listener session. Not part of `pytest`. `tests/test_image_smoke_agent.py` registers the named tool on the test listener and reads the file.
+A Microsoft Agent Framework agent on the registry default chat model. `--tool` may be repeated. Those local names are the tools the pipeline already publishes. The agent registers exactly those published names through `MCPStreamableHTTPTool` and calls the first one. The prompt, negative prompt, size, and seed come from `docs/<id>/smoke.json`. `--tool edit_image` also sends `tests/assets/favlo-horse.png` as `image`. The call omits quality, so the pipeline default applies. The PNG must be RGB. The next turn sends the stored `favlo://images/{id}.png` URI to the same model and asks whether the picture matches the prompt. That check uses reasoning effort `none` and stops at 256 tokens. Exit 0 means the reply affirms it. Uses the listener session. Not part of `pytest`. `tests/test_image_smoke_agent.py` registers the named tool on the test listener and reads the file.
 
 ### Image attachment
 
@@ -179,7 +179,7 @@ Posts one chat completion to `qwen38_27b` with `tests/assets/favlo-horse.png`. T
 python -m harness.image_persona --pipeline <id> --tool generate_image [--size WIDTHxHEIGHT]
 ```
 
-The agent instructions are the horse persona. The user asks that horse to draw a picture of himself. The image prompt is a cute 2.5D horse with a white blaze and large blue eyes, sitting at a desk. `--tool` may be repeated; the agent registers those published names through `MCPStreamableHTTPTool` and calls the first one. The image call omits `model`, so the host uses the registry image folder. An omitted `--size` uses `docs/<id>/smoke.json` width and height. Seed is 0. Prints the PNG byte count. The next turn asks whether the picture shows that stylized horse rather than a photograph. Exit 0 means the reply affirms it. The PNG is `~/.favlo/artifacts/favlo-horse.png`. Uses the listener session. Not part of `pytest`.
+The agent instructions are the horse persona. The user asks that horse to draw a picture of himself. The image prompt is a cute 2.5D horse with a white blaze and large blue eyes, sitting at a desk. `--tool` may be repeated; the agent registers those published names through `MCPStreamableHTTPTool` and calls the first one. The image call omits `model`, so the host uses the registry image folder. An omitted `--size` uses `docs/<id>/smoke.json` width and height. Seed is 0. Prints the PNG byte count. The next turn sends the stored `favlo://images/{id}.png` URI and asks whether the picture shows that stylized horse rather than a photograph. Exit 0 means the reply affirms it. The PNG is `~/.favlo/artifacts/favlo-horse.png`. Uses the listener session. Not part of `pytest`.
 
 ## Video
 
@@ -189,7 +189,7 @@ The agent instructions are the horse persona. The user asks that horse to draw a
 python -m harness.video_smoke_agent --pipeline <id> --tool generate_video
 ```
 
-The still is `tests/assets/favlo-horse.png`. The pipeline resizes it to the clip size. `--tool` may be repeated. Those local names are the tools the pipeline already publishes. The agent registers exactly those published names through `MCPStreamableHTTPTool` and calls the first one with `video_prompt` (or `prompt`), the size, and the duration `frames / fps` from `docs/<id>/smoke.json`. The still is injected as the `image` argument. It reads the result into `~/.favlo/artifacts/video-smoke-agent.mp4`. The same chat model reads frame 0, the middle frame, and the last frame and must affirm `prompt` in that file. Exit 0 means each frame was affirmed and the file has that geometry. Uses the listener session. Not part of `pytest`.
+The still is `tests/assets/favlo-horse.png`. The pipeline resizes it to the clip size. `--tool` may be repeated. Those local names are the tools the pipeline already publishes. The agent registers exactly those published names through `MCPStreamableHTTPTool` and calls the first one with `video_prompt` (or `prompt`), the size, and the duration `frames / fps` from `docs/<id>/smoke.json`. The still is injected as the `image` argument. It reads the result into `~/.favlo/artifacts/video-smoke-agent.mp4`. The same chat model reads the stored `favlo://videos/{id}.mp4` URI and must affirm `prompt` in that file. Exit 0 means the clip was affirmed and the file has that geometry. Uses the listener session. Not part of `pytest`.
 
 ### TI2V smoke agent
 
@@ -197,7 +197,7 @@ The still is `tests/assets/favlo-horse.png`. The pipeline resizes it to the clip
 python -m harness.video_ti2v_agent --pipeline <id> --tool generate_video_t2v --tool generate_video_i2v
 ```
 
-Pass the text tool first and the still tool second. The text clip omits the still. The still clip passes `tests/assets/favlo-horse.png`, and the pipeline resizes it to `i2v_width` and `i2v_height` from `docs/<id>/smoke.json`. Outputs are `~/.favlo/artifacts/video-ti2v-t2v.mp4` and `~/.favlo/artifacts/video-ti2v-agent.mp4`. Vision checks frame 0, the middle frame, and the last frame of the still clip against the prompt. Exit 0 means both files match smoke sizes and frame count and each frame was affirmed. Uses the listener session. Not part of `pytest`.
+Pass the text tool first and the still tool second. The text clip omits the still. The still clip passes `tests/assets/favlo-horse.png`, and the pipeline resizes it to `i2v_width` and `i2v_height` from `docs/<id>/smoke.json`. Outputs are `~/.favlo/artifacts/video-ti2v-t2v.mp4` and `~/.favlo/artifacts/video-ti2v-agent.mp4`. Vision sends the stored `favlo://videos/{id}.mp4` URI of the still clip and must affirm the prompt. Exit 0 means both files match smoke sizes and frame count and the still clip was affirmed. Uses the listener session. Not part of `pytest`.
 
 ### Video quality comparison
 

@@ -14,6 +14,7 @@ import json
 import time
 import urllib.error
 import urllib.request
+from pathlib import Path
 from typing import Any
 
 _HOST = "127.0.0.1"
@@ -157,6 +158,25 @@ def _media_bytes(port: int, text: str) -> bytes | None:
             return read_file_uri(uri)
         if uri.startswith("favlo://"):
             return read_uri(port, uri)
+    return None
+
+
+def stored_chat_uri(file_uri: str) -> str | None:
+    """The ``favlo://`` URI for one stored image or video ``file://`` path."""
+    from urllib.parse import unquote, urlsplit
+    from urllib.request import url2pathname
+
+    if not isinstance(file_uri, str) or not file_uri.startswith("file://"):
+        return None
+    path = Path(url2pathname(unquote(urlsplit(file_uri).path)))
+    folder = path.parent.name
+    stem = path.stem
+    if not stem or "." in stem:
+        return None
+    if folder == "images" and path.suffix == ".png":
+        return f"favlo://images/{path.name}"
+    if folder == "videos" and path.suffix in {".mp4", ".avi"}:
+        return f"favlo://videos/{stem}.mp4"
     return None
 
 

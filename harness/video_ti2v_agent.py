@@ -5,7 +5,7 @@ tool second. A Microsoft Agent Framework ``MCPStreamableHTTPTool`` registers
 those published names and no others. The text clip omits the still. The still
 clip passes ``tests/assets/favlo-horse.png``. Sizes and frames come from
 ``docs/<pipeline>/smoke.json``. Exit 0 means both files match that note and
-the vision tower affirms frame 0, the middle frame, and the last frame of the
+the vision tower affirms the stored ``favlo://videos/{id}.mp4`` URI of the
 still clip. This command is not part of pytest.
 """
 
@@ -13,9 +13,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import base64
-import json
-import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -27,52 +24,10 @@ from harness.image_attachment import HORSE
 from harness.image_smoke_agent import affirms, image_mcp, registered, smoke_note
 from harness.mcp_media import published_name
 from harness.server import close_listener, open_listener
-from harness.video_mp4 import frame_png, save_mp4
-from harness.video_smoke_agent import _image_block
+from harness.video_mp4 import save_mp4
+from harness.video_smoke_agent import _horse_still, _image_block, check_clip
 
 HOST = "127.0.0.1"
-
-
-def post_json(port: int, route: str, body: dict[str, Any]) -> dict[str, Any]:
-    request = urllib.request.Request(
-        f"http://{HOST}:{port}{route}",
-        data=json.dumps(body).encode(),
-        headers={"Content-Type": "application/json"},
-    )
-    with urllib.request.urlopen(request, timeout=None) as response:
-        payload = json.loads(response.read().decode("utf-8"))
-    if not isinstance(payload, dict):
-        message = "response is not an object"
-        raise RuntimeError(message)
-    return payload
-
-
-def check_frame(port: int, png: bytes, sentence: str, model: str) -> str:
-    encoded = base64.b64encode(png).decode("ascii")
-    question = f"Does this picture show {sentence}? Reply with one word: yes or no."
-    payload = post_json(
-        port,
-        "/v1/chat/completions",
-        {
-            "model": model,
-            "temperature": 0,
-            "max_tokens": 16,
-            "enable_thinking": False,
-            "messages": [
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "text", "text": question},
-                        {
-                            "type": "image_url",
-                            "image_url": {"url": f"data:image/png;base64,{encoded}"},
-                        },
-                    ],
-                }
-            ],
-        },
-    )
-    return str(payload["choices"][0]["message"].get("content") or "")
 
 
 async def create_clip(
@@ -83,12 +38,13 @@ async def create_clip(
     model: str,
     *,
     text: str,
-) -> bytes:
+) -> tuple[bytes, str]:
     clip: list[bytes] = []
+    uris: list[str] = []
     client = open_chat_client(model, base_url)
     client.function_invocation_configuration["max_iterations"] = 2
     client.function_invocation_configuration["max_consecutive_errors_per_request"] = 1
-    async with image_mcp(port, [name], clip) as mcp:
+    async with image_mcp(port, [name], clip, uris) as mcp:
         registered(mcp, [name])
         agent = Agent(
             client=client,
@@ -110,10 +66,10 @@ async def create_clip(
         if extra:
             options["additional_function_arguments"] = extra
         await agent.run(_ask(name, body), options=options)
-    if not clip:
+    if not clip or not uris:
         message = "the agent did not generate a video"
         raise RuntimeError(message)
-    return clip[-1]
+    return clip[-1], uris[-1]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -145,8 +101,8 @@ def main(argv: list[str] | None = None) -> int:
     judge_id = args.judge or judge_model()
     card = smoke_note(root, args.pipeline)
     names = [published_name(args.pipeline, tool) for tool in args.tools]
-    still = root / HORSE
-    if not still.is_file():
+    still = _horse_still(root)
+    if still is None:
         print(f"missing {HORSE.as_posix()}", flush=True)
         return 1
     text_size = f"{card['width']}x{card['height']}"
@@ -170,12 +126,14 @@ def main(argv: list[str] | None = None) -> int:
         port = listener.port
         base = f"http://{HOST}:{port}/v1"
         print("text video", flush=True)
-        text_blob = asyncio.run(
+        text_blob, _text_uri = asyncio.run(
             create_clip(base, port, names[0], base_body, judge_id, text="Generate the text video.")
         )
         print("still video", flush=True)
-        still_blob = asyncio.run(
-            create_clip(base, port, names[1], still_body, judge_id, text="Generate the still video.")
+        still_blob, still_uri = asyncio.run(
+            create_clip(
+                base, port, names[1], still_body, judge_id, text="Generate the still video."
+            )
         )
         text_expected = (int(card["frames"]), int(card["width"]), int(card["height"]))
         still_expected = (int(card["frames"]), int(card["i2v_width"]), int(card["i2v_height"]))
@@ -190,18 +148,13 @@ def main(argv: list[str] | None = None) -> int:
             print("still clip geometry does not match", flush=True)
             return 1
         print(f"wrote {still_path.name}", flush=True)
-        seen: list[int] = []
-        for index in (0, (still_expected[0] - 1) // 2, still_expected[0] - 1):
-            if index in seen:
-                continue
-            seen.append(index)
-            print(f"checking frame {index}", flush=True)
-            reply = check_frame(port, frame_png(still_path, index), str(card["prompt"]), judge_id)
-            print(reply, flush=True)
-            if not affirms(reply):
-                print("frame does not match", flush=True)
-                return 1
-        print("frames match", flush=True)
+        print(f"checking {still_uri}", flush=True)
+        reply = check_clip(port, still_uri, str(card["prompt"]), judge_id)
+        print(reply, flush=True)
+        if not affirms(reply):
+            print("clip does not match", flush=True)
+            return 1
+        print("clip matches", flush=True)
         return 0
     finally:
         if listener is not None:

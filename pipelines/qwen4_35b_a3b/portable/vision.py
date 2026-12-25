@@ -11,7 +11,6 @@ bytes is read from ``~/.favlo/vision-cache/qwen4_35b_a3b/``.
 
 from __future__ import annotations
 
-import base64
 import ctypes
 import hashlib
 import json
@@ -880,7 +879,9 @@ def image_bytes(part: dict) -> bytes | None:
     named = kind in {"image", "image_url", "input_image"}
     if not named and "image" not in part and "image_url" not in part:
         return None
-    return _media_bytes(part, "image_url", "image", "image")
+    from favlo.media_input import image_bytes as load_image_bytes
+
+    return load_image_bytes(part)
 
 
 def video_bytes(part: dict) -> tuple[bytes, float] | None:
@@ -889,8 +890,9 @@ def video_bytes(part: dict) -> tuple[bytes, float] | None:
     named = kind in {"video", "video_url", "input_video"}
     if not named and "video" not in part and "video_url" not in part:
         return None
-    blob = _media_bytes(part, "video_url", "video", "video")
-    return blob, _video_fps(part)
+    from favlo.media_input import video_bytes as load_video_bytes
+
+    return load_video_bytes(part), _video_fps(part)
 
 
 def _video_fps(part: dict) -> float:
@@ -909,22 +911,6 @@ def _video_fps(part: dict) -> float:
         message = "video fps is out of range"
         raise RuntimeError(message)
     return value
-
-
-def _media_bytes(part: dict, primary: str, secondary: str, label: str) -> bytes:
-    raw = part.get(primary, part.get(secondary))
-    if isinstance(raw, dict):
-        raw = raw.get("url")
-    if not isinstance(raw, str) or not raw:
-        message = f"{label} part has no data"
-        raise RuntimeError(message)
-    if raw.startswith("data:"):
-        header, _, payload = raw.partition(",")
-        if "base64" not in header:
-            message = f"{label} data url is not base64"
-            raise RuntimeError(message)
-        return base64.b64decode("".join(payload.split()), validate=True)
-    return base64.b64decode(raw, validate=True)
 
 
 def _note(console: Any, kind: str, count: int) -> None:

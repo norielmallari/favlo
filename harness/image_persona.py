@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import base64
 from pathlib import Path
 
 from agent_framework import Agent
@@ -41,8 +40,7 @@ QUESTION = (
 ASK = "Draw a picture of yourself."
 
 
-def judge(port: int, png: bytes, model: str) -> str:
-    encoded = base64.b64encode(png).decode("ascii")
+def judge(port: int, uri: str, model: str) -> str:
     payload = post_json(
         port,
         "/v1/chat/completions",
@@ -58,7 +56,7 @@ def judge(port: int, png: bytes, model: str) -> str:
                         {"type": "text", "text": QUESTION},
                         {
                             "type": "image_url",
-                            "image_url": {"url": f"data:image/png;base64,{encoded}"},
+                            "image_url": {"url": uri},
                         },
                     ],
                 }
@@ -74,13 +72,14 @@ async def create_image(
     names: list[str],
     size: str,
     model: str,
-) -> bytes:
+) -> tuple[bytes, str]:
     png: list[bytes] = []
+    uris: list[str] = []
     call = names[0]
     client = open_chat_client(model, base_url)
     client.function_invocation_configuration["max_iterations"] = 2
     client.function_invocation_configuration["max_consecutive_errors_per_request"] = 1
-    async with image_mcp(port, names, png) as mcp:
+    async with image_mcp(port, names, png, uris) as mcp:
         registered(mcp, names)
         agent = Agent(
             client=client,
@@ -106,10 +105,10 @@ async def create_image(
                 },
             },
         )
-    if not png:
+    if not png or not uris:
         message = "the agent did not generate an image"
         raise RuntimeError(message)
-    return png[-1]
+    return png[-1], uris[-1]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -141,15 +140,15 @@ def main(argv: list[str] | None = None) -> int:
         port = listener.port
         base = f"http://{HOST}:{port}/v1"
         print(f"generating on {port} size {size}", flush=True)
-        png = asyncio.run(create_image(base, port, names, size, model))
+        png, uri = asyncio.run(create_image(base, port, names, size, model))
         from favlo.logs import artifacts_dir
 
         artifacts = artifacts_dir()
         artifacts.mkdir(parents=True, exist_ok=True)
         (artifacts / "favlo-horse.png").write_bytes(png)
         print(f"image bytes {len(png)}", flush=True)
-        print("checking", flush=True)
-        reply = judge(port, png, model)
+        print(f"checking {uri}", flush=True)
+        reply = judge(port, uri, model)
         print(reply, flush=True)
         if affirms(reply):
             print("image matches", flush=True)

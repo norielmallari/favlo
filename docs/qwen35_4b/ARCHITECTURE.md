@@ -133,6 +133,7 @@ The vision tower is packed beside the language weights and runs for a still imag
 - That cache is the file only.
 - The turn uploads the rows it splices and releases them when it finishes.
 - `has_vision` is true, so the listener accepts a still or a video.
+- A chat image or video part is a public `http` or `https` URL, a `data:` URL, base64, or a stored `favlo://` URI of that same kind.
 - CUDA expands the one video pad to the merged grid of every temporal pair. Default sample rate is 2 fps, clamped to 4..768 frames. The request `fps` wins when set.
 - An image or video prompt uses interleaved M-RoPE on the three axes; decode adds the position delta from that table.
 - A CUDA caption record stores `weight` `mixed`. Each tensor `kind` is `half` or `int8`. Vision matrices, full-attention `q`/`k`/`v`/`o`, and the tied embedding are half. Gated DeltaNet, FFN, and the key/value cache stay int8. The packed context is 32768. A uniform int8 record still opens.

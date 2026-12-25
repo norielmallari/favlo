@@ -48,7 +48,7 @@ def analyze_image(
         base_url,
         model=model,
         prompt=_PROMPT,
-        image=path,
+        image=_vision_source(path),
         store=False,
         reasoning_effort=reasoning_effort,
     )
@@ -65,6 +65,18 @@ def analyze_image(
     if not str(parsed.get("description") or "").strip():
         parsed["description"] = f"An image file at {relative}."
     return merge_analyzed(existing, clamp(parsed))
+
+
+def _vision_source(path: Path) -> str | Path:
+    """A stored Favlo URI when this file still has one, otherwise the local path."""
+    from favlo.images import load_image
+    from web_api.workspace_files import source_link
+
+    link = source_link(path.parent, path.name)
+    match = re.fullmatch(r"favlo://images/([A-Za-z0-9_-]+)\.png", link)
+    if match is not None and load_image(match.group(1)) is not None:
+        return link
+    return path
 
 
 def parse_json_object(text: str) -> dict[str, Any] | None:

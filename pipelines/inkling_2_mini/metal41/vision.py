@@ -11,7 +11,6 @@ not encoded again.
 
 from __future__ import annotations
 
-import base64
 import hashlib
 import os
 from pathlib import Path
@@ -594,32 +593,12 @@ def _image_blobs(messages: list[dict[str, Any]]) -> list[bytes]:
 
 
 def _blob(part: dict[str, Any]) -> bytes:
-    url = part.get("image_url")
-    if url is None:
-        url = part.get("url") if part.get("url") is not None else part.get("image")
-    if isinstance(url, dict):
-        url = url.get("url")
-    if not isinstance(url, str) or not url:
-        message = "an image part has no data"
-        raise ValueError(message)
-    if url.startswith("data:"):
-        header, _, payload = url.partition(",")
-        if ";base64" not in header:
-            message = "an image data URL is not base64"
-            raise ValueError(message)
-        try:
-            return base64.b64decode(payload, validate=True)
-        except ValueError as exc:
-            message = "an image data URL is not base64"
-            raise ValueError(message) from exc
-    if url.startswith("file://"):
-        try:
-            return Path(url[7:]).read_bytes()
-        except OSError as exc:
-            message = "the image file could not be read"
-            raise ValueError(message) from exc
-    message = "an image URL is not a data URL"
-    raise ValueError(message)
+    from favlo.media_input import image_bytes
+
+    try:
+        return image_bytes(part)
+    except RuntimeError as exc:
+        raise ValueError(str(exc)) from exc
 
 
 def _pixels(rgb: np.ndarray, rows: int, cols: int) -> np.ndarray:

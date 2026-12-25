@@ -29,7 +29,7 @@
 Shared code is `src/favlo/`.
 
 - `Pipeline` in `pipeline.py` is the daemon call, and `LanguagePipeline`, `EmbeddingsPipeline`, `MediaPipeline`, and `BulkMediaPipeline` extend it.
-- A served language model inherits `LanguagePipeline`: `has_vision` defaults to false, a request that carries an image or a video returns before `present` when the method is false, and a package that embeds a still overrides it. `favlo.still` decodes that still to uint8 RGB or RGBA, and the tower reads those planes.
+- A served language model inherits `LanguagePipeline`: `has_vision` defaults to false, a request that carries an image or a video returns before `present` when the method is false, and a package that embeds a still overrides it. `favlo.media_input` reads that part: a `data:` URL, raw base64, a public `http` or `https` URL, or a stored `favlo://` URI of the matching kind. An image part accepts `favlo://images`, a video part accepts `favlo://videos`, and `file://` is refused. The request and the stored chain keep the URI. `favlo.still` decodes that still to uint8 RGB or RGBA, and the tower reads those planes.
 - A served embedding model inherits `EmbeddingsPipeline`, a served image, music, or voice pipeline subclasses `MediaPipeline` and sets `kind`, `id_prefix`, and `object_name`, and a served video pipeline subclasses `BulkMediaPipeline` the same way.
 - None of those classes run a forward, name stages, or branch on the pipeline, a failed pipeline inherits none of them, and a kernel does not branch on the pipeline.
 - A new abstract method on `Pipeline` updates every subclass of every seam in that same change, and a new abstract method on one seam updates every subclass of that seam.

@@ -5,10 +5,10 @@ A Microsoft Agent Framework ``MCPStreamableHTTPTool`` registers those names
 and no others. The still is ``tests/assets/favlo-horse.png``. The pipeline
 resizes it to the clip size. The run calls the first name with the prompt,
 size, frames, and seed in ``docs/<pipeline>/smoke.json``. The MP4 is
-``~/.favlo/artifacts/video-smoke-agent.mp4``. The vision tower then reads frame 0,
-the middle frame, and the last frame and must affirm the still sentence.
-Exit 0 means each of those frames was affirmed and the file has the smoke
-geometry. This command is not part of pytest.
+``~/.favlo/artifacts/video-smoke-agent.mp4``. The vision tower then reads the
+stored ``favlo://videos/{id}.mp4`` URI and must affirm the still sentence.
+Exit 0 means that clip was affirmed and the file has the smoke geometry.
+This command is not part of pytest.
 """
 
 from __future__ import annotations
@@ -17,7 +17,6 @@ import argparse
 import asyncio
 import base64
 import json
-import struct
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -30,7 +29,7 @@ from harness.image_attachment import HORSE
 from harness.image_smoke_agent import affirms, image_mcp, registered, smoke_note
 from harness.mcp_media import published_name
 from harness.server import close_listener, open_listener
-from harness.video_mp4 import frame_png, save_mp4
+from harness.video_mp4 import save_mp4
 
 HOST = "127.0.0.1"
 
@@ -93,13 +92,14 @@ async def create_video(
     names: list[str],
     body: dict[str, Any],
     model: str,
-) -> bytes:
+) -> tuple[bytes, str]:
     clip: list[bytes] = []
+    uris: list[str] = []
     call = names[0]
     client = open_chat_client(model, base_url)
     client.function_invocation_configuration["max_iterations"] = 2
     client.function_invocation_configuration["max_consecutive_errors_per_request"] = 1
-    async with image_mcp(port, names, clip) as mcp:
+    async with image_mcp(port, names, clip, uris) as mcp:
         registered(mcp, names)
         agent = Agent(
             client=client,
@@ -121,16 +121,15 @@ async def create_video(
                 "additional_function_arguments": extra,
             },
         )
-    if not clip:
+    if not clip or not uris:
         message = "the agent did not generate a video"
         raise RuntimeError(message)
-    return clip[-1]
+    return clip[-1], uris[-1]
 
 
-def check_still(port: int, png: bytes, sentence: str, model: str) -> str:
-    """Ask the vision tower whether the still shows ``sentence``."""
-    encoded = base64.b64encode(png).decode("ascii")
-    question = f"Does this picture show {sentence}? Reply with one word: yes or no."
+def check_clip(port: int, uri: str, sentence: str, model: str) -> str:
+    """Ask the vision tower whether the stored clip shows ``sentence``."""
+    question = f"Does this clip show {sentence}? Reply with one word: yes or no."
     payload = post_json(
         port,
         "/v1/chat/completions",
@@ -145,8 +144,8 @@ def check_still(port: int, png: bytes, sentence: str, model: str) -> str:
                     "content": [
                         {"type": "text", "text": question},
                         {
-                            "type": "image_url",
-                            "image_url": {"url": f"data:image/png;base64,{encoded}"},
+                            "type": "video_url",
+                            "video_url": {"url": uri},
                         },
                     ],
                 }
@@ -154,13 +153,6 @@ def check_still(port: int, png: bytes, sentence: str, model: str) -> str:
         },
     )
     return str(payload["choices"][0]["message"].get("content") or "")
-
-
-def _png_size(blob: bytes) -> tuple[int, int]:
-    if len(blob) < 24 or not blob.startswith(b"\x89PNG\r\n\x1a\n"):
-        return (0, 0)
-    width, height = struct.unpack_from(">II", blob, 16)
-    return int(width), int(height)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -189,8 +181,8 @@ def main(argv: list[str] | None = None) -> int:
     judge_id = args.judge or judge_model()
     note = smoke_note(root, args.pipeline)
     names = [published_name(args.pipeline, tool) for tool in args.tools]
-    still = root / HORSE
-    if not still.is_file():
+    still = _horse_still(root)
+    if still is None:
         print(f"missing {HORSE.as_posix()}", flush=True)
         return 1
     body = video_body(note, still, args.model)
@@ -200,7 +192,7 @@ def main(argv: list[str] | None = None) -> int:
         port = listener.port
         base = f"http://{HOST}:{port}/v1"
         print(f"video on {port}", flush=True)
-        blob = asyncio.run(create_video(base, port, names, body, judge_id))
+        blob, uri = asyncio.run(create_video(base, port, names, body, judge_id))
         from favlo.logs import artifacts_dir
 
         out = artifacts_dir() / "video-smoke-agent.mp4"
@@ -209,23 +201,28 @@ def main(argv: list[str] | None = None) -> int:
         expected = (int(note["frames"]), int(note["width"]), int(note["height"]))
         if saved != expected:
             return 1
-        sentence = str(note["prompt"])
-        seen: list[int] = []
-        for index in (0, (saved[0] - 1) // 2, saved[0] - 1):
-            if index in seen:
-                continue
-            seen.append(index)
-            print(f"checking frame {index}", flush=True)
-            reply = check_still(port, frame_png(out, index), sentence, judge_id)
-            print(reply, flush=True)
-            if not affirms(reply):
-                print("frame does not match", flush=True)
-                return 1
-        print("frames match", flush=True)
+        print(f"checking {uri}", flush=True)
+        reply = check_clip(port, uri, str(note["prompt"]), judge_id)
+        print(reply, flush=True)
+        if not affirms(reply):
+            print("clip does not match", flush=True)
+            return 1
+        print("clip matches", flush=True)
         return 0
     finally:
         if listener is not None:
             close_listener(listener)
+
+
+def _horse_still(root: Path) -> Path | None:
+    """The horse still under ``root``, or under the Favlo checkout that owns this harness."""
+    local = root / HORSE
+    if local.is_file():
+        return local
+    packaged = Path(__file__).resolve().parents[1] / HORSE
+    if packaged.is_file():
+        return packaged
+    return None
 
 
 def _ask(tool: str, body: dict[str, Any]) -> str:

@@ -1,8 +1,8 @@
 """Direct ``POST /v1/responses`` helpers for non-chat callers.
 
-Loads an image from a path or bytes, builds a data URL, and posts a Responses
-request. Used by the gallery index job and available to other modules that need
-vision without MAF or the AG-UI runner.
+Loads an image from a path or bytes, or sends a stored ``favlo://images`` URI,
+and posts a Responses request. Used by the gallery index job and available to
+other modules that need vision without MAF or the AG-UI runner.
 """
 
 from __future__ import annotations
@@ -109,9 +109,12 @@ def ask_with_image(
     reasoning_effort: str | None = None,
 ) -> str | None:
     """Load ``image``, POST Responses with text + ``input_image``, return output text."""
-    data_url = image_data_url(image, mime=mime)
-    if data_url is None:
-        return None
+    if isinstance(image, str) and image.startswith("favlo://images/"):
+        image_url = image
+    else:
+        image_url = image_data_url(image, mime=mime)
+        if image_url is None:
+            return None
     body: dict[str, Any] = {
         "model": model,
         "store": store,
@@ -120,7 +123,7 @@ def ask_with_image(
                 "role": "user",
                 "content": [
                     {"type": "input_text", "text": prompt},
-                    {"type": "input_image", "image_url": data_url, "detail": detail},
+                    {"type": "input_image", "image_url": image_url, "detail": detail},
                 ],
             }
         ],

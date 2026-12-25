@@ -48,8 +48,9 @@ async def _registered(tmp_path: Path) -> None:
     assert published
     name = published[0]
     png: list[bytes] = []
+    uris: list[str] = []
     try:
-        async with image_mcp(port, [name], png) as mcp:
+        async with image_mcp(port, [name], png, uris) as mcp:
             registered(mcp, [name])
             assert [func.name for func in mcp.functions] == [name]
             result = await mcp.functions[0].invoke(arguments={"prompt": "later"})
@@ -58,6 +59,7 @@ async def _registered(tmp_path: Path) -> None:
     text = _text(result)
     assert "image_later" in text
     assert png == [b"later"]
+    assert uris == ["favlo://images/image_later.png"]
 
 
 def _text(result: object) -> str:

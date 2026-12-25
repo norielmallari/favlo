@@ -238,7 +238,7 @@ Vision:
 - That request reads the file into a second buffer.
 - That request runs the tower's 27 blocks and replaces the image placeholder with one token per 2×2 patch block.
 - The tower resizes a still so both sides are multiples of 32 and the pixel count stays inside the checkpoint processor, 65536 through 16777216.
-- A chat image is an `image_url` part: an `http` or `https` URL, a `data:` URL, or base64. PNG, JPEG, GIF, and WebP decode to RGB.
+- A chat image is an `image_url` part: an `http` or `https` URL, a `data:` URL, base64, or a stored `favlo://images` URI. PNG, JPEG, GIF, and WebP decode to RGB.
 - `detail` `low` uses the 65536-pixel budget. `auto`, `high`, and `original` use the full range.
 - `min_pixels` and `max_pixels` on that part replace the budget and must sit inside the same edges.
 - The request logs `vision image` before those bytes are read, then the patch grid and the merged token count.

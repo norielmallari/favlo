@@ -323,7 +323,7 @@ uv run python -c 'from favlo.smoke_lock import unload_model; unload_model()'
 - The template writes one image pad, and that pad is expanded to the merged patch count.
 - Those embedding rows are the tower output: a flattened Conv3d patch embed, a bilinear sample of the 48 by 48 position table in merge-block order, 27 blocks of LayerNorm, full attention, and a tanh-GELU MLP, then a merger that LayerNorms each patch, concatenates each 2 by 2 group, and applies erf GELU.
 - The tower resizes a still so both sides are multiples of 32 and the pixel count stays inside the checkpoint processor, 65536 through 16777216.
-- A chat image is an `image_url` part: an `http` or `https` URL, a `data:` URL, or base64.
+- A chat image is an `image_url` part: an `http` or `https` URL, a `data:` URL, base64, or a stored `favlo://images` URI.
 - PNG, JPEG, GIF, and WebP decode to RGB.
 - `detail` `low` uses the 65536-pixel budget.
 - `auto`, `high`, and `original` use the full range.

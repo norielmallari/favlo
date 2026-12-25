@@ -14,15 +14,9 @@ logs ``vision cache``. The process does not keep those rows.
 from __future__ import annotations
 
 import array
-import base64
 import hashlib
-import ipaddress
 import json
-import socket
 import struct
-import urllib.error
-import urllib.parse
-import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -49,8 +43,6 @@ MIN_PIXELS = 65536
 MAX_PIXELS = 16777216
 MAX_RATIO = 200
 MAX_PATCHES = MAX_PIXELS // (PATCH * PATCH)
-MAX_IMAGE_BYTES = 64 * 1024 * 1024
-_FETCH_SECONDS = 30.0
 EPS = np.float32(1e-6)
 THETA = 10000.0
 
@@ -849,32 +841,9 @@ def _is_image(item: dict[str, Any]) -> bool:
 
 
 def _image_bytes(item: dict[str, Any]) -> bytes:
-    raw = item.get("image_url", item.get("image"))
-    if isinstance(raw, dict):
-        raw = raw.get("url")
-    if not isinstance(raw, str) or not raw:
-        message = "image part has no data"
-        raise RuntimeError(message)
-    if raw.startswith("data:"):
-        header, _, payload = raw.partition(",")
-        if "base64" not in header:
-            message = "image data url is not base64"
-            raise RuntimeError(message)
-        try:
-            return base64.b64decode("".join(payload.split()), validate=True)
-        except (ValueError, TypeError) as exc:
-            message = "image data url is not base64"
-            raise RuntimeError(message) from exc
-    if "://" in raw:
-        if not raw.startswith(("http://", "https://")):
-            message = "image url must be http or https"
-            raise RuntimeError(message)
-        return _fetch_image(raw)
-    try:
-        return base64.b64decode(raw, validate=True)
-    except (ValueError, TypeError) as exc:
-        message = "image url must be http, https, or base64"
-        raise RuntimeError(message) from exc
+    from favlo.media_input import image_bytes
+
+    return image_bytes(item)
 
 
 def _pixel_bounds(item: dict[str, Any]) -> tuple[int, int]:
@@ -907,65 +876,6 @@ def _pixel_field(item: dict[str, Any], nested: dict[str, Any], key: str) -> int 
         message = f"image {key} is not an integer"
         raise RuntimeError(message)
     return value
-
-
-def _fetch_image(url: str) -> bytes:
-    _check_url(url)
-    opener = urllib.request.build_opener(_PublicRedirect())
-    request = urllib.request.Request(url, headers={"User-Agent": "favlo"})
-    try:
-        with opener.open(request, timeout=_FETCH_SECONDS) as response:
-            chunks: list[bytes] = []
-            total = 0
-            while True:
-                block = response.read(65536)
-                if not block:
-                    break
-                total += len(block)
-                if total > MAX_IMAGE_BYTES:
-                    message = "image url is too large"
-                    raise RuntimeError(message)
-                chunks.append(block)
-    except urllib.error.URLError as exc:
-        message = "image url could not be fetched"
-        raise RuntimeError(message) from exc
-    if not chunks:
-        message = "image url is empty"
-        raise RuntimeError(message)
-    return b"".join(chunks)
-
-
-def _check_url(url: str) -> None:
-    parsed = urllib.parse.urlparse(url)
-    host = parsed.hostname
-    if parsed.scheme not in {"http", "https"} or not host:
-        message = "image url must be http or https"
-        raise RuntimeError(message)
-    port = parsed.port or (443 if parsed.scheme == "https" else 80)
-    try:
-        found = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-    except socket.gaierror as exc:
-        message = "image url did not resolve"
-        raise RuntimeError(message) from exc
-    for info in found:
-        address = ipaddress.ip_address(info[4][0])
-        if not address.is_global:
-            message = "image url is not a public address"
-            raise RuntimeError(message)
-
-
-class _PublicRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(
-        self,
-        req: urllib.request.Request,
-        fp: Any,
-        code: int,
-        msg: str,
-        headers: Any,
-        newurl: str,
-    ) -> urllib.request.Request | None:
-        _check_url(newurl)
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 def _merge_ids(grid_h: int, grid_w: int) -> tuple[np.ndarray, np.ndarray]:
