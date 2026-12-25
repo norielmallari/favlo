@@ -1,0 +1,325 @@
+"""Wan2.2 causal VAE. The checkpoint stays float32."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+
+from wan22_ti2v_5b.cuda import ops
+from wan22_ti2v_5b.cuda.checkpoint import open_zip
+
+_MEAN = np.array(
+    [
+        -0.2289, -0.0052, -0.1323, -0.2339, -0.2799, 0.0174, 0.1838, 0.1557,
+        -0.1382, 0.0542, 0.2813, 0.0891, 0.157, -0.0098, 0.0375, -0.1825,
+        -0.2246, -0.1207, -0.0698, 0.5109, 0.2665, -0.2108, -0.2158, 0.2502,
+        -0.2055, -0.0322, 0.1109, 0.1567, -0.0729, 0.0899, -0.2799, -0.123,
+        -0.0313, -0.1649, 0.0117, 0.0723, -0.2839, -0.2083, -0.052, 0.3748,
+        0.0152, 0.1957, 0.1433, -0.2944, 0.3573, -0.0548, -0.1681, -0.0667,
+    ],
+    dtype=np.float32,
+)
+_STD = np.array(
+    [
+        0.4765, 1.0364, 0.4514, 1.1677, 0.5313, 0.499, 0.4818, 0.5013,
+        0.8158, 1.0344, 0.5894, 1.0901, 0.6885, 0.6165, 0.8454, 0.4978,
+        0.5759, 0.3523, 0.7135, 0.6804, 0.5833, 1.4146, 0.8986, 0.5659,
+        0.7069, 0.5338, 0.4889, 0.4917, 0.4069, 0.4999, 0.6866, 0.4093,
+        0.5709, 0.6065, 0.6415, 0.4944, 0.5726, 1.2042, 0.5458, 1.6887,
+        0.3971, 1.06, 0.3943, 0.5537, 0.5444, 0.4089, 0.7468, 0.7744,
+    ],
+    dtype=np.float32,
+)
+_CACHE_T = 2
+
+
+class WanVae:
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self._archive = None
+        self._weights: dict[str, np.ndarray] = {}
+
+    def close(self) -> None:
+        if self._archive is not None:
+            self._archive.close()
+            self._archive = None
+        self._weights.clear()
+
+    def encode(self, frame: np.ndarray) -> np.ndarray:
+        archive = self._open()
+        pixels = _patch(frame)
+        cache = _Cache()
+        hidden = self._encode_chunk(archive, pixels, cache)
+        moments = self._conv(archive, hidden, "conv1", causal=True)
+        mean = moments[:48]
+        latent = (mean - _MEAN.reshape(48, 1, 1, 1)) / _STD.reshape(48, 1, 1, 1)
+        ops.release()
+        return latent
+
+    def decode(self, latent: np.ndarray) -> np.ndarray:
+        ops.release()
+        archive = self._open()
+        hidden = latent * _STD.reshape(48, 1, 1, 1) + _MEAN.reshape(48, 1, 1, 1)
+        hidden = self._conv(archive, hidden, "conv2", causal=True)
+        cache = _Cache()
+        pieces = []
+        for index in range(hidden.shape[1]):
+            cache.rewind()
+            pieces.append(self._decode_chunk(archive, hidden[:, index : index + 1], cache, first=index == 0))
+        folded = np.concatenate(pieces, axis=1)
+        return np.clip(_unpatch(folded), -1.0, 1.0)
+
+    def _open(self):
+        if self._archive is None:
+            if not self.path.is_file():
+                message = f"VAE checkpoint is missing: {self.path}"
+                raise FileNotFoundError(message)
+            self._archive = open_zip(self.path)
+        return self._archive
+
+    def _encode_chunk(self, archive, hidden: np.ndarray, cache: _Cache) -> np.ndarray:
+        cache.rewind()
+        hidden = self._cached(archive, hidden, "encoder.conv1", cache)
+        stages = ((160, False, True), (320, True, True), (640, True, True), (640, False, False))
+        for index, (out_channels, time, space) in enumerate(stages):
+            entered = hidden
+            stem = f"encoder.downsamples.{index}.downsamples"
+            for block in range(2):
+                hidden = self._residual(archive, hidden, f"{stem}.{block}", cache)
+            if space:
+                hidden = self._down(archive, hidden, f"{stem}.2", time=time, cache=cache)
+            hidden = hidden + _avg_down(entered, out_channels, 2 if time else 1, 2 if space else 1)
+        hidden = self._residual(archive, hidden, "encoder.middle.0", cache)
+        hidden = self._attend(archive, hidden, "encoder.middle.1")
+        hidden = self._residual(archive, hidden, "encoder.middle.2", cache)
+        return self._cached(
+            archive, hidden, "encoder.head.2", cache, gamma=self._weight(archive, "encoder.head.0.gamma")
+        )
+
+    def _decode_chunk(self, archive, hidden: np.ndarray, cache: _Cache, *, first: bool) -> np.ndarray:
+        cache.rewind()
+        hidden = self._cached(archive, hidden, "decoder.conv1", cache)
+        hidden = self._residual(archive, hidden, "decoder.middle.0", cache)
+        hidden = self._attend(archive, hidden, "decoder.middle.1")
+        hidden = self._residual(archive, hidden, "decoder.middle.2", cache)
+        stages = ((1024, True), (1024, True), (512, False), (256, False))
+        for index, (out_channels, time) in enumerate(stages):
+            entered = hidden
+            stem = f"decoder.upsamples.{index}.upsamples"
+            for block in range(3):
+                hidden = self._residual(archive, hidden, f"{stem}.{block}", cache)
+            if index < 3:
+                hidden = self._up(archive, hidden, f"{stem}.3", time=time, cache=cache)
+                hidden = hidden + _dup_up(entered, out_channels, 2 if time else 1, 2, first=first)
+        return self._cached(
+            archive, hidden, "decoder.head.2", cache, gamma=self._weight(archive, "decoder.head.0.gamma")
+        )
+
+    def _residual(self, archive, hidden: np.ndarray, prefix: str, cache: _Cache) -> np.ndarray:
+        updated = self._cached(
+            archive, hidden, f"{prefix}.residual.2", cache, gamma=self._weight(archive, f"{prefix}.residual.0.gamma")
+        )
+        updated = self._cached(
+            archive, updated, f"{prefix}.residual.6", cache, gamma=self._weight(archive, f"{prefix}.residual.3.gamma")
+        )
+        shortcut = f"{prefix}.shortcut.weight"
+        if shortcut in set(archive.keys()):
+            hidden = self._conv(archive, hidden, f"{prefix}.shortcut", causal=True)
+        return updated + hidden
+
+    def _cached(self, archive, hidden, name, cache, gamma=None) -> np.ndarray:
+        if gamma is not None:
+            hidden = ops.silu_f32(_channel_rms_volume(hidden, gamma))
+        slot = cache.slot()
+        previous = _remember(cache, slot, hidden)
+        weight = self._weight(archive, f"{name}.weight")
+        pad_t = int(weight.shape[2]) - 1
+        data = hidden
+        if isinstance(previous, np.ndarray) and pad_t > 0:
+            data = np.concatenate((previous, hidden), axis=1)
+            pad_t -= int(previous.shape[1])
+        return self._conv(
+            archive,
+            data,
+            name,
+            causal=True,
+            padding=(pad_t, int(weight.shape[3]) // 2, int(weight.shape[4]) // 2),
+            out_size=(int(hidden.shape[1]), int(hidden.shape[2]), int(hidden.shape[3])),
+        )
+
+    def _down(self, archive, hidden, prefix, *, time: bool, cache: _Cache) -> np.ndarray:
+        padded = np.pad(hidden, ((0, 0), (0, 0), (0, 1), (0, 1)))
+        hidden = ops.conv3d(
+            padded,
+            self._weight(archive, f"{prefix}.resample.1.weight"),
+            self._weight(archive, f"{prefix}.resample.1.bias"),
+            stride=(1, 2, 2),
+            padding=(0, 0, 0),
+            out_size=(hidden.shape[1], hidden.shape[2] // 2, hidden.shape[3] // 2),
+        )
+        if not time:
+            return hidden
+        slot = cache.slot()
+        previous = cache.slots[slot]
+        if previous is None:
+            cache.slots[slot] = np.ascontiguousarray(hidden)
+            return hidden
+        cache.slots[slot] = np.ascontiguousarray(hidden[:, -1:])
+        joined = np.concatenate((previous[:, -1:], hidden), axis=1)
+        out_t = (joined.shape[1] - 3) // 2 + 1
+        return self._conv(
+            archive, joined, f"{prefix}.time_conv", causal=False, stride=(2, 1, 1), padding=(0, 0, 0), out_size=(out_t, hidden.shape[2], hidden.shape[3])
+        )
+
+    def _up(self, archive, hidden, prefix, *, time: bool, cache: _Cache) -> np.ndarray:
+        if time:
+            hidden = self._time_up(archive, hidden, prefix, cache)
+        _channels, frames, height, width = hidden.shape
+        spatial = np.repeat(np.repeat(hidden, 2, axis=2), 2, axis=3)
+        return ops.conv3d(
+            spatial,
+            self._weight(archive, f"{prefix}.resample.1.weight"),
+            self._weight(archive, f"{prefix}.resample.1.bias"),
+            stride=(1, 1, 1),
+            padding=(0, 1, 1),
+            out_size=(frames, height * 2, width * 2),
+        )
+
+    def _time_up(self, archive, hidden, prefix, cache: _Cache) -> np.ndarray:
+        slot = cache.slot()
+        previous = cache.slots[slot]
+        if previous is None:
+            cache.slots[slot] = "Rep"
+            return hidden
+        tail = hidden[:, -_CACHE_T:]
+        if tail.shape[1] < _CACHE_T and isinstance(previous, str):
+            tail = np.concatenate((np.zeros_like(tail), tail), axis=1)
+        elif tail.shape[1] < _CACHE_T and isinstance(previous, np.ndarray):
+            tail = np.concatenate((previous[:, -1:], tail), axis=1)
+        data = hidden
+        pad_t = 2
+        if isinstance(previous, np.ndarray):
+            data = np.concatenate((previous, hidden), axis=1)
+            pad_t -= int(previous.shape[1])
+        doubled = self._conv(
+            archive, data, f"{prefix}.time_conv", causal=True, padding=(pad_t, 0, 0),
+            out_size=(int(hidden.shape[1]), int(hidden.shape[2]), int(hidden.shape[3])),
+        )
+        cache.slots[slot] = np.ascontiguousarray(tail)
+        channels = int(doubled.shape[0]) // 2
+        left, right = doubled[:channels], doubled[channels:]
+        stacked = np.stack((left, right), axis=2)
+        return stacked.reshape(channels, hidden.shape[1] * 2, hidden.shape[2], hidden.shape[3])
+
+    def _attend(self, archive, hidden: np.ndarray, prefix: str) -> np.ndarray:
+        channels, frames, height, width = hidden.shape
+        tokens = height * width
+        gamma = self._weight(archive, f"{prefix}.norm.gamma")
+        qkv_w = self._weight(archive, f"{prefix}.to_qkv.weight").reshape(channels * 3, channels)
+        qkv_b = self._weight(archive, f"{prefix}.to_qkv.bias")
+        proj_w = self._weight(archive, f"{prefix}.proj.weight").reshape(channels, channels)
+        proj_b = self._weight(archive, f"{prefix}.proj.bias")
+        flats = [ops.channel_rms(hidden[:, frame], gamma).reshape(channels, -1).T for frame in range(frames)]
+        left = np.concatenate(flats, axis=0)
+        mixed = ops.linear_f16(left, qkv_w, qkv_b).reshape(frames, tokens, channels * 3)
+        query, key, value = np.split(mixed, 3, axis=2)
+        pieces = []
+        for frame in range(frames):
+            attended = ops.attend(
+                query[frame], key[frame], value[frame], heads=1, scale=float(channels**-0.5)
+            )
+            projected = ops.linear_f16(attended, proj_w, proj_b)
+            pieces.append(hidden[:, frame] + projected.T.reshape(channels, height, width))
+        return np.stack(pieces, axis=1)
+
+    def _weight(self, archive, name: str) -> np.ndarray:
+        found = self._weights.get(name)
+        if found is None:
+            found = np.ascontiguousarray(archive.tensor(name))
+            self._weights[name] = found
+        return ops.pin(found)
+
+    def _conv(self, archive, hidden, name, *, causal: bool, stride=(1, 1, 1), padding=None, out_size=None):
+        weight = self._weight(archive, f"{name}.weight")
+        bias = self._weight(archive, f"{name}.bias")
+        if weight.ndim == 5 and padding is None:
+            pad_t = int(weight.shape[2]) - 1 if causal else int(weight.shape[2]) // 2
+            padding = (pad_t, int(weight.shape[3]) // 2, int(weight.shape[4]) // 2)
+            if causal and out_size is None and stride == (1, 1, 1):
+                out_size = (hidden.shape[1], hidden.shape[2], hidden.shape[3])
+        if padding is None:
+            padding = (0, 0, 0)
+        return ops.conv3d(hidden, weight, bias, stride=stride, padding=padding, out_size=out_size)
+
+
+def _channel_rms_volume(hidden: np.ndarray, gamma: np.ndarray) -> np.ndarray:
+    pieces = [ops.channel_rms(hidden[:, frame], gamma) for frame in range(hidden.shape[1])]
+    return np.stack(pieces, axis=1)
+
+
+def _patch(frame: np.ndarray) -> np.ndarray:
+    height, width, _channels = frame.shape
+    image = frame.astype(np.float32).reshape(height // 2, 2, width // 2, 2, 3)
+    image = np.transpose(image, (4, 3, 1, 0, 2))
+    return image.reshape(12, height // 2, width // 2)[:, None, :, :]
+
+
+def _unpatch(folded: np.ndarray) -> np.ndarray:
+    _channels, frames, height, width = folded.shape
+    image = folded.reshape(3, 2, 2, frames, height, width)
+    image = np.transpose(image, (3, 4, 2, 5, 1, 0))
+    return image.reshape(frames, height * 2, width * 2, 3)
+
+
+def _avg_down(hidden: np.ndarray, out_channels: int, factor_t: int, factor_s: int) -> np.ndarray:
+    channels, frames, height, width = hidden.shape
+    pad_t = (factor_t - frames % factor_t) % factor_t
+    if pad_t:
+        hidden = np.pad(hidden, ((0, 0), (pad_t, 0), (0, 0), (0, 0)))
+        frames = int(hidden.shape[1])
+    grouped = hidden.reshape(channels, frames // factor_t, factor_t, height // factor_s, factor_s, width // factor_s, factor_s)
+    grouped = np.transpose(grouped, (0, 2, 4, 6, 1, 3, 5))
+    factor = factor_t * factor_s * factor_s
+    flat = grouped.reshape(channels * factor, frames // factor_t, height // factor_s, width // factor_s)
+    group = channels * factor // out_channels
+    shaped = flat.reshape(out_channels, group, flat.shape[1], flat.shape[2], flat.shape[3])
+    return shaped.mean(axis=1)
+
+
+def _dup_up(hidden: np.ndarray, out_channels: int, factor_t: int, factor_s: int, *, first: bool) -> np.ndarray:
+    in_channels = int(hidden.shape[0])
+    repeats = out_channels * factor_t * factor_s * factor_s // in_channels
+    repeated = np.repeat(hidden, repeats, axis=0)
+    frames, height, width = (int(v) for v in repeated.shape[1:])
+    viewed = repeated.reshape(out_channels, factor_t, factor_s, factor_s, frames, height, width)
+    viewed = np.transpose(viewed, (0, 4, 1, 5, 2, 6, 3))
+    expanded = viewed.reshape(out_channels, frames * factor_t, height * factor_s, width * factor_s)
+    if first:
+        return expanded[:, factor_t - 1 :]
+    return expanded
+
+
+class _Cache:
+    def __init__(self) -> None:
+        self.slots: list = []
+        self.index = 0
+
+    def rewind(self) -> None:
+        self.index = 0
+
+    def slot(self) -> int:
+        index = self.index
+        if index == len(self.slots):
+            self.slots.append(None)
+        self.index += 1
+        return index
+
+
+def _remember(cache: _Cache, slot: int, hidden: np.ndarray) -> object:
+    previous = cache.slots[slot]
+    tail = hidden[:, -_CACHE_T:]
+    if tail.shape[1] < _CACHE_T and isinstance(previous, np.ndarray):
+        tail = np.concatenate((previous[:, -1:], tail), axis=1)
+    cache.slots[slot] = np.ascontiguousarray(tail)
+    return previous

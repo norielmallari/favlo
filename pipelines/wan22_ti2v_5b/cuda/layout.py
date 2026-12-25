@@ -1,4 +1,4 @@
-"""Resident bytes for the 6 GiB int4 opening.
+"""Resident bytes for the 6 GiB int8 DiT opening.
 
 Counts are the published widths. A kernels dispatch is what accepts a plane.
 """
@@ -26,9 +26,9 @@ UMT5_VOCAB = 256384
 
 
 def dit_bytes() -> int:
-    """Int4 codes plus fp16 scales, biases, and vectors."""
+    """Int8 codes plus fp16 scales, biases, and vectors."""
     block_elements = 8 * DIM * DIM + 2 * FFN * DIM
-    codes = LAYERS * block_elements // 2
+    codes = LAYERS * block_elements
     rows = LAYERS * (8 * DIM + FFN + DIM)
     vectors = LAYERS * (6 * DIM + 2 * DIM + 4 * DIM) * 2
     stored_k = {
@@ -49,7 +49,7 @@ def dit_bytes() -> int:
         "time_proj": DIM * 6,
         "head": 192,
     }
-    linear_codes = sum(stored_n[name] * stored_k[name] // 2 for name in stored_n)
+    linear_codes = sum(stored_n[name] * stored_k[name] for name in stored_n)
     linear_rows = sum(stored_n.values())
     head_mod = 2 * DIM * 2
     return codes + rows * 4 + vectors + linear_codes + linear_rows * 4 + head_mod

@@ -5,9 +5,12 @@ This page is the as-built detail for the `wan22_ti2v_5b` package. [README.md](RE
 - Text-to-video and image-to-video on the Metal 4.1 GPU.
 - The weights are the 5B transformer from the [Wan-AI/Wan2.2-TI2V-5B](https://huggingface.co/Wan-AI/Wan2.2-TI2V-5B) card.
 - `wan22_ti2v_5b.portable` is the serve entry. `favlo --wan22_ti2v_5b` and `favlo serve` import it.
-- `metal41` is the Metal device. The entry's `open_runtime` opens that device.
-- The record is `~/.favlo/models/Wan2.2-TI2V-5B-int8`.
-- The umT5 encoder is the int8 pack named by `parts.umt5` on the registry row, `~/.favlo/models/google/umt5-xxl-int8`.
+- `metal41` is the Metal device. `cuda` is the Windows device. The entry's `open_runtime` opens that device.
+- The Metal record is `~/.favlo/models/Wan2.2-TI2V-5B-int8`. The CUDA record is that same folder name, packed as int8 with this package's CUDA layout.
+- CUDA opens the umT5 encoder, encodes the prompt, releases that encoder, then opens the DiT.
+- CUDA umT5 linears use a tiled float32 int4 GEMM.
+- CUDA self-attention and cross-attention form the score matrix with the fp16 GEMM, softmax on the device, and mix with a second GEMM. That GEMM is a 64-by-32 tile. A weight that is used again stays on the device until the encoder, the DiT, or the VAE releases that phase.
+- The umT5 encoder is the pack named by `parts.umt5` on the registry row. Metal reads `~/.favlo/models/google/umt5-xxl-int8`. CUDA reads `~/.favlo/models/google/umt5-xxl-int4`.
 - A clip reads that pack and does not open the BF16 encoder file.
 - When the pack contains `weights.bin` and `planes.json`, the text encoder reads that pair into one span. Otherwise it uses `np.load`.
 - The tokenizer is `tokenizer.json` inside that pack.
@@ -31,7 +34,7 @@ This page is the as-built detail for the `wan22_ti2v_5b` package. [README.md](RE
 
 The sampler uses four knots, 1000, 960, 888.888889, and 727.272727. Each knot is one forward. The update reads `x0 = x_t - sigma * v`. A remaining knot mixes that prediction with fresh noise, `x = (1 - sigma_next) * x0 + sigma_next * eps`. The last knot decodes `x0`.
 
-- Self-attention, cross-attention, and the feed-forward are symmetric int8, one float scale per output row.
+- Self-attention, cross-attention, and the feed-forward are symmetric int8, one float scale per output row. CUDA stores that same int8 plane.
 - `quantize` prints the relative RMS of each matrix.
 - The worst matrix was `blocks.11.ffn.2` at 0.014504 ([research/int8-weight-error.md](research/int8-weight-error.md)).
 - The feed-forward activation is tanh-GELU (tanh versus erf max abs 0.000473).
@@ -171,7 +174,7 @@ uv run favlo media --pipeline wan22_ti2v_5b --model Wan2.2-TI2V-5B-int8 --out pa
 
 ## Smoke
 
-`uv run favlo --wan22_ti2v_5b kernels` compiles and checks `matmul2d`.
+`uv run favlo --wan22_ti2v_5b kernels` compiles and checks `matmul2d` on Metal, and the CUDA step on Windows. CUDA `quantize --weights` packs the int8 DiT. CUDA `umt5 quantize` packs the int4 encoder.
 
 `uv run pytest tests/test_wan22_ti2v_5b.py -s` is the package check.
 
