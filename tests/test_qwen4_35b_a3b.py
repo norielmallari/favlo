@@ -1007,6 +1007,32 @@ def test_finished_record_with_a_different_budget_is_kept(tmp_path: Path) -> None
     assert (output / "resident.bin").read_bytes() == sentinel
 
 
+def test_vision_kernel_bind_calls_memory_bind(monkeypatch) -> None:
+    from qwen4_35b_a3b.portable import vision
+
+    bound: list[tuple[int, object, int]] = []
+
+    class Encoder:
+        def setComputePipelineState_(self, _state) -> None:
+            return None
+
+        def setBytes_length_atIndex_(self, _raw, _length, _index) -> None:
+            return None
+
+    class Lib:
+        pipelines = {"vision_residual": object()}
+
+    class Engine:
+        lib = Lib()
+
+    def fake_bind(_encoder, index, handle, offset=0) -> None:
+        bound.append((index, handle, offset))
+
+    monkeypatch.setattr("favlo.memory.bind", fake_bind)
+    vision._bind(Encoder(), [], Engine(), "vision_residual", ("left", ("right", 16)), ())
+    assert bound == [(0, "left", 0), (1, "right", 16)]
+
+
 def test_video_pairs_and_timestamps_follow_the_temporal_patch() -> None:
     from qwen4_35b_a3b.portable.vision import (
         expand_video_ids,

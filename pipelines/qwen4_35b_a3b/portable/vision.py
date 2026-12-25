@@ -40,11 +40,6 @@ def _weights():
     return weights
 
 
-def _bind(encoder, index, handle, offset: int = 0) -> None:
-    from favlo.memory import bind
-
-    bind(encoder, index, handle, offset)
-
 PATCH = 16
 TEMPORAL = 2
 MERGE = 2
@@ -519,12 +514,14 @@ def _groups(
 
 
 def _bind(encoder, held, engine, name: str, buffers, uniforms) -> None:
+    from favlo.memory import bind
+
     encoder.setComputePipelineState_(engine.lib.pipelines[name])
     for index, item in enumerate(buffers):
         if isinstance(item, tuple):
-            _bind(encoder, index, item[0], int(item[1]))
+            bind(encoder, index, item[0], int(item[1]))
         else:
-            _bind(encoder, index, item)
+            bind(encoder, index, item)
     for offset, value in enumerate(uniforms):
         if isinstance(value, float):
             raw = ctypes.c_float(value)
