@@ -1,8 +1,9 @@
-"""Shared media result. MCP and the media CLI both return this object.
+"""Shared media result. Dispatch and the media CLI return this object.
 
 The handler has already written the file and the sidecar. This module loads
 those and returns the metadata plus one absolute ``file://`` URI. It does
-not read the bytes into the result.
+not read the bytes into the result. MCP rewrites that pack so ``mediaUri``
+is the ``favlo://`` URI and ``fileUri`` keeps this ``file://`` path.
 """
 
 from __future__ import annotations

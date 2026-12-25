@@ -268,4 +268,4 @@ Measures the speech fundamental of a WAV and optional gap to a reference clip. U
 
 ### MCP media client
 
-Import `harness.mcp_media` (no `python -m` entry). Shared MCP client helpers (`start_task`, `task_view`, `read_link`, and related) used by media agent harnesses. `read_link` reads `mediaUri` from the tool text. A local tool name is published as `{pipeline}__{local}`. An omitted `model` picks the first published match. MCP does not list models; the pipeline is the model.
+Import `harness.mcp_media` (no `python -m` entry). Shared MCP client helpers (`start_task`, `task_view`, `read_link`, and related) used by media agent harnesses. `read_link` reads `fileUri` when it is present, otherwise `mediaUri`, from the tool text. A local tool name is published as `{pipeline}__{local}`. An omitted `model` picks the first published match. MCP does not list models; the pipeline is the model.

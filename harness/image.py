@@ -2,7 +2,7 @@
 
 ``--pipeline`` selects ``docs/<id>/smoke.json``. ``--tool`` is a local name
 that pipeline already publishes. The command calls that tool on ``POST /mcp``
-and reads the ``file://`` URI. An existing listener is reused. A closed port
+and reads the ``favlo://`` URI. An existing listener is reused. A closed port
 starts the daemon, and that process is stopped when the command exits. Exit 0
 means those bytes were read. The client does not score the picture.
 """

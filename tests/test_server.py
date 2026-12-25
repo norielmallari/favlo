@@ -2384,13 +2384,22 @@ def test_mcp_image_results_are_links_and_resources_read_the_file(tmp_path) -> No
 
     parsed = json.loads(blocks[0]["text"])
     assert parsed == [
-        {"metadata": {}, "mediaUri": image_path(tmp_path, "image_a").resolve().as_uri()},
-        {"metadata": {}, "mediaUri": image_path(tmp_path, "image_b").resolve().as_uri()},
+        {
+            "metadata": {},
+            "mediaUri": "favlo://images/image_a.png",
+            "fileUri": image_path(tmp_path, "image_a").resolve().as_uri(),
+        },
+        {
+            "metadata": {},
+            "mediaUri": "favlo://images/image_b.png",
+            "fileUri": image_path(tmp_path, "image_b").resolve().as_uri(),
+        },
     ]
     big_blocks = big_done["result"]["content"]
     assert len(big_blocks) == 1 and big_blocks[0]["type"] == "text"
     big_parsed = json.loads(big_blocks[0]["text"])
-    assert big_parsed["mediaUri"] == image_path(tmp_path, "image_big").resolve().as_uri()
+    assert big_parsed["mediaUri"] == "favlo://images/image_big.png"
+    assert big_parsed["fileUri"] == image_path(tmp_path, "image_big").resolve().as_uri()
     assert big_parsed["metadata"] == {}
     content = read["result"]["contents"][0]
     assert content["uri"] == "favlo://images/image_a.png"
@@ -2664,7 +2673,8 @@ def test_mcp_voice_writes_a_wav_and_the_link_reads_it(tmp_path) -> None:
     assert status == 200, called
     content = called["result"]["content"]
     parsed = json.loads(content[0]["text"])
-    assert parsed["mediaUri"].endswith("/voice_smoke.wav")
+    assert parsed["mediaUri"] == "favlo://voice/voice_smoke.wav"
+    assert parsed["fileUri"].endswith("/voice_smoke.wav")
     assert parsed["metadata"] == {}
     blob = read["result"]["contents"][0]
     assert blob["uri"] == "favlo://voice/voice_smoke.wav"

@@ -72,12 +72,22 @@ _IMAGE_EXT = frozenset({"png"})
 _VIDEO_EXT = frozenset({"mp4"})
 _STILL = (
     "image is an id starting with image_, "
-    '{"type": "image", "data": "<base64 png>"}, an absolute file:// URI, '
-    "or a filename in the kind folder. "
-    "A bare path and a favlo:// URI are refused."
+    '{"type": "image", "data": "<base64 png>"}, a favlo:// URI, '
+    "an absolute file:// URI, or a filename in the kind folder. "
+    "A bare path is refused."
 )
 # Only these keys are stills. A prompt with a slash (f/1.8) is not a path.
-_STILL_KEYS = frozenset({"image", "source", "target", "subject", "background"})
+_STILL_KEYS = frozenset(
+    {"image", "source", "target", "subject", "background", "last_image"}
+)
+# Path fields the pipeline opens. A favlo:// value becomes the stored file:// URI.
+_PATH_KEYS = frozenset({"video", "mask"})
+_STORE_HOMES = {
+    "images": "image_home",
+    "videos": "video_home",
+    "music": "music_home",
+    "voice": "voice_home",
+}
 _TYPES = {
     "string": str,
     "integer": int,
@@ -393,6 +403,16 @@ def _request_body(
         if key == "image" and isinstance(value, list):
             body[key] = _image_list(value, state)
             continue
+        if (
+            key in _PATH_KEYS
+            and isinstance(value, str)
+            and value.startswith("favlo://")
+        ):
+            try:
+                body[key] = _favlo_file_uri(value, state)
+            except (RuntimeError, ValueError, OSError) as exc:
+                raise ToolError(str(exc)) from exc
+            continue
         body[key] = _argument(value, state, still=key in _STILL_KEYS)
     named = body.get("model")
     try:
@@ -492,6 +512,8 @@ async def _already_cancelled(task_id: str) -> bool:
 
 
 def _still(image: Any, state: dict[str, Any]) -> str:
+    if isinstance(image, str) and image.startswith("favlo://"):
+        return _favlo_b64(image, state)
     if isinstance(image, str) and is_file_uri(image):
         loaded = materialize(image)
         if not isinstance(loaded, str) or not loaded:
@@ -505,7 +527,9 @@ def _still(image: Any, state: dict[str, Any]) -> str:
         if image.get("type") != "image":
             raise RuntimeError(_STILL)
         data = image.get("data")
-        if isinstance(data, str) and is_file_uri(data):
+        if isinstance(data, str) and data.startswith("favlo://"):
+            data = _favlo_b64(data, state)
+        elif isinstance(data, str) and is_file_uri(data):
             data = materialize(data)
         if not isinstance(data, str) or not data:
             raise RuntimeError(_STILL)
@@ -518,6 +542,70 @@ def _still(image: Any, state: dict[str, Any]) -> str:
             raise RuntimeError("stored image is missing")
         return base64.b64encode(raw).decode("ascii")
     return image
+
+
+def _favlo_b64(uri: str, state: dict[str, Any]) -> str:
+    """Base64 of one stored ``favlo://`` file."""
+    from favlo.media_input import stored_bytes
+
+    kind = _favlo_kind(uri)
+    raw = stored_bytes(uri, home=_store_home(state, kind))
+    return base64.b64encode(raw).decode("ascii")
+
+
+def _favlo_file_uri(uri: str, state: dict[str, Any]) -> str:
+    """The local ``file://`` URI of one stored ``favlo://`` file."""
+    path = _favlo_path(uri, state)
+    if path is None or not path.is_file():
+        from favlo.media_input import stored_bytes
+
+        stored_bytes(uri, home=_store_home(state, _favlo_kind(uri)))
+        path = _favlo_path(uri, state)
+    if path is None or not path.is_file():
+        message = "stored media is missing"
+        raise RuntimeError(message)
+    return file_uri(path)
+
+
+def _favlo_kind(uri: str) -> str:
+    from favlo.media_input import _parse_favlo
+
+    kind, _item_id, _ext = _parse_favlo(uri)
+    return kind
+
+
+def _favlo_path(uri: str, state: dict[str, Any]) -> Path | None:
+    from favlo.media_input import _parse_favlo
+    from favlo.videos import source_path
+
+    kind, item_id, ext = _parse_favlo(uri)
+    home = _store_home(state, kind)
+    if home is None:
+        from favlo.logs import favlo_home
+
+        home = favlo_home()
+    if kind == "images":
+        return image_path(home, item_id)
+    if kind == "videos":
+        path = video_path(home, item_id)
+        if path.is_file():
+            return path
+        avi = source_path(home, item_id)
+        return avi if avi.is_file() else path
+    folder = music_dir(home) if kind == "music" else voice_dir(home)
+    suffix = ext or "wav"
+    return folder / f"{item_id}.{suffix}"
+
+
+def _store_home(state: dict[str, Any], kind: str) -> Path | None:
+    home = _home(state, _STORE_HOMES[kind])
+    if home is not None:
+        return home
+    for key in _STORE_HOMES.values():
+        found = _home(state, key)
+        if found is not None:
+            return found
+    return None
 
 
 def _named_file(image: str, state: dict[str, Any]) -> str | None:
@@ -562,14 +650,62 @@ def _is_path(value: str) -> bool:
 
 
 def _media_tool_result(payload: dict[str, Any], state: dict[str, Any]) -> ToolResult:
-    """Text JSON of ``metadata`` and ``mediaUri``. No inline bytes."""
+    """Text JSON of ``metadata``, ``mediaUri``, and ``fileUri``. No inline bytes."""
     if payload.get("status") == "cancelled":
         return ToolResult([mcp_types.TextContent(type="text", text="cancelled")])
     from favlo.media_result import pack_media
 
-    packed = pack_media(payload, state)
+    packed = _mcp_packed(pack_media(payload, state))
     text = dumps_for_model(packed, drop_empty=False)
     return ToolResult([mcp_types.TextContent(type="text", text=text)])
+
+
+def _mcp_packed(
+    packed: dict[str, Any] | list[dict[str, Any]],
+) -> dict[str, Any] | list[dict[str, Any]]:
+    """MCP pack: ``mediaUri`` is ``favlo://``, ``fileUri`` is the local ``file://``."""
+    if isinstance(packed, list):
+        return [_mcp_row(row) for row in packed]
+    return _mcp_row(packed)
+
+
+def _mcp_row(row: dict[str, Any]) -> dict[str, Any]:
+    uri = row.get("mediaUri")
+    if not isinstance(uri, str):
+        return row
+    favlo = _favlo_from_file_uri(uri)
+    if favlo is None:
+        return row
+    return {
+        "metadata": row.get("metadata") or {},
+        "mediaUri": favlo,
+        "fileUri": uri,
+    }
+
+
+def _favlo_from_file_uri(uri: str) -> str | None:
+    """The ``favlo://`` URI for one stored ``file://`` path."""
+    from urllib.parse import unquote, urlsplit
+    from urllib.request import url2pathname
+
+    if not uri.startswith("file://"):
+        return None
+    path = Path(url2pathname(unquote(urlsplit(uri).path)))
+    folder = path.parent.name
+    stem = path.stem
+    suffix = path.suffix.lower()
+    if not stem or "." in stem:
+        return None
+    if folder == "images" and suffix == ".png":
+        return f"favlo://images/{path.name}"
+    if folder == "videos" and suffix in {".mp4", ".avi"}:
+        return f"favlo://videos/{stem}.mp4"
+    if folder == "audio" and suffix in {".wav", ".mp3", ".flac"}:
+        if stem.startswith("music_"):
+            return f"favlo://music/{path.name}"
+        if stem.startswith("voice_"):
+            return f"favlo://voice/{path.name}"
+    return None
 
 
 def _load_local(value: Any) -> Any:

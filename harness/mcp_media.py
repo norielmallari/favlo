@@ -149,15 +149,17 @@ def _media_bytes(port: int, text: str) -> bytes | None:
     for row in rows:
         if not isinstance(row, dict):
             continue
+        file_uri = row.get("fileUri")
         uri = row.get("mediaUri")
-        if not isinstance(uri, str) or not uri:
+        local = file_uri if isinstance(file_uri, str) and file_uri.startswith("file://") else uri
+        if not isinstance(local, str) or not local:
             continue
-        if uri.startswith("file://"):
+        if local.startswith("file://"):
             from favlo.local_uri import read_file_uri
 
-            return read_file_uri(uri)
-        if uri.startswith("favlo://"):
-            return read_uri(port, uri)
+            return read_file_uri(local)
+        if local.startswith("favlo://"):
+            return read_uri(port, local)
     return None
 
 

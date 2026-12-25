@@ -307,11 +307,18 @@ def _media_from_text(text: str) -> tuple[bytes | None, str | None]:
     for row in rows:
         if not isinstance(row, dict):
             continue
-        uri = row.get("mediaUri")
-        if isinstance(uri, str) and uri.startswith("file://"):
+        file_uri = row.get("fileUri")
+        media_uri = row.get("mediaUri")
+        local = file_uri if isinstance(file_uri, str) else media_uri
+        if isinstance(local, str) and local.startswith("file://"):
             from favlo.local_uri import read_file_uri
 
-            return read_file_uri(uri), stored_chat_uri(uri)
+            chat = (
+                media_uri
+                if isinstance(media_uri, str) and media_uri.startswith("favlo://")
+                else stored_chat_uri(local)
+            )
+            return read_file_uri(local), chat
     return None, None
 
 

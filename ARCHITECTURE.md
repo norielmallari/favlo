@@ -39,6 +39,8 @@ Shared code is `src/favlo/`.
 
 `POST /mcp` is the FastMCP media queue.
 
+- An MCP still field accepts a stored `favlo://` URI and an absolute `file://` URI. An MCP generate result sets `mediaUri` to that `favlo://` URI and `fileUri` to the `file://` path. `POST /v1/dispatch` and `favlo media` keep `mediaUri` as `file://`.
+
 - The pipeline manager admits requests through the queues in `schedule.py` — embeddings, then chats that have not started, then interactive media, then bulk — and those ranks are the admission fields on `LanguagePipeline`, `EmbeddingsPipeline`, `MediaPipeline`, and `BulkMediaPipeline`.
 - A chat or an embedding preempts interactive media and bulk, an interactive media waiter preempts bulk, and `preempt` stays set until the higher deque that armed it is empty.
 - A chat whose client leaves before the model is opened does not open a runtime, and a chat that leaves without a reply is not reported as a pipeline failure.
