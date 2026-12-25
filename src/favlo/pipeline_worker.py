@@ -35,10 +35,13 @@ _KINDS = {
 }
 _RUNTIME: list[Any] = []
 _CHILD_PIDS: set[int] = set()
+_CHILDREN: set[Any] = set()
 
 
 def forward_signal(signum: int) -> None:
     """Deliver ``signum`` to every pipeline process this daemon started."""
+    for child in tuple(_CHILDREN):
+        child.expect_exit()
     for pid in tuple(_CHILD_PIDS):
         try:
             os.kill(pid, signum)
@@ -123,6 +126,7 @@ class PipelineChild:
         self._messages: queue.Queue[dict[str, Any]] = queue.Queue()
         self._write_lock = threading.Lock()
         self._shut = False
+        self._expect_exit = False
         self._forgotten = False
         self._released = threading.Event()
         self._busy = False
@@ -244,6 +248,11 @@ class PipelineChild:
     def halt(self) -> None:
         self._signal("halt")
 
+    def expect_exit(self) -> None:
+        """The daemon is stopping this process. The reaper does not treat that as a crash."""
+        with self._write_lock:
+            self._expect_exit = True
+
     def close(self) -> None:
         """Ask the process to exit, then drop its owners once the ledger is clear."""
         from favlo.memory import reclaimable_bytes
@@ -315,6 +324,7 @@ class PipelineChild:
                 start_new_session=True,
             )
         _CHILD_PIDS.add(proc.pid)
+        _CHILDREN.add(self)
         os.close(read_fd)
         os.close(budget_read)
         self._proc = proc
@@ -432,8 +442,9 @@ class PipelineChild:
             return
         proc.wait()
         _CHILD_PIDS.discard(proc.pid)
+        _CHILDREN.discard(self)
         with self._write_lock:
-            crashed = not self._shut
+            crashed = not self._shut and not self._expect_exit
             self._shut = True
         self._forget()
         if crashed:

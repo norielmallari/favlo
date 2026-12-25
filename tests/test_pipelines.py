@@ -200,6 +200,48 @@ def test_reload_drops_waiting_queues(monkeypatch) -> None:
         pipelines.close(_state(), SimpleNamespace())
 
 
+def test_close_releases_the_folder_once_when_retire_reports_a_crash(monkeypatch) -> None:
+    lines: list[str] = []
+    monkeypatch.setattr("favlo.listener._log", lines.append)
+
+    class _Child:
+        def __init__(self) -> None:
+            self.on_crash = None
+            self.halts = 0
+            self.closes = 0
+
+        def halt(self) -> None:
+            self.halts += 1
+
+        def close(self) -> None:
+            self.closes += 1
+            hook = self.on_crash
+            if callable(hook):
+                hook()
+
+    child = _Child()
+    state = _state()
+    args = SimpleNamespace()
+
+    def _crashed() -> None:
+        from favlo.pipelines import drop_runtime
+
+        if state.get("runtime") is child:
+            drop_runtime(state, args)
+
+    child.on_crash = _crashed
+    state["runtime"] = child
+    state["record"] = "example-model"
+    pipelines.add(child, ())
+    try:
+        assert pipelines.close(state, args) == "example-model"
+        assert lines == ["released example-model"]
+        assert child.closes == 1
+        assert state["runtime"] is None
+    finally:
+        pipelines.close(_state(), SimpleNamespace())
+
+
 def test_reload_drops_a_paused_hold(monkeypatch) -> None:
     monkeypatch.setattr("favlo.cli.drop_pipeline_modules", lambda root=None: 0)
     state = _state()

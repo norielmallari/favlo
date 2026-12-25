@@ -118,11 +118,6 @@ class Pipelines:
         cancel_resident_ttl(state)
         state.pop("embed_cache", None)
         resident_owners = _owners(state.get("memory_owners"))
-        for runtime in runtimes:
-            owners = self._owners.get(id(runtime), ())
-            if runtime is current and not owners:
-                owners = resident_owners
-            self.retire(runtime, owners)
         state["runtime"] = None
         state["record"] = None
         state["pipeline"] = None
@@ -132,6 +127,11 @@ class Pipelines:
         if shutdown is not None:
             shutdown.runtime = None
         _clear_stamp(args)
+        for runtime in runtimes:
+            owners = self._owners.get(id(runtime), ())
+            if runtime is current and not owners:
+                owners = resident_owners
+            self.retire(runtime, owners)
         if drop_modules:
             for key in _HOLDS:
                 value = state.pop(key, None)

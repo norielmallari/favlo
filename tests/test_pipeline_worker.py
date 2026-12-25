@@ -265,3 +265,42 @@ def test_the_watcher_signals_preempt_while_it_stays_set() -> None:
         if line
     ]
     assert names.count("preempt") >= 2
+
+
+def test_a_daemon_stop_is_not_a_pipeline_crash(monkeypatch) -> None:
+    seen: list[str] = []
+    child = PipelineChild(SimpleNamespace(), None)
+    child._proc = SimpleNamespace(wait=lambda: 0, pid=7)
+    child.on_crash = lambda: seen.append("crash")
+    monkeypatch.setattr(child, "_forget", lambda: None)
+    child.expect_exit()
+    child._reap()
+    assert seen == []
+    assert child._shut is True
+
+
+def test_an_unexpected_exit_still_reports_a_crash(monkeypatch) -> None:
+    seen: list[str] = []
+    child = PipelineChild(SimpleNamespace(), None)
+    child._proc = SimpleNamespace(wait=lambda: 1, pid=8)
+    child.on_crash = lambda: seen.append("crash")
+    monkeypatch.setattr(child, "_forget", lambda: None)
+    child._reap()
+    assert seen == ["crash"]
+
+
+def test_forward_signal_marks_the_child_before_the_process_exits(monkeypatch) -> None:
+    from favlo.pipeline_worker import _CHILDREN, _CHILD_PIDS, forward_signal
+
+    child = PipelineChild(SimpleNamespace(), None)
+    sent: list[tuple[int, int]] = []
+    monkeypatch.setattr("favlo.pipeline_worker.os.kill", lambda pid, sig: sent.append((pid, sig)))
+    _CHILDREN.add(child)
+    _CHILD_PIDS.add(4242)
+    try:
+        forward_signal(15)
+        assert child._expect_exit is True
+        assert sent == [(4242, 15)]
+    finally:
+        _CHILDREN.discard(child)
+        _CHILD_PIDS.discard(4242)
