@@ -72,6 +72,7 @@ class Qwen35Runtime:
         self.kv_cache = kv_cache
         self._owner = owner or f"{STEM}:{id(self)}"
         self._mtp = bool(mtp)
+        self._mtp_ready = False
         self._stop: Callable[[], bool] | None = None
         self._halted = False
         self._request_id: int | None = None
