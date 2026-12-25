@@ -101,6 +101,7 @@ The public tree under `docs/` is **as-built** detail. The process and the write 
 | [qwen35_4b/research/needle-page.md](qwen35_4b/research/needle-page.md) | Qwen3.5-4B page needle on fp8 keys and values |
 | [qwen35_4b/research/coding-agent.md](qwen35_4b/research/coding-agent.md) | Qwen3.5-4B vision coding agent on fp8 keys and values |
 | [qwen35_4b/research/coding-vision-cuda.md](qwen35_4b/research/coding-vision-cuda.md) | Qwen3.5-4B vision coding agent on int8 keys and values |
+| [qwen35_4b/research/coding-video-cuda.md](qwen35_4b/research/coding-video-cuda.md) | Qwen3.5-4B video coding agent on mixed caption weights |
 | [qwen35_4b/research/coding-agent-mtp.md](qwen35_4b/research/coding-agent-mtp.md) | Qwen3.5-4B vision coding agent with MTP on |
 | [qwen35_4b/research/coding-text.md](qwen35_4b/research/coding-text.md) | Qwen3.5-4B text coding agent on fp8 keys and values |
 | [qwen35_4b/research/synthetic-prompt.md](qwen35_4b/research/synthetic-prompt.md) | Qwen3.5-4B cold 512, 1024, 4096, and 10000-token prompts |

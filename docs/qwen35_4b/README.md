@@ -9,7 +9,7 @@ Summary for the `qwen35_4b` language pipeline. Kernels, the packed record, the f
 - The official checkpoint is [Qwen/Qwen3.5-4B](https://huggingface.co/Qwen/Qwen3.5-4B).
 - Those weights are under the Apache License, Version 2.0.
 - Registration sets `default_variant` to `thinking` and `kv_cache` to `fp8_e4m3` unless the request overrides them.
-- The packed record on Apple Silicon is `~/.favlo/models/Qwen3.5-4B-fp8`. On Windows the registered record is `~/.favlo/models/Qwen3.5-4B-int8`.
+- The packed record on Apple Silicon is `~/.favlo/models/Qwen3.5-4B-fp8`. On Windows the uniform record is `~/.favlo/models/Qwen3.5-4B-int8`. `quantize --plane caption` writes `~/.favlo/models/Qwen3.5-4B-caption`.
 - The served context window is 262144 tokens.
 
 After changing an open-time registry field, unload the resident model:
@@ -133,7 +133,7 @@ curl http://127.0.0.1:8129/v1/responses \
 - The server does not check an API key.
 - A client that requires one can send any placeholder, such as `favlo`.
 
-A user message can include a still image. The template does not accept an audio part. The served window stops at 262144 tokens.
+A user message can include a still image or a video. The template does not accept an audio part. The served window stops at 262144 tokens. A Windows caption pack serves 32768 tokens.
 
 ### Package checks
 
@@ -159,6 +159,7 @@ uv run favlo --qwen35_4b complete
 - [research/needle-page.md](research/needle-page.md) — page-mode needle
 - [research/coding-agent.md](research/coding-agent.md) — vision coding agent
 - [research/coding-vision-cuda.md](research/coding-vision-cuda.md) — vision coding agent on int8 keys and values
+- [research/coding-video-cuda.md](research/coding-video-cuda.md) — video coding agent on mixed caption weights
 - [research/coding-agent-mtp.md](research/coding-agent-mtp.md) — coding agent with MTP
 - [research/coding-text.md](research/coding-text.md) — text coding agent
 - [research/synthetic-prompt.md](research/synthetic-prompt.md) — cold 512, 1024, 4096, and 10000-token prompts on fp8 weights and `fp8_e4m3` keys and values

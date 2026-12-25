@@ -12,7 +12,7 @@ from dataclasses import dataclass
 STEM = "qwen35_4b"
 REPO = "Qwen/Qwen3.5-4B"
 CHECKOUT = "Qwen3.5-4B-bf16"
-FOLDER = {"int8": "Qwen3.5-4B-int8", "int4": "Qwen3.5-4B-int4"}
+FOLDER = {"int8": "Qwen3.5-4B-int8", "int4": "Qwen3.5-4B-int4", "caption": "Qwen3.5-4B-caption"}
 
 HIDDEN = 2560
 LAYERS = 32
@@ -47,6 +47,9 @@ TEMPORAL_PATCH = 2
 PATCH_DIM = VISION_CHANNELS * TEMPORAL_PATCH * PATCH * PATCH
 MERGER_DIM = VISION_HIDDEN * SPATIAL_MERGE * SPATIAL_MERGE
 IMAGE_TOKEN = 248_056
+VIDEO_TOKEN = 248_057
+VISION_START = 248_053
+VISION_END = 248_054
 
 FULL_LAYERS = tuple(range(3, LAYERS, 4))
 FULL_SET = frozenset(FULL_LAYERS)
@@ -55,6 +58,7 @@ GDN_STATE_BYTES = GDN_LAYERS * 32 * 128 * 128 * 4
 CONV_BYTES = GDN_LAYERS * 8192 * 3 * 4
 CONTEXT_4GB = 65_536
 CONTEXT_CAP = 131_072
+CAPTION_CONTEXT = 32_768
 VISION_OUT = HIDDEN
 
 
@@ -136,7 +140,7 @@ def _vision_fp16() -> int:
 
 
 def gemm_bytes(plane: str, shapes: list[tuple[int, ...]]) -> int:
-    """int8 or int4 codes plus one fp32 scale per output row."""
+    """int8 or int4 codes plus one fp32 scale per output row. Half is two bytes."""
     total = 0
     for shape in shapes:
         elements = _count(shape)
@@ -145,10 +149,22 @@ def gemm_bytes(plane: str, shapes: list[tuple[int, ...]]) -> int:
             total += elements + rows * 4
         elif plane == "int4":
             total += elements // 2 + rows * 4
+        elif plane == "half":
+            total += elements * 2
         else:
-            message = f"weight plane {plane} is not int8 or int4"
+            message = f"weight plane {plane} is not int8, int4, or half"
             raise ValueError(message)
     return total
+
+
+def caption_half(logical: str) -> bool:
+    """Vision matrices, full-attention projections, and the tied embedding."""
+    if logical == "embedding" or logical.startswith("visual."):
+        return True
+    if logical in {"q", "k", "v", "o"}:
+        return True
+    parts = logical.split(".")
+    return len(parts) == 3 and parts[0] == "layer" and parts[2] in {"q", "k", "v", "o"}
 
 
 def workspace_bytes(plane: str) -> int:
@@ -187,10 +203,21 @@ def workspace_bytes(plane: str) -> int:
 
 
 def weight_bytes(plane: str, *, vision: bool) -> int:
+    if plane == "caption":
+        return _caption_weight_bytes(vision=vision)
     shapes = [shape for _name, shape in _language()]
     total = gemm_bytes(plane, shapes) + _fp16_bytes()
     if vision:
         total += gemm_bytes(plane, _vision_gemm()) + _vision_fp16()
+    return total
+
+
+def _caption_weight_bytes(*, vision: bool) -> int:
+    total = _fp16_bytes()
+    for name, shape in _language():
+        total += gemm_bytes("half" if caption_half(name) else "int8", [shape])
+    if vision:
+        total += gemm_bytes("half", _vision_gemm()) + _vision_fp16()
     return total
 
 
@@ -216,7 +243,12 @@ def cache_tokens(budget: int, plane: str, *, vision: bool) -> int:
     fixed = opening_bytes(plane, 0, vision=vision)
     if budget <= fixed:
         return 0
-    cap = CONTEXT_4GB if plane == "int4" else CONTEXT_CAP
+    if plane == "int4":
+        cap = CONTEXT_4GB
+    elif plane == "caption":
+        cap = CAPTION_CONTEXT
+    else:
+        cap = CONTEXT_CAP
     return int(min((budget - fixed) // KV_TOKEN_BYTES, cap))
 
 

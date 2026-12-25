@@ -109,12 +109,13 @@ class Qwen35Runtime:
             message = f"missing packed record at {self.root}"
             raise FileNotFoundError(message)
         body = json.loads(manifest.read_text(encoding="utf-8"))
-        if body.get("complete") is not True or body.get("weight") != "int8":
-            message = f"qwen35_4b cuda serves the int8 record, not {body.get('weight')}"
+        weight = body.get("weight")
+        if body.get("complete") is not True or weight not in {"int8", "mixed"}:
+            message = f"qwen35_4b cuda serves the int8 or mixed record, not {weight}"
             raise RuntimeError(message)
         self._tensors = body["tensors"]
         packed = int(body.get("context") or _MIN_CTX)
-        context = _served_context(packed, bool(body.get("vision")))
+        context = _served_context(packed, bool(body.get("vision")), str(weight))
         size = weights.stat().st_size
         detail = getattr(console, "load_detail", "") or self.root.name
         row = progress.begin_load(console, size, detail)
@@ -466,13 +467,7 @@ class Qwen35Runtime:
             raise RuntimeError(message)
         for index, token in enumerate(tokens):
             self._check()
-            self.engine.embed(
-                self._weight("embedding"),
-                self._scale("embedding"),
-                int(token),
-                self._slot(self.hidden, index, HIDDEN),
-                HIDDEN,
-            )
+            self._embed(int(token), self._slot(self.hidden, index, HIDDEN))
         rows = self._vision_rows
         index = self._vision_index
         if rows and index:
@@ -489,14 +484,7 @@ class Qwen35Runtime:
                 1.0,
                 1,
             )
-            self.engine.gemv(
-                self._weight("embedding"),
-                self._scale("embedding"),
-                self.normed,
-                self.logits,
-                VOCAB,
-                HIDDEN,
-            )
+            self._head(self.normed, self.logits)
         self.pos += count
 
     def _graph_slot(self, count: int) -> int:
@@ -600,22 +588,13 @@ class Qwen35Runtime:
         self.pos += 1
 
     def _decode_launches(self) -> None:
-        self.engine.embed(
-            self._weight("embedding"), self._scale("embedding"), -1, self.hidden, HIDDEN
-        )
+        self._embed(-1, self.hidden)
         for layer in range(LAYERS):
             self._layer(layer, 1)
         self.engine.rmsnorm(
             self.hidden, self._weight("final_norm"), self.normed, HIDDEN, RMS_EPS, 1.0
         )
-        self.engine.gemv(
-            self._weight("embedding"),
-            self._scale("embedding"),
-            self.normed,
-            self.logits,
-            VOCAB,
-            HIDDEN,
-        )
+        self._head(self.normed, self.logits)
 
     def _layer(self, layer: int, count: int) -> None:
         self.engine.rmsnorm(
@@ -777,10 +756,33 @@ class Qwen35Runtime:
         self.engine.silu_mul(self.gate, self.up, self.ff, INTERMEDIATE, count)
         self._project(self.ff, f"layer.{layer}.down", self.delta, HIDDEN, INTERMEDIATE, count)
 
+    def _kind(self, name: str) -> str:
+        return str(self._tensors[name].get("kind") or "int8")
+
+    def _embed(self, token: int, destination: int) -> None:
+        table = self._weight("embedding")
+        if self._kind("embedding") == "half":
+            self.engine.embed_half(table, token, destination, HIDDEN)
+            return
+        self.engine.embed(table, self._scale("embedding"), token, destination, HIDDEN)
+
+    def _head(self, source: int, destination: int) -> None:
+        table = self._weight("embedding")
+        if self._kind("embedding") == "half":
+            self.engine.gemv_half(table, source, destination, VOCAB, HIDDEN)
+            return
+        self.engine.gemv(table, self._scale("embedding"), source, destination, VOCAB, HIDDEN)
+
     def _project(
         self, source: int, name: str, destination: int, rows: int, inner: int, count: int
     ) -> None:
         weight = self._weight(name)
+        if self._kind(name) == "half":
+            if count == 1:
+                self.engine.gemv_half(weight, source, destination, rows, inner)
+                return
+            self.engine.gemm_half(weight, source, destination, rows, inner, count)
+            return
         scale = self._scale(name)
         if count == 1:
             self.engine.gemv(weight, scale, source, destination, rows, inner)
@@ -800,9 +802,9 @@ class Qwen35Runtime:
         count: int,
     ) -> None:
         """Project one activation into two tensors. Decode stays two separate products."""
-        if count == 1:
-            self._project(source, first, destination_first, rows_first, inner, 1)
-            self._project(source, second, destination_second, rows_second, inner, 1)
+        if count == 1 or self._kind(first) == "half" or self._kind(second) == "half":
+            self._project(source, first, destination_first, rows_first, inner, count)
+            self._project(source, second, destination_second, rows_second, inner, count)
             return
         self.engine.gemm_pair(
             self._weight(first),
@@ -1032,15 +1034,18 @@ class Qwen35Runtime:
             raise RequestClosed()
 
 
-def _served_context(packed: int, vision: bool) -> int:
+def _served_context(packed: int, vision: bool, weight: str = "int8") -> int:
     """Cache length for the registry device budget. The packed length is the fallback."""
     from favlo.host import device_budget
     from qwen35_4b.cuda.layout import cache_tokens
 
     budget = device_budget()
+    plane = "caption" if weight == "mixed" else "int8"
     if budget is None:
         return max(_MIN_CTX, packed)
-    tokens = cache_tokens(budget, "int8", vision=vision)
+    tokens = cache_tokens(budget, plane, vision=vision)
+    if weight == "mixed":
+        tokens = min(tokens, packed)
     return max(_MIN_CTX, tokens)
 
 

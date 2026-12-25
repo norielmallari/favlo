@@ -466,6 +466,70 @@ __global__ void gemv_i8(
     }
 }
 
+__global__ void gemv_f16(const __half* weight, const float* source, float* destination, int rows, int inner) {
+    int row = blockIdx.x;
+    if (row >= rows) {
+        return;
+    }
+    float acc = 0.0f;
+    const __half* line = weight + static_cast<long long>(row) * inner;
+    for (int i = threadIdx.x; i < inner; i += blockDim.x) {
+        acc += __half2float(line[i]) * source[i];
+    }
+    acc = warp_sum(acc);
+    __shared__ float partial[8];
+    int warp = threadIdx.x >> 5;
+    int lane = threadIdx.x & 31;
+    if (lane == 0) {
+        partial[warp] = acc;
+    }
+    __syncthreads();
+    if (threadIdx.x == 0) {
+        float total = 0.0f;
+        int warps = blockDim.x >> 5;
+        for (int i = 0; i < warps; ++i) {
+            total += partial[i];
+        }
+        destination[row] = total;
+    }
+}
+
+__global__ void gemm_f16(
+    const __half* weight, const float* source, float* destination, int rows, int inner, int tokens) {
+    int row = blockIdx.y * blockDim.y + threadIdx.y;
+    int tok = blockIdx.x * blockDim.x + threadIdx.x;
+    if (row >= rows || tok >= tokens) {
+        return;
+    }
+    float acc = 0.0f;
+    const __half* line = weight + static_cast<long long>(row) * inner;
+    const float* act = source + static_cast<long long>(tok) * inner;
+    for (int i = 0; i < inner; ++i) {
+        acc += __half2float(line[i]) * act[i];
+    }
+    destination[static_cast<long long>(tok) * rows + row] = acc;
+}
+
+__global__ void embed_row_f16(const __half* table, int token, float* destination, int inner) {
+    if (token < 0) {
+        token = step_at(0);
+    }
+    const __half* row = table + static_cast<long long>(token) * inner;
+    int index = blockIdx.x * blockDim.x + threadIdx.x;
+    int stride = blockDim.x * gridDim.x;
+    for (int i = index; i < inner; i += stride) {
+        destination[i] = __half2float(row[i]);
+    }
+}
+
+__global__ void half_to_float(const __half* source, float* destination, int count) {
+    int index = blockIdx.x * blockDim.x + threadIdx.x;
+    int stride = blockDim.x * gridDim.x;
+    for (int i = index; i < count; i += stride) {
+        destination[i] = __half2float(source[i]);
+    }
+}
+
 __global__ void embed_row(const int8_t* table, const float* scale, int token, float* destination, int inner) {
     if (token < 0) {
         token = step_at(0);
@@ -2118,6 +2182,41 @@ API int engine_gemm_pair(
 
 API int engine_embed(const void* table, const float* scale, int token, float* destination, int inner) {
     embed_row<<<8, 256, 0, g_stream>>>(static_cast<const int8_t*>(table), scale, token, destination, inner);
+    return check(cudaGetLastError());
+}
+
+API int engine_gemv_half(const void* weight, const float* source, float* destination, int rows, int inner) {
+    if (rows < 1 || inner < 1) {
+        return 1;
+    }
+    gemv_f16<<<rows, 256, 0, g_stream>>>(
+        static_cast<const __half*>(weight), source, destination, rows, inner);
+    return check(cudaGetLastError());
+}
+
+API int engine_gemm_half(
+    const void* weight, const float* source, float* destination, int rows, int inner, int tokens) {
+    if (rows < 1 || inner < 1 || tokens < 1) {
+        return 1;
+    }
+    dim3 block(16, 16);
+    dim3 grid((tokens + 15) / 16, (rows + 15) / 16);
+    gemm_f16<<<grid, block, 0, g_stream>>>(
+        static_cast<const __half*>(weight), source, destination, rows, inner, tokens);
+    return check(cudaGetLastError());
+}
+
+API int engine_embed_half(const void* table, int token, float* destination, int inner) {
+    embed_row_f16<<<8, 256, 0, g_stream>>>(static_cast<const __half*>(table), token, destination, inner);
+    return check(cudaGetLastError());
+}
+
+API int engine_half_to_float(const void* source, float* destination, int count) {
+    if (count < 1) {
+        return 1;
+    }
+    half_to_float<<<(count + 255) / 256, 256, 0, g_stream>>>(
+        static_cast<const __half*>(source), destination, count);
     return check(cudaGetLastError());
 }
 

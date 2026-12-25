@@ -10,10 +10,12 @@ import numpy as np
 from favlo.still import decode_still
 from qwen35_4b.cuda.vision import (
     expand_image_tokens,
+    expand_media_tokens,
     merged_grid,
     pack_image,
     rope_positions,
     smart_size,
+    video_size,
 )
 
 
@@ -25,6 +27,14 @@ def test_smart_size_and_pack() -> None:
     assert (grid_h, grid_w) == (4, 4)
     assert packed.shape == (16, 1536)
     assert merged_grid(image, min_pixels=32 * 32, max_pixels=64 * 64) == (2, 2)
+
+
+def test_video_size_and_media_pads() -> None:
+    height, width = video_size(4, 64, 64)
+    assert height % 32 == 0 and width % 32 == 0
+    expanded, spans = expand_media_tokens([1, 248_057, 2], [4], [248_057])
+    assert spans == [1]
+    assert expanded == [1, 248_057, 248_057, 248_057, 248_057, 2]
 
 
 def test_image_pads_move_the_rope_cut() -> None:

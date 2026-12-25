@@ -104,6 +104,14 @@ def _bind(lib: ctypes.CDLL) -> None:
     ]
     lib.engine_embed.restype = integer
     lib.engine_embed.argtypes = [void, void, integer, void, integer]
+    lib.engine_gemv_half.restype = integer
+    lib.engine_gemv_half.argtypes = [void, void, void, integer, integer]
+    lib.engine_gemm_half.restype = integer
+    lib.engine_gemm_half.argtypes = [void, void, void, integer, integer, integer]
+    lib.engine_embed_half.restype = integer
+    lib.engine_embed_half.argtypes = [void, integer, void, integer]
+    lib.engine_half_to_float.restype = integer
+    lib.engine_half_to_float.argtypes = [void, void, integer]
     lib.engine_rmsnorm.restype = integer
     lib.engine_rmsnorm.argtypes = [void, void, void, integer, number, number, integer]
     lib.engine_add.restype = integer
@@ -347,6 +355,26 @@ class Engine:
 
     def embed(self, table: int, scale: int, token: int, destination: int, inner: int) -> None:
         self._check("engine_embed", self.lib.engine_embed(table, scale, token, destination, inner))
+
+    def gemv_half(self, weight: int, source: int, destination: int, rows: int, inner: int) -> None:
+        self._check(
+            "engine_gemv_half",
+            self.lib.engine_gemv_half(weight, source, destination, rows, inner),
+        )
+
+    def gemm_half(
+        self, weight: int, source: int, destination: int, rows: int, inner: int, tokens: int
+    ) -> None:
+        self._check(
+            "engine_gemm_half",
+            self.lib.engine_gemm_half(weight, source, destination, rows, inner, tokens),
+        )
+
+    def embed_half(self, table: int, token: int, destination: int, inner: int) -> None:
+        self._check("engine_embed_half", self.lib.engine_embed_half(table, token, destination, inner))
+
+    def half_to_float(self, source: int, destination: int, count: int) -> None:
+        self._check("engine_half_to_float", self.lib.engine_half_to_float(source, destination, count))
 
     def rmsnorm(
         self,

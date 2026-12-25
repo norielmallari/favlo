@@ -1,18 +1,18 @@
-"""Vision tower for one still image.
+"""Vision tower for a still image or a sampled video clip.
 
-Matrices are int8 with one fp32 scale per row. LayerNorm weights, LayerNorm
-biases, and the other biases stay half. The patch embed is the flattened
-Conv3d. Position rows are a bilinear sample of the 48 by 48 table, then
-reordered into 2 by 2 merge blocks. Each block is LayerNorm, full attention,
-and a tanh GELU MLP. The merger LayerNorms each patch, concatenates the
-block, and applies erf GELU.
+Matrices follow the packed tensor plane: int8 with one fp32 scale per row, or
+half. LayerNorm weights, LayerNorm biases, and the other biases stay half.
+The patch embed is the flattened Conv3d. Position rows are a bilinear sample
+of the 48 by 48 table, then reordered into 2 by 2 merge blocks. Each block is
+LayerNorm, full attention, and a tanh GELU MLP. The merger LayerNorms each
+patch, concatenates the block, and applies erf GELU.
 
-The prompt expands each still to its merged grid before the prefix check.
-Prefill overwrites only the image-pad rows past that hit and rotates with the
-three-axis table. A span already in the loaded prefix logs ``vision cached``.
-A span past the hit reads ``~/.favlo/vision-cache/qwen35_4b/`` and logs
-``vision cache``, or runs the tower and logs ``vision patches`` and
-``vision merged``. Video is rejected.
+The prompt expands each still or video pad to its merged grid before the
+prefix check. Prefill overwrites only the pad rows past that hit and rotates
+with the three-axis table. A span already in the loaded prefix logs
+``vision cached``. A span past the hit reads ``~/.favlo/vision-cache/qwen35_4b/``
+and logs ``vision cache``, or runs the tower and logs ``vision patches`` and
+``vision merged``.
 """
 
 from __future__ import annotations
@@ -20,7 +20,12 @@ from __future__ import annotations
 import base64
 import hashlib
 import ipaddress
+import json
+import math
+import shutil
 import socket
+import subprocess
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -32,6 +37,7 @@ import numpy as np
 from qwen35_4b.cuda.layout import (
     HIDDEN,
     IMAGE_TOKEN,
+    VIDEO_TOKEN,
     MERGER_DIM,
     PATCH,
     PATCH_DIM,
@@ -56,6 +62,12 @@ MAX_PIXELS = 16777216
 MAX_RATIO = 200
 MAX_PATCHES = 8192
 MAX_IMAGE_BYTES = 64 * 1024 * 1024
+MAX_VIDEO_BYTES = 256 * 1024 * 1024
+VIDEO_MIN_PIXELS = 4096
+VIDEO_MAX_PIXELS = 25165824
+DEFAULT_FPS = 2.0
+MIN_VIDEO_FRAMES = 4
+MAX_VIDEO_FRAMES = 768
 _FETCH_SECONDS = 30.0
 EPS = 1e-6
 THETA = 10000.0
@@ -274,12 +286,11 @@ def expand_image_tokens(
 
 
 def prepare_prompt(runtime: Any, messages: list[dict[str, Any]], ids: list[int]) -> list[int]:
-    """Expand each image to its merged grid and install mRoPE. The tower waits for the prefix hit."""
-    _reject_video(messages)
+    """Expand each image or video pad to its merged grid and install mRoPE."""
     runtime._image_lengths = []
     runtime._image_token = None
-    blobs = _image_blobs(messages)
-    if not blobs:
+    media = _media_parts(messages)
+    if not media:
         release_vision(runtime)
         runtime._vision_plan = None
         return ids
@@ -287,51 +298,89 @@ def prepare_prompt(runtime: Any, messages: list[dict[str, Any]], ids: list[int])
         message = "qwen35_4b cuda record has no vision tower"
         raise RuntimeError(message)
     lengths: list[int] = []
-    grids: list[tuple[int, int]] = []
-    for blob, low, high in blobs:
-        from favlo.still import decode_still
+    tokens: list[int] = []
+    plan: list[tuple[Any, ...]] = []
+    for item in media:
+        if item[0] == "image":
+            _kind, blob, low, high = item
+            from favlo.still import decode_still
 
-        merged_h, merged_w = merged_grid(decode_still(blob), min_pixels=low, max_pixels=high)
-        lengths.append(merged_h * merged_w)
-        grids.append((merged_h, merged_w))
+            merged_h, merged_w = merged_grid(decode_still(blob), min_pixels=low, max_pixels=high)
+            lengths.append(merged_h * merged_w)
+            tokens.append(IMAGE_TOKEN)
+            plan.append(("image", blob, low, high, merged_h, merged_w))
+            continue
+        _kind, blob, fps = item
+        frames, _source, _indices = _sample_frames(blob, fps)
+        pairs = _pair_frames(frames)
+        size = video_size(len(frames), int(frames[0].shape[0]), int(frames[0].shape[1]))
+        merged_h, merged_w = size[0] // FACTOR, size[1] // FACTOR
+        pair_tokens = merged_h * merged_w
+        lengths.append(len(pairs) * pair_tokens)
+        tokens.append(VIDEO_TOKEN)
+        plan.append(("video", blob, fps, pairs, size, merged_h, merged_w))
     runtime._image_token = IMAGE_TOKEN
     runtime._image_lengths = lengths
-    expanded, spans = expand_image_tokens(ids, lengths, IMAGE_TOKEN)
+    expanded, spans = expand_media_tokens(ids, lengths, tokens)
     if spans and lengths and spans[-1] + lengths[-1] == len(expanded):
-        message = "the last prompt token is an image pad"
+        message = "the last prompt token is a vision pad"
         raise RuntimeError(message)
-    positions, delta = rope_positions(
-        len(expanded),
-        [(start, height, width) for start, (height, width) in zip(spans, grids, strict=True)],
-    )
+    rope: list[tuple[int, int, int]] = []
+    for entry, start in zip(plan, spans, strict=True):
+        if entry[0] == "image":
+            rope.append((start, int(entry[-2]), int(entry[-1])))
+            continue
+        merged_h, merged_w = int(entry[-2]), int(entry[-1])
+        pair_tokens = merged_h * merged_w
+        for index in range(len(entry[3])):
+            rope.append((start + index * pair_tokens, merged_h, merged_w))
+    positions, delta = rope_positions(len(expanded), rope)
     _install_rope(runtime, positions)
     runtime._rope_delta = delta
     runtime._vision_plan = [
-        (blob, low, high, start, height, width)
-        for (blob, low, high), start, (height, width) in zip(blobs, spans, grids, strict=True)
+        (*entry, start) for entry, start in zip(plan, spans, strict=True)
     ]
     _free_rows(runtime)
     return expanded
 
 
 def bind_vision(runtime: Any, hit: int) -> None:
-    """Embed images that sit past ``hit``. A covered image is already in the stored KV."""
+    """Embed images and video pairs that sit past ``hit``. A covered span is already in the stored KV."""
     plan = getattr(runtime, "_vision_plan", None) or []
     if not plan:
         return
     rows: list[np.ndarray] = []
     spans: list[int] = []
-    for blob, low, high, start, height, width in plan:
-        count = height * width
+    for entry in plan:
+        start = int(entry[-1])
+        height = int(entry[-3])
+        width = int(entry[-2])
+        if entry[0] == "image":
+            count = height * width
+        else:
+            count = len(entry[3]) * height * width
         if start + count <= hit:
             _note(runtime, f"vision cached {count}")
             continue
-        embedded, grid_h, grid_w = _vision_row(runtime, blob, min_pixels=low, max_pixels=high)
-        if embedded.shape[0] != count or grid_h // MERGE != height or grid_w // MERGE != width:
-            message = f"vision merged {embedded.shape[0]} is not {height}x{width}"
-            raise RuntimeError(message)
+        if entry[0] == "image":
+            _kind, blob, low, high, height, width, start = entry
+            embedded, grid_h, grid_w = _vision_row(runtime, blob, min_pixels=low, max_pixels=high)
+            if embedded.shape[0] != count or grid_h // MERGE != height or grid_w // MERGE != width:
+                message = f"vision merged {embedded.shape[0]} is not {height}x{width}"
+                raise RuntimeError(message)
+        else:
+            _kind, blob, fps, pairs, size, height, width, start = entry
+            chunks: list[np.ndarray] = []
+            for index, pair in enumerate(pairs):
+                piece, grid_h, grid_w = _video_row(runtime, blob, fps, index, pair, size)
+                if piece.shape[0] != height * width or grid_h // MERGE != height or grid_w // MERGE != width:
+                    message = f"vision merged {piece.shape[0]} is not {height}x{width}"
+                    raise RuntimeError(message)
+                chunks.append(piece)
+            embedded = np.concatenate(chunks, axis=0)
         rows.append(embedded)
         spans.append(start)
+    _drop_workspace(runtime)
     length = int(getattr(runtime, "_rope_length", 0))
     if rows and length < 1:
         message = "vision rows have no position table"
@@ -364,6 +413,12 @@ def embed_image(
     pixels, grid_h, grid_w = pack_image(
         decode_still(blob), min_pixels=min_pixels, max_pixels=max_pixels
     )
+    return _embed_pixels(runtime, pixels, grid_h, grid_w)
+
+
+def _embed_pixels(
+    runtime: Any, pixels: np.ndarray, grid_h: int, grid_w: int
+) -> tuple[np.ndarray, int, int]:
     patches = int(pixels.shape[0])
     if patches % (MERGE * MERGE) != 0:
         message = f"vision patches {patches} are not a merge block"
@@ -510,15 +565,19 @@ def _linear(
     dest: int,
     cols: int,
 ) -> None:
-    runtime.engine.gemm(
-        runtime._weight(weight),
-        runtime._scale(weight),
-        source,
-        dest,
-        cols,
-        inner,
-        rows,
-    )
+    kind = str(getattr(runtime, "_tensors", {}).get(weight, {}).get("kind") or "int8")
+    if kind == "half":
+        runtime.engine.gemm_half(runtime._weight(weight), source, dest, cols, inner, rows)
+    else:
+        runtime.engine.gemm(
+            runtime._weight(weight),
+            runtime._scale(weight),
+            source,
+            dest,
+            cols,
+            inner,
+            rows,
+        )
     runtime.engine.vision_bias(dest, runtime._weight(bias), cols, rows)
 
 
@@ -535,13 +594,21 @@ def _layernorm(runtime: Any, source: int, weight: str, bias: str, dest: int, row
 
 
 def _position_table(runtime: Any, ws: _Workspace) -> np.ndarray:
-    runtime.engine.vision_dequant(
-        runtime._weight("visual.pos"),
-        runtime._scale("visual.pos"),
-        ws.table,
-        VISION_HIDDEN,
-        VISION_POSITIONS,
-    )
+    kind = str(getattr(runtime, "_tensors", {}).get("visual.pos", {}).get("kind") or "int8")
+    if kind == "half":
+        runtime.engine.half_to_float(
+            runtime._weight("visual.pos"),
+            ws.table,
+            VISION_POSITIONS * VISION_HIDDEN,
+        )
+    else:
+        runtime.engine.vision_dequant(
+            runtime._weight("visual.pos"),
+            runtime._scale("visual.pos"),
+            ws.table,
+            VISION_HIDDEN,
+            VISION_POSITIONS,
+        )
     runtime.engine.sync()
     table = np.empty((VISION_POSITIONS, VISION_HIDDEN), dtype=np.float32)
     runtime.engine.d2h(table, ws.table)
@@ -573,6 +640,15 @@ def _install_rows(runtime: Any, length: int, spans: list[int], rows: list[np.nda
     runtime.engine.h2d(runtime._vision_rows, raw)
     runtime._vision_index = _alloc(runtime, index.nbytes)
     runtime.engine.h2d(runtime._vision_index, index)
+
+
+def _drop_workspace(runtime: Any) -> None:
+    current = getattr(runtime, "_vision_ws", None)
+    if current is None:
+        return
+    for pointer in current._pointers:
+        _free(runtime, pointer)
+    runtime._vision_ws = None
 
 
 def _free_rows(runtime: Any) -> None:
@@ -618,19 +694,28 @@ def _note(runtime: Any, text: str) -> None:
         log(text)
 
 
-def _reject_video(messages: list[dict[str, Any]]) -> None:
-    for message in messages:
-        content = message.get("content") if isinstance(message, dict) else None
-        if not isinstance(content, list):
+def expand_media_tokens(
+    ids: list[int], lengths: list[int], tokens: list[int]
+) -> tuple[list[int], list[int]]:
+    """Replace each image or video pad with ``lengths[i]`` copies."""
+    out: list[int] = []
+    spans: list[int] = []
+    index = 0
+    pads = {IMAGE_TOKEN, VIDEO_TOKEN}
+    for token in ids:
+        if token not in pads:
+            out.append(int(token))
             continue
-        for item in content:
-            if isinstance(item, dict) and (
-                item.get("type") in {"video", "video_url", "input_video"}
-                or "video" in item
-                or "video_url" in item
-            ):
-                message_text = "video is not served"
-                raise RuntimeError(message_text)
+        if index >= len(lengths) or token != tokens[index]:
+            message = "the prompt has more vision pads than media parts"
+            raise RuntimeError(message)
+        spans.append(len(out))
+        out.extend([int(token)] * lengths[index])
+        index += 1
+    if index != len(lengths):
+        message = "the prompt has fewer vision pads than media parts"
+        raise RuntimeError(message)
+    return out, spans
 
 
 def _image_blobs(messages: list[dict[str, Any]]) -> list[tuple[bytes, int, int]]:
@@ -850,3 +935,321 @@ def _store_vision_disk(key: tuple[Any, ...], rows: np.ndarray, grid_h: int, grid
             "grid_w": np.int32(grid_w),
         },
     )
+
+
+def video_size(frames: int, height: int, width: int) -> tuple[int, int]:
+    """Spatial size for one clip. The pixel budget covers every temporal slot."""
+    if frames < 1:
+        message = "video has no frames"
+        raise RuntimeError(message)
+    if height < FACTOR or width < FACTOR:
+        scale = max(FACTOR / height, FACTOR / width)
+        height = int(height * scale)
+        width = int(width * scale)
+    if max(height, width) / min(height, width) > MAX_RATIO:
+        message = "video aspect ratio is too large"
+        raise RuntimeError(message)
+    h_bar = max(FACTOR, round(height / FACTOR) * FACTOR)
+    w_bar = max(FACTOR, round(width / FACTOR) * FACTOR)
+    t_bar = math.ceil(max(frames, TEMPORAL_PATCH) / TEMPORAL_PATCH) * TEMPORAL_PATCH
+    if t_bar * h_bar * w_bar > VIDEO_MAX_PIXELS:
+        beta = math.sqrt((t_bar * height * width) / VIDEO_MAX_PIXELS)
+        h_bar = max(FACTOR, math.floor(height / beta / FACTOR) * FACTOR)
+        w_bar = max(FACTOR, math.floor(width / beta / FACTOR) * FACTOR)
+    elif t_bar * h_bar * w_bar < VIDEO_MIN_PIXELS:
+        beta = math.sqrt(VIDEO_MIN_PIXELS / (t_bar * height * width))
+        h_bar = math.ceil(height * beta / FACTOR) * FACTOR
+        w_bar = math.ceil(width * beta / FACTOR) * FACTOR
+    return int(h_bar), int(w_bar)
+
+
+def _pair_frames(frames: list[np.ndarray]) -> list[tuple[np.ndarray, np.ndarray]]:
+    rows = list(frames)
+    if not rows:
+        message = "video decode returned no frames"
+        raise RuntimeError(message)
+    if len(rows) % TEMPORAL_PATCH:
+        rows.append(rows[-1])
+    return [(rows[index], rows[index + 1]) for index in range(0, len(rows), TEMPORAL_PATCH)]
+
+
+def _sample_indices(total: int, source_fps: float, target_fps: float) -> list[int]:
+    if total < 1:
+        return []
+    rate = source_fps if source_fps > 0 else 24.0
+    count = int(total / rate * target_fps)
+    count = min(max(count, MIN_VIDEO_FRAMES), MAX_VIDEO_FRAMES, total)
+    if count < 1:
+        return []
+    return [int(round(float(value))) for value in np.linspace(0, total - 1, count)]
+
+
+def _sample_frames(blob: bytes, fps: float) -> tuple[list[np.ndarray], float, list[int]]:
+    if shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None:
+        message = "video decode needs ffmpeg"
+        raise RuntimeError(message)
+    handle = tempfile.NamedTemporaryFile(delete=False, suffix=".mp4")
+    path = Path(handle.name)
+    try:
+        handle.write(blob)
+        handle.close()
+        width, height, source, total = _probe(path)
+        indices = _sample_indices(total, source, fps)
+        if not indices:
+            message = "video decode returned no frames"
+            raise RuntimeError(message)
+        unique = list(dict.fromkeys(indices))
+        raw = _ffmpeg_frames(path, unique)
+    finally:
+        path.unlink(missing_ok=True)
+    frame = width * height * VISION_CHANNELS
+    if frame < 1 or len(raw) != frame * len(unique):
+        message = "video decode returned no frames"
+        raise RuntimeError(message)
+    decoded = [
+        np.frombuffer(raw[index * frame : (index + 1) * frame], dtype=np.uint8)
+        .reshape(height, width, VISION_CHANNELS)
+        .copy()
+        for index in range(len(unique))
+    ]
+    by_index = dict(zip(unique, decoded, strict=True))
+    return [by_index[index] for index in indices], source, indices
+
+
+def _probe(path: Path) -> tuple[int, int, float, int]:
+    result = subprocess.run(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=width,height,avg_frame_rate,nb_frames,duration",
+            "-of",
+            "json",
+            str(path),
+        ],
+        capture_output=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        message = "video probe failed"
+        raise RuntimeError(message)
+    payload = json.loads(result.stdout.decode("utf-8", "replace") or "{}")
+    streams = payload.get("streams") or []
+    if not streams:
+        message = "video has no picture stream"
+        raise RuntimeError(message)
+    stream = streams[0]
+    width = int(stream.get("width") or 0)
+    height = int(stream.get("height") or 0)
+    rate = str(stream.get("avg_frame_rate") or "0/1")
+    num, _, den = rate.partition("/")
+    source = float(num) / float(den or 1)
+    source = source if source > 0 else 24.0
+    total = _frame_count(stream, source)
+    if width < 1 or height < 1 or total < 1:
+        message = "video decode returned no frames"
+        raise RuntimeError(message)
+    return width, height, source, total
+
+
+def _frame_count(stream: dict[str, Any], source: float) -> int:
+    raw = stream.get("nb_frames")
+    if isinstance(raw, str) and raw.isdigit():
+        return int(raw)
+    try:
+        seconds = float(stream.get("duration") or 0)
+    except (TypeError, ValueError):
+        seconds = 0.0
+    if seconds > 0 and source > 0:
+        return max(1, int(round(seconds * source)))
+    return 0
+
+
+def _ffmpeg_frames(path: Path, indices: list[int]) -> bytes:
+    picked = "+".join(f"eq(n\\,{index})" for index in indices)
+    result = subprocess.run(
+        [
+            "ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-i",
+            str(path),
+            "-vf",
+            f"select={picked}",
+            "-fps_mode",
+            "vfr",
+            "-frames:v",
+            str(len(indices)),
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgb24",
+            "pipe:1",
+        ],
+        capture_output=True,
+        check=False,
+    )
+    if result.returncode != 0 or not result.stdout:
+        message = "video decode failed"
+        raise RuntimeError(message)
+    return result.stdout
+
+
+def _pack_pair(
+    pair: tuple[np.ndarray, np.ndarray], size: tuple[int, int]
+) -> tuple[np.ndarray, int, int]:
+    height, width = size
+    frames = []
+    for rgb in pair:
+        if rgb.shape[0] != height or rgb.shape[1] != width:
+            rgb = _resize(rgb, height, width)
+        values = rgb.astype(np.float32) / np.float32(255.0)
+        frames.append((values - np.float32(0.5)) / np.float32(0.5))
+    stacked = np.stack(frames, axis=0)
+    grid_h = height // PATCH
+    grid_w = width // PATCH
+    blocks_h = grid_h // MERGE
+    blocks_w = grid_w // MERGE
+    stacked = stacked.reshape(
+        1,
+        TEMPORAL_PATCH,
+        blocks_h,
+        MERGE,
+        PATCH,
+        blocks_w,
+        MERGE,
+        PATCH,
+        VISION_CHANNELS,
+    )
+    stacked = stacked.transpose(0, 2, 5, 3, 6, 8, 1, 4, 7)
+    packed = np.ascontiguousarray(stacked.reshape(-1, PATCH_DIM), dtype=np.float32)
+    if packed.shape[0] > MAX_PATCHES:
+        message = f"vision patches {packed.shape[0]} exceed {MAX_PATCHES}"
+        raise RuntimeError(message)
+    return packed, grid_h, grid_w
+
+
+def _video_row(
+    runtime: Any,
+    blob: bytes,
+    fps: float,
+    index: int,
+    pair: tuple[np.ndarray, np.ndarray],
+    size: tuple[int, int],
+) -> tuple[np.ndarray, int, int]:
+    digest = hashlib.sha256(blob + f":{fps}:{index}:{size[0]}x{size[1]}".encode()).digest()
+    key = (str(getattr(runtime, "root", "")), digest, VIDEO_MIN_PIXELS, VIDEO_MAX_PIXELS)
+    cached = _load_vision_disk(key)
+    if cached is not None:
+        embedded, grid_h, grid_w = cached
+        _note(runtime, f"vision cache {embedded.shape[0]}")
+        return embedded, grid_h, grid_w
+    pixels, grid_h, grid_w = _pack_pair(pair, size)
+    embedded, grid_h, grid_w = _embed_pixels(runtime, pixels, grid_h, grid_w)
+    _store_vision_disk(key, embedded, grid_h, grid_w)
+    return embedded, grid_h, grid_w
+
+
+def _media_parts(messages: list[dict[str, Any]]) -> list[tuple[Any, ...]]:
+    parts: list[tuple[Any, ...]] = []
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+        content = message.get("content")
+        if not isinstance(content, list):
+            continue
+        for item in content:
+            if not isinstance(item, dict):
+                continue
+            if _is_image(item):
+                low, high = _pixel_bounds(item)
+                parts.append(("image", _image_bytes(item), low, high))
+            elif _is_video(item):
+                parts.append(("video", _video_bytes(item), _video_fps(item)))
+    return parts
+
+
+def _is_video(item: dict[str, Any]) -> bool:
+    return "video" in item or "video_url" in item or item.get("type") in {
+        "video",
+        "video_url",
+        "input_video",
+    }
+
+
+def _video_fps(item: dict[str, Any]) -> float:
+    raw = item.get("fps")
+    nested = item.get("video_url")
+    if raw is None and isinstance(nested, dict):
+        raw = nested.get("fps")
+    if raw is None:
+        return DEFAULT_FPS
+    try:
+        value = float(raw)
+    except (TypeError, ValueError) as exc:
+        message = "video fps is not a number"
+        raise RuntimeError(message) from exc
+    if value <= 0 or value > 30:
+        message = "video fps is out of range"
+        raise RuntimeError(message)
+    return value
+
+
+def _video_bytes(item: dict[str, Any]) -> bytes:
+    raw = item.get("video_url", item.get("video"))
+    if isinstance(raw, dict):
+        raw = raw.get("url")
+    if not isinstance(raw, str) or not raw:
+        message = "video part has no data"
+        raise RuntimeError(message)
+    if raw.startswith("data:"):
+        header, _, payload = raw.partition(",")
+        if "base64" not in header:
+            message = "video data url is not base64"
+            raise RuntimeError(message)
+        try:
+            blob = base64.b64decode("".join(payload.split()), validate=True)
+        except (ValueError, TypeError) as exc:
+            message = "video data url is not base64"
+            raise RuntimeError(message) from exc
+        if len(blob) > MAX_VIDEO_BYTES:
+            message = "video is too large"
+            raise RuntimeError(message)
+        return blob
+    if "://" in raw:
+        if not raw.startswith(("http://", "https://")):
+            message = "video url must be http or https"
+            raise RuntimeError(message)
+        return _fetch_video(raw)
+    try:
+        return base64.b64decode(raw, validate=True)
+    except (ValueError, TypeError) as exc:
+        message = "video url must be http, https, or base64"
+        raise RuntimeError(message) from exc
+
+
+def _fetch_video(url: str) -> bytes:
+    _check_url(url)
+    opener = urllib.request.build_opener(_PublicRedirect())
+    request = urllib.request.Request(url, headers={"User-Agent": "favlo"})
+    try:
+        with opener.open(request, timeout=_FETCH_SECONDS) as response:
+            chunks: list[bytes] = []
+            total = 0
+            while True:
+                block = response.read(65536)
+                if not block:
+                    break
+                total += len(block)
+                if total > MAX_VIDEO_BYTES:
+                    message = "video is too large"
+                    raise RuntimeError(message)
+                chunks.append(block)
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        message = "video fetch failed"
+        raise RuntimeError(message) from exc
+    return b"".join(chunks)

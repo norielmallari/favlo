@@ -60,6 +60,7 @@ SIDECARS = (
     "tokenizer_config.json",
     "chat_template.jinja",
     "processor_config.json",
+    "video_preprocessor_config.json",
 )
 
 
@@ -70,7 +71,7 @@ def checkout_dir(models: Path) -> Path:
 def record_dir(models: Path, plane: str) -> Path:
     folder = FOLDER.get(plane)
     if folder is None:
-        message = f"weight plane {plane} is not int8 or int4"
+        message = f"weight plane {plane} is not int8, int4, or caption"
         raise ValueError(message)
     return models / folder
 
@@ -100,6 +101,9 @@ def quantize(
         origin = src / name
         if origin.is_file():
             shutil.copy2(origin, dest / name)
+    official = dest.parent / CHECKOUT / "chat_template.jinja"
+    if official.is_file():
+        shutil.copy2(official, dest / "chat_template.jinja")
     if not (dest / "tokenizer.json").is_file():
         message = f"{src} is missing the tokenizer"
         raise RuntimeError(message)
@@ -107,7 +111,7 @@ def quantize(
         json.dumps(
             {
                 "complete": True,
-                "weight": plane,
+                "weight": "mixed" if plane == "caption" else plane,
                 "kv": "int8",
                 "vision": vision,
                 "context": context,
@@ -197,7 +201,8 @@ def _complete(
     except json.JSONDecodeError:
         return False
     stored = current.get("tensors")
-    if current.get("complete") is not True or current.get("weight") != plane:
+    wanted_weight = "mixed" if plane == "caption" else plane
+    if current.get("complete") is not True or current.get("weight") != wanted_weight:
         return False
     if not isinstance(stored, dict):
         return False
@@ -256,11 +261,12 @@ def _pack(
     if missing:
         message = f"missing tensors: {', '.join(missing[:8])}"
         raise RuntimeError(message)
-    placed: list[tuple[str, str, str, tuple[int, ...], int, int]] = []
+    placed: list[tuple[str, str, str, tuple[int, ...], int, int, str]] = []
     cursor = 0
     for raw, logical, kind, shape in wanted:
-        nbytes = _packed_bytes(kind, shape, plane)
-        placed.append((raw, logical, kind, shape, cursor, nbytes))
+        stored = _tensor_plane(logical, kind, plane)
+        nbytes = _packed_bytes(kind, shape, stored)
+        placed.append((raw, logical, kind, shape, cursor, nbytes, stored))
         cursor += nbytes
     fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_TRUNC, 0o644)
     done = 0
@@ -280,8 +286,8 @@ def _pack(
     try:
         os.ftruncate(fd, cursor)
         tasks = [
-            (fd, sources[raw], raw, logical, kind, shape, offset, nbytes, plane)
-            for raw, logical, kind, shape, offset, nbytes in placed
+            (fd, sources[raw], raw, logical, kind, shape, offset, nbytes, stored)
+            for raw, logical, kind, shape, offset, nbytes, stored in placed
         ]
         packed = parallel_map(pack_one, tasks)
     finally:
@@ -289,8 +295,16 @@ def _pack(
     return dict(packed), cursor
 
 
-def _packed_bytes(kind: str, shape: tuple[int, ...], plane: str) -> int:
+def _tensor_plane(logical: str, kind: str, plane: str) -> str:
     if kind == "half":
+        return "half"
+    if plane == "caption":
+        return "half" if _layout.caption_half(logical) else "int8"
+    return plane
+
+
+def _packed_bytes(kind: str, shape: tuple[int, ...], plane: str) -> int:
+    if kind == "half" or plane == "half":
         count = 1
         for dim in shape:
             count *= dim
@@ -301,7 +315,7 @@ def _packed_bytes(kind: str, shape: tuple[int, ...], plane: str) -> int:
         return rows * inner + scales
     if plane == "int4":
         return rows * (inner // 2) + scales
-    message = f"weight plane {plane} is not int8 or int4"
+    message = f"weight plane {plane} is not int8, int4, or half"
     raise ValueError(message)
 
 
@@ -309,7 +323,9 @@ def _pack_tensor(task: tuple[Any, ...]) -> tuple[str, dict[str, Any]]:
     fd, source, raw, logical, kind, shape, offset, nbytes, plane = task
     header, data_start, origin = source
     values = _load(origin, header, data_start, raw).reshape(shape)
-    if kind == "int":
+    if kind == "int" and plane == "half":
+        blob = half_bytes(values)
+    elif kind == "int":
         codes, scale = quantize_int8(values) if plane == "int8" else quantize_int4(values)
         blob = np.ascontiguousarray(codes).tobytes() + np.ascontiguousarray(scale).tobytes()
     elif kind == "half":
@@ -322,7 +338,7 @@ def _pack_tensor(task: tuple[Any, ...]) -> tuple[str, dict[str, Any]]:
         raise RuntimeError(message)
     write_at(fd, blob, offset)
     return logical, {
-        "kind": plane if kind == "int" else "half",
+        "kind": "half" if kind == "half" or plane == "half" else plane,
         "shape": list(shape),
         "offset": offset,
         "bytes": nbytes,

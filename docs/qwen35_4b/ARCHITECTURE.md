@@ -6,7 +6,7 @@ As-built detail for the `qwen35_4b` language pipeline. [README.md](README.md) is
 - The listener translates a Chat Completions body into that request.
 - Clients reach this pipeline through `favlo serve` once the record is registered.
 - Apple Silicon loads `pipelines/qwen35_4b/metal41/`. Windows loads `pipelines/qwen35_4b/cuda/`.
-- The packed directory on Apple Silicon is `~/.favlo/models/Qwen3.5-4B-fp8`. On Windows it is `~/.favlo/models/Qwen3.5-4B-int8`.
+- The packed directory on Apple Silicon is `~/.favlo/models/Qwen3.5-4B-fp8`. On Windows the uniform record is `~/.favlo/models/Qwen3.5-4B-int8`. A caption pack is `~/.favlo/models/Qwen3.5-4B-caption`.
 
 ## Registry
 
@@ -118,7 +118,7 @@ Dense hybrid text backbone: 24 Gated DeltaNet layers and 8 full-attention layers
 - Kernel ceilings are [ceilings.md](ceilings.md).
 - Measured remainders for int8 prefill, the isolated dispatch sum, the harness rates, the page needle, the vision coding agent, the text coding agent, and the cold synthetic prompts are [research/int8-prefill.md](research/int8-prefill.md), [research/kernel-ceilings.md](research/kernel-ceilings.md), [research/recorded-forward.md](research/recorded-forward.md), [research/needle-page.md](research/needle-page.md), [research/coding-agent.md](research/coding-agent.md), [research/coding-vision-cuda.md](research/coding-vision-cuda.md), [research/coding-agent-mtp.md](research/coding-agent-mtp.md), [research/coding-text.md](research/coding-text.md), and [research/synthetic-prompt.md](research/synthetic-prompt.md).
 
-The vision tower is packed beside the language weights and runs for a still image.
+The vision tower is packed beside the language weights and runs for a still image or a sampled video clip.
 
 - Its matrices are fp8 E4M3 with an E8M0 scale every 32 along K.
 - LayerNorm weights, LayerNorm biases, and the other vision biases stay Metal `half`.
@@ -132,9 +132,10 @@ The vision tower is packed beside the language weights and runs for a still imag
 - A span past the hit reads `~/.favlo/vision-cache/qwen35_4b/` and logs `vision cache`, or runs the tower and logs `vision patches` and `vision merged`.
 - That cache is the file only.
 - The turn uploads the rows it splices and releases them when it finishes.
-- `has_vision` is true, so the listener accepts a still.
-- Video is rejected.
-- An image prompt uses interleaved M-RoPE on the three axes; decode adds the position delta from that table.
+- `has_vision` is true, so the listener accepts a still or a video.
+- CUDA expands the one video pad to the merged grid of every temporal pair. Default sample rate is 2 fps, clamped to 4..768 frames. The request `fps` wins when set.
+- An image or video prompt uses interleaved M-RoPE on the three axes; decode adds the position delta from that table.
+- A CUDA caption record stores `weight` `mixed`. Each tensor `kind` is `half` or `int8`. Vision matrices, full-attention `q`/`k`/`v`/`o`, and the tied embedding are half. Gated DeltaNet, FFN, and the key/value cache stay int8. The packed context is 32768. A uniform int8 record still opens.
 
 The packed record's `chat_template.jinja` is the official Qwen3.5 template (tools and `enable_thinking`).
 

@@ -236,7 +236,25 @@ def _template_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         calls = copied.get("tool_calls")
         if isinstance(calls, list):
             copied["tool_calls"] = [_template_tool_call(call) for call in calls if isinstance(call, dict)]
+        content = copied.get("content")
+        if isinstance(content, list):
+            copied["content"] = [_template_part(item) for item in content]
         shaped.append(copied)
+    return shaped
+
+
+def _template_part(item: Any) -> Any:
+    """The official template matches a video part on ``type == video``."""
+    if not isinstance(item, dict):
+        return item
+    if item.get("type") not in {"input_video", "video_url", "video"} and "video_url" not in item:
+        return item
+    raw = item.get("video_url", item.get("video"))
+    if isinstance(raw, dict):
+        raw = raw.get("url")
+    shaped: dict[str, Any] = {"type": "video", "video": raw}
+    if item.get("fps") is not None:
+        shaped["fps"] = item["fps"]
     return shaped
 
 
@@ -306,10 +324,11 @@ def _expanded_cut(runtime: Any, text_prompt: list[int], cut: int | None) -> int 
         return cut
     extra = 0
     seen = 0
+    pads = {image_id, 248_057}
     for position, token in enumerate(text_prompt):
         if position >= cut:
             break
-        if token != image_id:
+        if token not in pads:
             continue
         if seen >= len(lengths):
             break

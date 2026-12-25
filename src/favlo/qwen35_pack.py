@@ -1,6 +1,6 @@
 """One Qwen3.5-4B quantize command for Windows, macOS, and Linux.
 
-``fp8`` writes the Metal record. ``int8`` and ``int4`` write the CUDA record.
+``fp8`` writes the Metal record. ``int8``, ``int4``, and ``caption`` write the CUDA record.
 Both are host NumPy. A missing GPU does not stop the command: the default
 plane is then ``fp8``.
 """
@@ -18,6 +18,7 @@ from favlo.host import device_budget
 
 FP8_CONTEXT = 262_144
 INT4_CONTEXT = 65_536
+CAPTION_CONTEXT = 32_768
 
 
 @dataclass(frozen=True)
@@ -37,6 +38,8 @@ def choose_target(plane: str | None) -> Target:
         budget = device_budget()
         opened = _budget_pack(6 << 30 if budget is None else budget)
         return Target("int8", True, int(opened.context))
+    if plane == "caption":
+        return Target("caption", True, CAPTION_CONTEXT)
     budget = device_budget()
     if budget is None:
         return Target("fp8", True, FP8_CONTEXT)
@@ -60,10 +63,15 @@ def quantize(src: Path, dest: Path, target: Target, on_progress: Any = None) -> 
 
 
 def record_folder(plane: str) -> str:
-    folders = {"fp8": "Qwen3.5-4B-fp8", "int8": "Qwen3.5-4B-int8", "int4": "Qwen3.5-4B-int4"}
+    folders = {
+        "fp8": "Qwen3.5-4B-fp8",
+        "int8": "Qwen3.5-4B-int8",
+        "int4": "Qwen3.5-4B-int4",
+        "caption": "Qwen3.5-4B-caption",
+    }
     folder = folders.get(plane)
     if folder is None:
-        message = f"weight plane {plane} is not fp8, int8, or int4"
+        message = f"weight plane {plane} is not fp8, int8, int4, or caption"
         raise ValueError(message)
     return folder
 

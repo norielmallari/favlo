@@ -26,7 +26,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     quant = sub.add_parser("quantize", help="pack the BF16 checkout on the CPU")
     quant.add_argument("--src", type=Path, default=None)
     quant.add_argument("--output", type=Path, default=None)
-    quant.add_argument("--plane", choices=("fp8", "int8", "int4"), default=None)
+    quant.add_argument("--plane", choices=("fp8", "int8", "int4", "caption"), default=None)
     quant.add_argument("--console", choices=("auto", "pretty", "plain", "json"), default="auto")
     setup = sub.add_parser(
         "setup",
@@ -34,7 +34,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     setup.add_argument("--src", type=Path, default=None)
     setup.add_argument("--keep-bf16", action="store_true")
-    setup.add_argument("--plane", choices=("fp8", "int8", "int4"), default=None)
+    setup.add_argument("--plane", choices=("fp8", "int8", "int4", "caption"), default=None)
     setup.add_argument("--console", choices=("auto", "pretty", "plain", "json"), default="auto")
     sub.add_parser("kernels", help="compile with the CUDA Toolkit and run the dispatch checks")
     try:
@@ -65,7 +65,10 @@ def installed_record() -> Path | None:
         return None
     if body.get("complete") is not True:
         return None
-    if target.plane != "fp8" and body.get("weight") != target.plane:
+    if target.plane == "caption":
+        if body.get("weight") != "mixed":
+            return None
+    elif target.plane != "fp8" and body.get("weight") != target.plane:
         return None
     return path
 
@@ -160,7 +163,7 @@ def _advance(progress: object, done: int, total: int, detail: str) -> None:
 def _register(src: Path, output: Path, target: Target) -> None:
     """Register the record. The VRAM plane keeps the ``qwen35_4b`` alias."""
     host = choose_target(None)
-    owns_alias = target.plane == host.plane
+    owns_alias = target.plane == host.plane or target.plane == "caption"
     if owns_alias:
         _release_alias(PIPELINE, keep=output.name)
     register_quantized(
