@@ -136,6 +136,7 @@ The vision tower is packed beside the language weights and runs for a still imag
 - CUDA expands the one video pad to the merged grid of every temporal pair. Default sample rate is 2 fps, clamped to 4..768 frames. The request `fps` wins when set.
 - An image or video prompt uses interleaved M-RoPE on the three axes; decode adds the position delta from that table.
 - A CUDA caption record stores `weight` `mixed`. Each tensor `kind` is `half` or `int8`. Vision matrices, full-attention `q`/`k`/`v`/`o`, and the tied embedding are half. Gated DeltaNet, FFN, and the key/value cache stay int8. The packed context is 32768. A uniform int8 record still opens.
+- CUDA half prefill is `gemm_f16`: a 64×64 tile, `mma.sync.aligned.m16n8k16` with fp32 accumulate, and a float-to-half activation stage. An inner width that is not a multiple of 16 stays on the scalar kernel. Decode stays `gemv_f16`.
 
 The packed record's `chat_template.jinja` is the official Qwen3.5 template (tools and `enable_thinking`).
 

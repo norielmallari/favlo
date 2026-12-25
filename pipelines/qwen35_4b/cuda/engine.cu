@@ -473,8 +473,14 @@ __global__ void gemv_f16(const __half* weight, const float* source, float* desti
     }
     float acc = 0.0f;
     const __half* line = weight + static_cast<long long>(row) * inner;
-    for (int i = threadIdx.x; i < inner; i += blockDim.x) {
-        acc += __half2float(line[i]) * source[i];
+    int pairs = inner >> 1;
+    const __half2* packed = reinterpret_cast<const __half2*>(line);
+    for (int i = threadIdx.x; i < pairs; i += blockDim.x) {
+        __half2 value = packed[i];
+        acc += __half2float(value.x) * source[i * 2] + __half2float(value.y) * source[i * 2 + 1];
+    }
+    if ((inner & 1) != 0 && threadIdx.x == 0) {
+        acc += __half2float(line[inner - 1]) * source[inner - 1];
     }
     acc = warp_sum(acc);
     __shared__ float partial[8];
@@ -494,7 +500,41 @@ __global__ void gemv_f16(const __half* weight, const float* source, float* desti
     }
 }
 
-__global__ void gemm_f16(
+// One 16-byte chunk of a half weight tile. Out-of-range rows copy the zero pad.
+__device__ void stage_half_weight(
+    __half* destination,
+    const __half* weight,
+    int row0,
+    int k0,
+    int rows,
+    int inner,
+    int tid) {
+    int byte = tid * 16;
+    int local = byte >> 5;
+    int koff = (byte & 31) >> 1;
+    const __half* source = reinterpret_cast<const __half*>(g_zero_ptr);
+    if (row0 + local < rows) {
+        source = weight + static_cast<long long>(row0 + local) * inner + k0 + koff;
+    }
+    cp_async16(destination + local * 16 + koff, source);
+    cp_async_commit();
+}
+
+// Convert one float activation tile to half. An out-of-range token stores zero.
+__device__ void stage_half_act(
+    __half* destination, const float* source, int tok0, int k0, int tokens, int inner, int tid) {
+    for (int index = tid; index < 64 * 16; index += 128) {
+        int tok = index >> 4;
+        int k = index & 15;
+        float value = 0.0f;
+        if (tok0 + tok < tokens) {
+            value = source[static_cast<long long>(tok0 + tok) * inner + k0 + k];
+        }
+        destination[index] = __float2half(value);
+    }
+}
+
+__global__ void gemm_f16_naive(
     const __half* weight, const float* source, float* destination, int rows, int inner, int tokens) {
     int row = blockIdx.y * blockDim.y + threadIdx.y;
     int tok = blockIdx.x * blockDim.x + threadIdx.x;
@@ -508,6 +548,81 @@ __global__ void gemm_f16(
         acc += __half2float(line[i]) * act[i];
     }
     destination[static_cast<long long>(tok) * rows + row] = acc;
+}
+
+// 64 rows by 64 tokens, four warps. mma.m16n8k16, fp32 accumulate.
+// PTX ISA, matrix fragments for mma.m16n8k16.row.col.f32.f16.f16.f32.
+__global__ void gemm_f16(
+    const __half* weight, const float* source, float* destination, int rows, int inner, int tokens) {
+    constexpr int kRows = 64;
+    constexpr int kTokens = 64;
+    constexpr int kK = 16;
+    int row0 = blockIdx.y * kRows;
+    int tok0 = blockIdx.x * kTokens;
+    int tid = threadIdx.x;
+    int warp = tid >> 5;
+    int lane = tid & 31;
+    int group = lane >> 2;
+    int inside = lane & 3;
+    int row_lo = row0 + warp * 16 + group;
+    int row_hi = row_lo + 8;
+    __shared__ __align__(16) __half As[2][kRows * kK];
+    __shared__ __align__(16) __half Bs[2][kTokens * kK];
+    float mine[8][4];
+#pragma unroll
+    for (int tile = 0; tile < 8; ++tile) {
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            mine[tile][i] = 0.0f;
+        }
+    }
+    stage_half_weight(As[0], weight, row0, 0, rows, inner, tid);
+    stage_half_act(Bs[0], source, tok0, 0, tokens, inner, tid);
+    cp_async_wait();
+    __syncthreads();
+    int stage = 0;
+    for (int k0 = 0; k0 < inner; k0 += kK) {
+        int next = stage ^ 1;
+        if (k0 + kK < inner) {
+            stage_half_weight(As[next], weight, row0, k0 + kK, rows, inner, tid);
+            stage_half_act(Bs[next], source, tok0, k0 + kK, tokens, inner, tid);
+        }
+        const __half* a_base = As[stage] + (warp * 16 + group) * kK;
+        unsigned a0 = *reinterpret_cast<const unsigned*>(a_base + inside * 2);
+        unsigned a1 = *reinterpret_cast<const unsigned*>(a_base + 8 * kK + inside * 2);
+        unsigned a2 = *reinterpret_cast<const unsigned*>(a_base + 8 + inside * 2);
+        unsigned a3 = *reinterpret_cast<const unsigned*>(a_base + 8 * kK + 8 + inside * 2);
+#pragma unroll
+        for (int tile = 0; tile < 8; ++tile) {
+            const __half* column = Bs[stage] + (tile * 8 + group) * kK;
+            unsigned b0 = *reinterpret_cast<const unsigned*>(column + inside * 2);
+            unsigned b1 = *reinterpret_cast<const unsigned*>(column + 8 + inside * 2);
+            mma_f16(mine[tile][0], mine[tile][1], mine[tile][2], mine[tile][3], a0, a1, a2, a3, b0, b1);
+        }
+        if (k0 + kK < inner) {
+            cp_async_wait();
+            __syncthreads();
+        }
+        stage = next;
+    }
+#pragma unroll
+    for (int tile = 0; tile < 8; ++tile) {
+        int col_lo = inside * 2;
+        int tok_lo = tok0 + tile * 8 + col_lo;
+        int tok_hi = tok_lo + 1;
+        if (row_lo < rows && tok_lo < tokens) {
+            destination[static_cast<long long>(tok_lo) * rows + row_lo] = mine[tile][0];
+        }
+        if (row_lo < rows && tok_hi < tokens) {
+            destination[static_cast<long long>(tok_hi) * rows + row_lo] = mine[tile][1];
+        }
+        if (row_hi < rows && tok_lo < tokens) {
+            destination[static_cast<long long>(tok_lo) * rows + row_hi] = mine[tile][2];
+        }
+        if (row_hi < rows && tok_hi < tokens) {
+            destination[static_cast<long long>(tok_hi) * rows + row_hi] = mine[tile][3];
+        }
+    }
 }
 
 __global__ void embed_row_f16(const __half* table, int token, float* destination, int inner) {
@@ -2199,9 +2314,15 @@ API int engine_gemm_half(
     if (rows < 1 || inner < 1 || tokens < 1) {
         return 1;
     }
-    dim3 block(16, 16);
-    dim3 grid((tokens + 15) / 16, (rows + 15) / 16);
-    gemm_f16<<<grid, block, 0, g_stream>>>(
+    if ((inner & 15) != 0) {
+        dim3 block(16, 16);
+        dim3 grid((tokens + 15) / 16, (rows + 15) / 16);
+        gemm_f16_naive<<<grid, block, 0, g_stream>>>(
+            static_cast<const __half*>(weight), source, destination, rows, inner, tokens);
+        return check(cudaGetLastError());
+    }
+    dim3 tile((tokens + 63) / 64, (rows + 63) / 64);
+    gemm_f16<<<tile, 128, 0, g_stream>>>(
         static_cast<const __half*>(weight), source, destination, rows, inner, tokens);
     return check(cudaGetLastError());
 }
