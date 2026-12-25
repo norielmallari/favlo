@@ -5,14 +5,15 @@ tool second. A Microsoft Agent Framework ``MCPStreamableHTTPTool`` registers
 those published names and no others. The text clip omits the still. The still
 clip passes ``tests/assets/favlo-horse.png``. Sizes and frames come from
 ``docs/<pipeline>/smoke.json``. Exit 0 means both files match that note and
-the vision tower affirms the stored ``favlo://videos/{id}.mp4`` URI of the
-still clip. This command is not part of pytest.
+the vision tower affirms the first, middle, and last frames of each clip.
+This command is not part of pytest.
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
 from pathlib import Path
 from typing import Any
 
@@ -21,11 +22,11 @@ from agent_framework import Agent
 from favlo.chat_client import open_chat_client
 from harness.harness_model import judge_model
 from harness.image_attachment import HORSE
-from harness.image_smoke_agent import affirms, image_mcp, registered, smoke_note
+from harness.image_smoke_agent import affirms, image_mcp, judge, registered, smoke_note
 from harness.mcp_media import published_name
 from harness.server import close_listener, open_listener
-from harness.video_mp4 import save_mp4
-from harness.video_smoke_agent import _horse_still, _image_block, check_clip
+from harness.video_mp4 import frame_png, save_mp4
+from harness.video_smoke_agent import _horse_still, _image_block
 
 HOST = "127.0.0.1"
 
@@ -147,18 +148,36 @@ def main(argv: list[str] | None = None) -> int:
         if save_mp4(still_blob, still_path) != still_expected:
             print("still clip geometry does not match", flush=True)
             return 1
+        print(f"wrote {text_path.name}", flush=True)
         print(f"wrote {still_path.name}", flush=True)
-        print(f"checking {still_uri}", flush=True)
-        reply = check_clip(port, still_uri, str(card["prompt"]), judge_id)
-        print(reply, flush=True)
-        if not affirms(reply):
-            print("clip does not match", flush=True)
+        prompt = str(card["prompt"])
+        frames = int(card["frames"])
+        if not _check_frames(port, text_path, "t2v", frames, prompt, judge_id):
+            return 1
+        if not _check_frames(port, still_path, "i2v", frames, prompt, judge_id):
             return 1
         print("clip matches", flush=True)
         return 0
     finally:
         if listener is not None:
             close_listener(listener)
+
+
+def _check_frames(port: int, path: Path, label: str, frames: int, sentence: str, model: str) -> bool:
+    """Affirm the first, middle, and last frames of one stored clip."""
+    last = frames - 1
+    mid = frames // 2
+    question = f"Does this picture show {sentence}? Reply with one word: yes or no."
+    for index in (0, mid, last):
+        png = frame_png(path, index)
+        uri = "data:image/png;base64," + base64.b64encode(png).decode("ascii")
+        print(f"checking {label} frame {index}", flush=True)
+        reply = judge(port, uri, model, question)
+        print(reply, flush=True)
+        if not affirms(reply):
+            print(f"{label} frame {index} does not match", flush=True)
+            return False
+    return True
 
 
 def _ask(tool: str, body: dict[str, Any]) -> str:

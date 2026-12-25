@@ -197,7 +197,7 @@ The still is `tests/assets/favlo-horse.png`. The pipeline resizes it to the clip
 python -m harness.video_ti2v_agent --pipeline <id> --tool generate_video_t2v --tool generate_video_i2v
 ```
 
-Pass the text tool first and the still tool second. The text clip omits the still. The still clip passes `tests/assets/favlo-horse.png`, and the pipeline resizes it to `i2v_width` and `i2v_height` from `docs/<id>/smoke.json`. Outputs are `~/.favlo/artifacts/video-ti2v-t2v.mp4` and `~/.favlo/artifacts/video-ti2v-agent.mp4`. Vision sends the stored `favlo://videos/{id}.mp4` URI of the still clip and must affirm the prompt. Exit 0 means both files match smoke sizes and frame count and the still clip was affirmed. Uses the listener session. Not part of `pytest`.
+Pass the text tool first and the still tool second. The text clip omits the still. The still clip passes `tests/assets/favlo-horse.png`, and the pipeline resizes it to `i2v_width` and `i2v_height` from `docs/<id>/smoke.json`. Outputs are `~/.favlo/artifacts/video-ti2v-t2v.mp4` and `~/.favlo/artifacts/video-ti2v-agent.mp4`. Vision reads the first, middle, and last frames of each clip and must affirm the prompt on every one of those pictures. Exit 0 means both files match smoke sizes and frame count and those six frames were affirmed. Uses the listener session. Not part of `pytest`.
 
 ### Video quality comparison
 
