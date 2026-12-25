@@ -8,6 +8,7 @@ import zlib
 import numpy as np
 
 from favlo.still import decode_still
+from qwen35_4b.portable.chat import encode_chat, generation_cut
 from qwen35_4b.cuda.vision import (
     expand_image_tokens,
     expand_media_tokens,
@@ -62,3 +63,30 @@ def test_png_decodes_to_rgb() -> None:
     decoded = decode_still(_png(8, 8, rgb))
     assert decoded.shape == (8, 8, 3)
     assert int(decoded[:, :, 0].min()) > 150
+
+
+def test_preserve_thinking_keeps_the_generated_think_block() -> None:
+    from favlo.registry import models_dir
+
+    root = models_dir() / "Qwen3.5-4B-caption"
+    if not (root / "chat_template.jinja").is_file() or not (root / "tokenizer.json").is_file():
+        root = models_dir() / "Qwen3.5-4B-int8"
+    if not (root / "chat_template.jinja").is_file() or not (root / "tokenizer.json").is_file():
+        import pytest
+
+        pytest.skip("chat template is not installed")
+    first = [{"role": "user", "content": "Describe the picture."}]
+    reply = "The picture shows a horse running."
+    for thinking in (True, False):
+        assistant = {"role": "assistant", "content": reply}
+        if thinking:
+            assistant["reasoning_content"] = "The horse is running."
+        follow = [*first, assistant, {"role": "user", "content": "Build ledger.py."}]
+        prompt = encode_chat(root, first, None, thinking, preserve_thinking=True)
+        kept = encode_chat(root, follow, None, thinking, preserve_thinking=True)
+        assert kept[: len(prompt)] == prompt
+        dropped = encode_chat(root, follow, None, thinking, preserve_thinking=False)
+        cut = generation_cut(root, prompt)
+        assert cut is not None
+        assert dropped[:cut] == prompt[:cut]
+        assert dropped[: len(prompt)] != prompt

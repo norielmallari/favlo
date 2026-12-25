@@ -147,7 +147,7 @@ The packed record's `chat_template.jinja` is the official Qwen3.5 template (tool
 - A string is an error.
 - `settings.json` is not read.
 - Omitted is off, matching the model card's multi-turn rule: history keeps the final output and leaves thinking out for assistant turns at or before the latest user message.
-- True keeps historical traces so a later turn can stay a prefix of the tokens already applied, including the open `</think>` from a thinking generation prompt.
+- True keeps historical traces so a later turn can stay a prefix of the tokens already applied, including the open `</think>` from a thinking generation prompt. The official template drops the think block on an assistant turn at or before the latest user query, so encode keeps that block on every assistant turn when `preserve_thinking` is on.
 - An assistant turn after that user message, such as a tool step in the current turn, still carries `reasoning_content`.
 - Tool schemas stay in the encoded prompt under `tool_choice` none so a later turn that re-enables tools still matches the stored prefix.
 - A required named call forces the opening markup (or the whole call when that function takes no arguments), turns thinking off for that completion, and stops at the initial `</tool_call>` so a second call is not drawn.

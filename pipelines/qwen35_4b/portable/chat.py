@@ -143,6 +143,8 @@ def encode_chat(
     else:
         prepared = _without_historical_reasoning(prepared)
     template = (root / "chat_template.jinja").read_text(encoding="utf-8")
+    if preserve_thinking:
+        template = _preserve_template(template)
     env = Environment()
     env.filters["tojson"] = lambda value: json.dumps(value, ensure_ascii=False)
     env.globals["raise_exception"] = lambda message: (_ for _ in ()).throw(ValueError(message))
@@ -209,6 +211,20 @@ def _reasoning_only(message: Any) -> bool:
     content = message.get("content")
     text = content.strip() if isinstance(content, str) else ""
     return text == ""
+
+
+def _preserve_template(template: str) -> str:
+    """Keep the think block on historical assistant turns.
+
+    The official template drops that block at or before the latest user query.
+    ``preserve_thinking`` keeps it so the next prompt stays a prefix of the
+    tokens already applied.
+    """
+    needle = "{%- if loop.index0 > ns.last_query_index %}"
+    held = "{%- if preserve_thinking or loop.index0 > ns.last_query_index %}"
+    if needle not in template:
+        return template
+    return template.replace(needle, held, 1)
 
 
 def _last_user_index(messages: list[dict[str, Any]]) -> int:
