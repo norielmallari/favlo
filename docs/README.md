@@ -101,10 +101,13 @@ The public tree under `docs/` is **as-built** detail. The process and the write 
 | [qwen35_4b/research/needle-page.md](qwen35_4b/research/needle-page.md) | Qwen3.5-4B page needle on fp8 keys and values |
 | [qwen35_4b/research/coding-agent.md](qwen35_4b/research/coding-agent.md) | Qwen3.5-4B vision coding agent on fp8 keys and values |
 | [qwen35_4b/research/coding-vision-cuda.md](qwen35_4b/research/coding-vision-cuda.md) | Qwen3.5-4B vision coding agent on int8 keys and values |
+| [qwen35_4b/research/coding-vision-cuda-mixed.md](qwen35_4b/research/coding-vision-cuda-mixed.md) | Qwen3.5-4B vision coding agent on mixed caption weights |
 | [qwen35_4b/research/coding-video-cuda.md](qwen35_4b/research/coding-video-cuda.md) | Qwen3.5-4B video coding agent on mixed caption weights |
 | [qwen35_4b/research/coding-agent-mtp.md](qwen35_4b/research/coding-agent-mtp.md) | Qwen3.5-4B vision coding agent with MTP on |
 | [qwen35_4b/research/coding-text.md](qwen35_4b/research/coding-text.md) | Qwen3.5-4B text coding agent on fp8 keys and values |
+| [qwen35_4b/research/coding-text-cuda.md](qwen35_4b/research/coding-text-cuda.md) | Qwen3.5-4B text coding agent on mixed caption weights |
 | [qwen35_4b/research/synthetic-prompt.md](qwen35_4b/research/synthetic-prompt.md) | Qwen3.5-4B cold 512, 1024, 4096, and 10000-token prompts |
+| [qwen35_4b/research/synthetic-prompt-cuda.md](qwen35_4b/research/synthetic-prompt-cuda.md) | Qwen3.5-4B cold 512, 1024, 4096, and 10000-token prompts on mixed caption weights |
 | [research/history/gemma4_26b_a4b/kernel-ceilings.md](research/history/gemma4_26b_a4b/kernel-ceilings.md) | Gemma 4 26B-A4B packed kernel ceiling |
 | [research/history/gemma4_26b_a4b/recorded-forward.md](research/history/gemma4_26b_a4b/recorded-forward.md) | Gemma 4 26B-A4B recorded prefill and decode runs |
 | [research/history/gemma4_26b_a4b/coding-agent.md](research/history/gemma4_26b_a4b/coding-agent.md) | Gemma 4 26B-A4B vision coding-agent rates on fp8 keys and values |

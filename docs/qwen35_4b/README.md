@@ -159,7 +159,10 @@ uv run favlo --qwen35_4b complete
 - [research/needle-page.md](research/needle-page.md) — page-mode needle
 - [research/coding-agent.md](research/coding-agent.md) — vision coding agent
 - [research/coding-vision-cuda.md](research/coding-vision-cuda.md) — vision coding agent on int8 keys and values
+- [research/coding-vision-cuda-mixed.md](research/coding-vision-cuda-mixed.md) — vision coding agent on mixed caption weights
 - [research/coding-video-cuda.md](research/coding-video-cuda.md) — video coding agent on mixed caption weights
 - [research/coding-agent-mtp.md](research/coding-agent-mtp.md) — coding agent with MTP
 - [research/coding-text.md](research/coding-text.md) — text coding agent
+- [research/coding-text-cuda.md](research/coding-text-cuda.md) — text coding agent on mixed caption weights
 - [research/synthetic-prompt.md](research/synthetic-prompt.md) — cold 512, 1024, 4096, and 10000-token prompts on fp8 weights and `fp8_e4m3` keys and values
+- [research/synthetic-prompt-cuda.md](research/synthetic-prompt-cuda.md) — cold 512, 1024, 4096, and 10000-token prompts on mixed caption weights and int8 keys and values

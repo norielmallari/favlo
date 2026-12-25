@@ -41,3 +41,13 @@ The banner prints the loaded plane, MTP, thinking, vision, and video.
 ## Corrections
 
 Later finds are appended here. The sections above stay as committed.
+
+- 25 December 2026. A later run on the same pack, after CUDA half prefill moved to the 64×64 `gemm_f16` tile, passed at 599.24 tok/s prefill over 5495 tokens and 29.30 tok/s decode over 647 tokens. A search on 25 December 2026 still finds 2988.3 tok/s prefill and 96.8 tok/s decode for Qwen3.5 4B Instruct Q4_K_M on an RTX 3070 in Ollama, and 55.9 tok/s decode with 3863 tok/s prefill as an RTX 3070 8GB estimate. Neither is this video coding agent.
+
+```text
+uv run python -m harness.coding --model qwen35_4b --video --thinking off --store off --preserve-thinking off
+```
+
+| Thinking | Video | Result | Prefill | Decode |
+|---|---|---|---|---|
+| off | on | pass | 599.24 tok/s (5495 tok in 9.17 s) | 29.30 tok/s (647 tok in 22.08 s) |
